@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tensy REPL — Interactive Tensor Workbench</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">τ</span>
+      <span class="brand-name">tensy</span>
+      <span class="brand-tag">REPL</span>
+      <span class="server-pill" id="server-status" title="Connected to Go + OpenXLA PJRT CPU server">
+        <span class="dot"></span>PJRT CPU
+      </span>
+    </div>
+
+    <div class="toolbar-group">
+      <label class="ctrl-label" for="preset-select">Preset</label>
+      <select id="preset-select" class="select preset-select"></select>
+    </div>
+
+    <div class="toolbar-group">
+      <label class="ctrl-label" for="dtype-select" title="Floating-point input/output format and default precision">Host</label>
+      <select id="dtype-select" class="select">
+        <option value="f32" selected>f32</option>
+        <option value="f64">f64</option>
+      </select>
+
+      <label class="ctrl-label" for="grad-select" title="Run reverse-mode source-to-source AD with respect to a parameter">AD grad</label>
+      <select id="grad-select" class="select">
+        <option value="">off</option>
+      </select>
+
+      <label class="check-pill" title="Recompute forward intermediates instead of saving min-cut residuals">
+        <input type="checkbox" id="remat-check">
+        <span>remat</span>
+      </label>
+
+      <label class="ctrl-label" for="seed-input">Seed</label>
+      <input type="number" id="seed-input" class="num-input" value="42" min="1" max="999999">
+      <button id="reroll-btn" class="icon-btn" title="New random seed & run">↻</button>
+    </div>
+
+    <div class="toolbar-right">
+      <div class="timings" id="timings"></div>
+      <button id="run-btn" class="run-btn" title="Compile & Run on OpenXLA PJRT (Cmd/Ctrl+Enter)">
+        <span class="run-icon">▶</span> Run <kbd>⌘↵</kbd>
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT PANE: Editor + Params + Diagnostics -->
+    <section class="pane editor-pane">
+      <div class="subbar">
+        <div class="subbar-item">
+          <label class="ctrl-label" for="fn-select">Entry fn</label>
+          <select id="fn-select" class="select fn-select"></select>
+        </div>
+        <div class="subbar-item grow">
+          <label class="ctrl-label" for="dims-input" title="Concrete index bounds: e.g. z=12 y=24 x=24">Indices</label>
+          <input type="text" id="dims-input" class="text-input mono" placeholder="e.g. y=48 x=48">
+        </div>
+        <div class="subbar-item statics-item">
+          <label class="ctrl-label" for="statics-input" title="Compile-time integer static args: e.g. k=2 cap=10">Statics</label>
+          <input type="text" id="statics-input" class="text-input mono" placeholder="k=2">
+        </div>
+        <div class="subbar-item probes-item">
+          <label class="ctrl-label" for="probes-input" title="External probe paths (comma/space separated): e.g. wave_field/env, **/r1">Probes</label>
+          <input type="text" id="probes-input" class="text-input mono" placeholder="fn/local">
+        </div>
+      </div>
+
+      <div class="editor-shell">
+        <div class="gutter mono" id="editor-gutter" aria-hidden="true">1</div>
+        <div class="editor-stage">
+          <pre class="code-highlight mono" id="code-highlight" aria-hidden="true"></pre>
+          <textarea
+            id="code-editor"
+            class="code-textarea mono"
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+            autocorrect="off"
+          ></textarea>
+        </div>
+        <div class="hover-card hidden" id="hover-card"></div>
+      </div>
+
+      <div class="diag-bar" id="diag-bar">
+        <span class="diag-ok">✓ Ready</span>
+      </div>
+    </section>
+
+    <!-- RIGHT PANE: Visual Plotter + Inspectors -->
+    <section class="pane vis-pane">
+      <div class="tabbar">
+        <button class="tab active" data-tab="vis">Visualize</button>
+        <button class="tab" data-tab="shapes">Shapes &amp; Domains</button>
+        <button class="tab" data-tab="diagram">Penrose Diagram</button>
+        <button class="tab" data-tab="ad">AD Source</button>
+        <button class="tab" data-tab="mlir">StableHLO MLIR</button>
+        <button class="tab" data-tab="sched">Policies</button>
+      </div>
+
+      <!-- TAB 1: VISUALIZE -->
+      <div class="tab-panel active" id="panel-vis">
+        <div class="tensor-strip">
+          <div class="strip-row">
+            <span class="strip-label">Outputs</span>
+            <div class="pill-list" id="output-pills"></div>
+          </div>
+          <div class="strip-row" id="input-strip-row">
+            <span class="strip-label">Inputs</span>
+            <div class="pill-list" id="input-pills"></div>
+          </div>
+        </div>
+
+        <div class="plot-controls" id="plot-controls">
+          <div class="ctrl-row">
+            <div class="segmented" id="plot-mode-group">
+              <button class="seg-btn active" data-mode="auto">Auto</button>
+              <button class="seg-btn" data-mode="heatmap">2D Map</button>
+              <button class="seg-btn" data-mode="line">1D Line</button>
+              <button class="seg-btn" data-mode="hist">Histogram</button>
+              <button class="seg-btn" data-mode="table">Table</button>
+            </div>
+            <div class="ctrl-spacer"></div>
+            <label class="ctrl-label" for="cmap-select">Palette</label>
+            <select id="cmap-select" class="select">
+              <option value="viridis" selected>Viridis</option>
+              <option value="magma">Magma</option>
+              <option value="rdbu">RdBu ±</option>
+              <option value="turbo">Turbo</option>
+              <option value="gray">Gray</option>
+            </select>
+            <label class="ctrl-label" for="scale-select">Scale</label>
+            <select id="scale-select" class="select">
+              <option value="auto" selected>Min..Max</option>
+              <option value="clip">Clip 1–99%</option>
+              <option value="sym">Zero ±Max</option>
+            </select>
+          </div>
+          <div class="slice-bar hidden" id="slice-bar"></div>
+        </div>
+
+        <div class="stats-bar" id="stats-bar">
+          <span class="muted">Press <strong>Run</strong> (⌘↵) to compile on OpenXLA PJRT and visualize outputs.</span>
+        </div>
+
+        <div class="plot-stage" id="plot-stage">
+          <div class="canvas-wrap" id="canvas-wrap">
+            <canvas id="plot-canvas"></canvas>
+            <div class="plot-tooltip hidden" id="plot-tooltip"></div>
+          </div>
+          <div class="scalar-view hidden" id="scalar-view"></div>
+          <div class="table-view hidden" id="table-view"></div>
+          <div class="error-view hidden" id="error-view"></div>
+        </div>
+
+        <div class="profile-bar hidden" id="profile-bar">
+          <div class="profile-header">
+            <span id="profile-title" class="mono">Cross-section</span>
+            <button id="profile-close" class="mini-btn">✕</button>
+          </div>
+          <canvas id="profile-canvas"></canvas>
+        </div>
+      </div>
+
+      <!-- TAB 2: SHAPES & DOMAINS -->
+      <div class="tab-panel" id="panel-shapes">
+        <div class="inspector-scroll" id="shapes-content">
+          <p class="muted">Live inferred shapes and domains appear here as you type.</p>
+        </div>
+      </div>
+
+      <!-- TAB 3: PENROSE DIAGRAM -->
+      <div class="tab-panel" id="panel-diagram">
+        <div class="subbar">
+          <div class="segmented" id="diag-mode-group">
+            <button class="seg-btn active" data-dmode="svg">Visual SVG</button>
+            <button class="seg-btn" data-dmode="ascii">ASCII</button>
+            <button class="seg-btn" data-dmode="mermaid">Mermaid</button>
+            <button class="seg-btn" data-dmode="dot">Graphviz DOT</button>
+          </div>
+          <div class="ctrl-spacer"></div>
+          <button id="diag-refresh-btn" class="mini-btn">Refresh Diagram</button>
+        </div>
+        <div class="inspector-scroll" id="diagram-content">
+          <p class="muted">Run or refresh to render the Penrose contraction graph for the entry function.</p>
+        </div>
+      </div>
+
+      <!-- TAB 4: AD SOURCE -->
+      <div class="tab-panel" id="panel-ad">
+        <div class="subbar">
+          <span class="muted" id="ad-subtitle">Select an AD parameter in the top bar or click Generate AD.</span>
+          <div class="ctrl-spacer"></div>
+          <button id="ad-gen-btn" class="mini-btn">Generate AD</button>
+          <button id="ad-copy-btn" class="mini-btn">Copy</button>
+        </div>
+        <pre class="code-viewer mono" id="ad-code-view"></pre>
+      </div>
+
+      <!-- TAB 5: STABLEHLO MLIR -->
+      <div class="tab-panel" id="panel-mlir">
+        <div class="subbar">
+          <div class="mlir-badges" id="mlir-badges"></div>
+          <div class="ctrl-spacer"></div>
+          <button id="mlir-copy-btn" class="mini-btn">Copy MLIR</button>
+        </div>
+        <pre class="code-viewer mono" id="mlir-code-view"></pre>
+      </div>
+
+      <!-- TAB 6: EXTERNAL SCHEDULE -->
+      <div class="tab-panel" id="panel-sched">
+        <div class="subbar">
+          <span class="muted">External policies</span>
+          <div class="ctrl-spacer"></div>
+          <button id="sched-use-default-btn" class="mini-btn">Load default schedule</button>
+          <button id="sched-clear-btn" class="mini-btn">Clear</button>
+          <button id="sched-apply-btn" class="mini-btn">Apply &amp; Run</button>
+        </div>
+        <div class="inspector-scroll" style="display:flex;flex-direction:column;gap:10px;">
+          <label for="prec-editor">Precision (can change numerical results)</label>
+          <textarea id="prec-editor" class="text-input mono" rows="4" spellcheck="false" placeholder="*: f32&#10;mlp: storage bf16; compute bf16; accumulate f32"></textarea>
+          <label for="sched-editor">Schedule</label>
+          <textarea id="sched-editor" class="text-input mono" rows="7" placeholder="# e.g.&#10;*:   separable auto&#10;out: layout z h w"></textarea>
+          <div class="info-card">
+            <h4>Compiler Default Schedule (editable lockfile)</h4>
+            <pre class="mono" id="sched-default-view" style="margin:0;white-space:pre-wrap;color:var(--cyan)"></pre>
+          </div>
+          <div class="info-card" id="sched-notes-card">
+            <h4>Compiler Notes</h4>
+            <div id="sched-notes-view" class="mono muted">None.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

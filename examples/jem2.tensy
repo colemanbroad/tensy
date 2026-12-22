@@ -1,0 +1,38 @@
+target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]HeadW)
+    jemhead(layerat{tgt l}(layers, stream), heads)
+
+# Same objective as jem.tensy. Compute each encoder stream once and share
+# the student log probabilities across both KL terms and the global loss.
+jem2(w : JemW, tw : TeachW, d : JemIn, st : int)
+    assert l > 0
+
+    pos     = for gz gy gx. sincos{→ dim}(gz, gy, gx)
+    t_patch = tembed(d, tw)
+    s_patch = patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
+    s_input = w.mt if d.ms else s_patch
+    t_stream = residreg{(gz gy gx) dim reg}(t_patch + pos, tw.enc, tw.rg)
+    s_stream = residreg{(gz gy gx) dim reg}(s_input + pos, w.core.enc, w.core.rg)
+
+    # Outside the teacher crop, source gives a safe address with zero loss weight.
+    overlap = inside(d)
+    t_coord = source(d)
+
+    # Match the teacher distribution at each target layer.
+    t_logits = target_logits(t_stream, d.lt, tw.hd)
+    s_logits = target_logits(s_stream, d.lt, w.core.hd)
+    t_prob = stopgrad(softmax{proto}(t_logits[(gz gy gx) = t_coord]))
+    s_logp = logsoftmax{proto}(s_logits)
+    kl = sum{proto} (t_prob > 0) * t_prob * (log(t_prob) - s_logp)
+
+    layer_w = lweight(d.lt, l)
+    visible = sum{tgt} layer_w * wmean{(b gz gy gx)}(kl, overlap * (1 - d.ms))
+    masked  = sum{tgt} layer_w * wmean{(b gz gy gx)}(kl, overlap * d.ms)
+    global_loss = sum{tgt} layer_w * collapse_logp{b (gz gy gx) proto}(s_logp)
+
+    # Compare pairwise cosine similarities. Teacher layer zero means raw patches.
+    s_final = layernorm{dim}(s_stream[l = l - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
+    t_raw = t_patch if d.ls == 0 else layerat{str l}(d.ls, t_stream)
+    t_align = t_raw[(gz gy gx) = t_coord]
+    struct_loss = structure(s_final, t_align, d.rn, overlap, w.sh)
+
+    jem_loss(visible, masked, global_loss, struct_loss, st)

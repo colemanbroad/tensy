@@ -1,0 +1,249 @@
+# 3D JEM loss, from ssl-lejepa lib/models/jem.py (Seitzer et al 2026),
+# in draft Tensy syntax (notes.md).
+# Uses stdlib.tensy (gelu, affine, layernorm, softmax, logsoftmax, l2norm,
+# znorm, wmean, smallest, gram, pairmask, ema) and vit3d.tensy (EncW,
+# patchembed, sincos, residreg).
+#
+# Sampling is an input (JemIn): both augmented views, student mask, view
+# origins, and struct-token noise. The teacher tw is the student's EMA.
+# Both losses stop gradients at the targets. For zero momentum pass w.core as tw.
+
+type Batch int
+type Tok int
+type LatentDim int
+type Layer int
+type Chan int
+type Z int
+type Y int
+type X int
+type Gz int
+type Gy int
+type Gx int
+type Reg int
+type Tgt int
+type Str int
+type Proto int
+type Bott int
+type SDim int
+type HHid int
+
+b : Batch
+tok tok' tok" : Tok
+dim : LatentDim
+l : Layer
+ch : Chan
+vz : Z
+vy : Y
+vx : X
+gz : Gz
+gy : Gy
+gx : Gx
+reg : Reg
+tgt : Tgt
+str : Str
+proto : Proto
+bot : Bott
+sdim : SDim
+hid hid' : HHid
+
+tp = 0.1     # temperature
+wv = 0.2     # w_vis
+wk = 0.8     # w_masked
+we = 0.25    # w_early: weight of target layers before the last
+sm = 256     # struct_max_tokens
+g0 = 1.0     # w_global_start
+g1 = 0.1     # w_global
+s0 = 0.05    # w_struct_start
+s1 = 1.0     # w_struct_end
+wu = 12500   # warmup_steps
+rp = 100000  # ramp_steps
+mo = 0.994   # ema_momentum
+
+# ---- helpers ----
+
+# Layer ix-1 of x (1-based ix), or 0 outside [0, |l|).
+layerat(ix : [t]int, x[l ...])
+    x[l = ix - 1] if (0 ≤ ix - 1 < l) else 0
+
+# ---- weights ----
+
+# LayerNorm and two GELU layers, shared by every head.
+type MlpW
+    ga ta : [dim]float  # LayerNorm scale and shift
+    w1    : [dim hid]float
+    b1    : [hid]float
+    w2    : [hid hid']float
+    b2    : [hid']float
+
+# Predicts the teacher's prototype distribution.
+type HeadW
+    mlp : MlpW
+    w3  : [hid' bot]float
+    b3  : [bot]float
+    pr  : [proto bot]float  # prototypes
+
+# Embeds a token for the pairwise-similarity (struct) loss.
+type SHeadW
+    mlp : MlpW
+    w3  : [hid' sdim]float
+    b3  : [sdim]float
+
+# Encoder, register tokens, and one head per target layer.
+type TeachW
+    enc : EncW
+    rg  : [reg dim]float  # learned register tokens
+    hd  : [tgt]HeadW
+
+type JemW
+    core : TeachW       # student; teacher is an EMA of this
+    mt   : [dim]float     # mask token replacing masked student tokens
+    sh   : [str]SHeadW  # one struct head per struct layer
+
+# ---- inputs ----
+
+# Where a view's first token sits in the volume, per axis.
+type Origin
+    z y x : [b]int
+
+# One batch: two views, their overlap, and sampled struct-token noise.
+type JemIn
+    vs vt  : [b ch vz vy vx]float  # student and teacher views
+    ms     : [b gz gy gx]bool    # student tokens that are masked
+    so t_o : Origin              # student and teacher view origins
+    rn     : [b gz gy gx]float     # noise that ranks struct tokens
+    lt     : [tgt]int            # target layers, 1-based
+    ls     : [str]int            # struct layers, 0 = patch embedding
+
+# ---- heads ----
+
+headmlp(x[dim ...], p : [...]MlpW)
+    xn = layernorm{dim}(x, p.ga, p.ta, 1e-5)
+    a1 = gelu(affine{dim hid}(xn, p.w1, p.b1))
+    gelu(affine{hid hid'}(a1, p.w2, p.b2))
+
+# Head MLP, linear, L2-norm, cosine logits against prototypes.
+jemhead(x[dim ...], p : [...]HeadW)
+    z  = affine{hid' bot}(headmlp(x, p.mlp), p.w3, p.b3)
+    wu = l2norm{bot}(p.pr, 1e-6)
+    (l2norm{bot}(z, 1e-6) *bot wu) / tp
+
+shead(x[dim ...], p : [...]SHeadW)
+    affine{hid' sdim}(headmlp(x, p.mlp), p.w3, p.b3)
+
+# ---- views, tokens and their overlap ----
+
+# Patch tokens of the teacher view, before position embedding.
+tembed(d : JemIn, tw : TeachW)
+    patchembed(d.vt, tw.enc.wp, tw.enc.bp)  # [b gz gy gx dim]
+
+# Residual stream of the teacher after each block.
+tstream(d : JemIn, tw : TeachW)
+    te = tembed(d, tw)              # [b gz gy gx dim]
+    pg = for gz gy gx. sincos{→ dim}(gz, gy, gx)  # [gz gy gx dim]
+    residreg{(gz gy gx) dim reg}(te + pg, tw.enc, tw.rg)  # [l b gz gy gx dim]
+
+# The same for the student, with masked tokens replaced by w.mt.
+sstream(d : JemIn, w : JemW)
+    se = patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
+    pg = for gz gy gx. sincos{→ dim}(gz, gy, gx)
+    sh = (w.mt if d.ms else se) + pg
+    residreg{(gz gy gx) dim reg}(sh, w.core.enc, w.core.rg)
+
+# Where each student token sits in the teacher view, per axis.
+dz(d : JemIn) = for gz. gz + d.so.z - d.t_o.z  # [b gz]int
+dy(d : JemIn) = for gy. gy + d.so.y - d.t_o.y  # [b gy]int
+dx(d : JemIn) = for gx. gx + d.so.x - d.t_o.x  # [b gx]int
+
+# Student tokens that fall inside the teacher crop.
+inside(d : JemIn) = (0 ≤ dz(d) < gz) * (0 ≤ dy(d) < gy) * (0 ≤ dx(d) < gx)
+
+# Teacher 3D grid coordinate for each student token, (0, 0, 0) outside crop.
+# Tuple-typed index tensor eliminates manual 3D -> 1D flattening.
+source(d : JemIn) → [b gz gy gx](Gz, Gy, Gx)
+    ow = inside(d)
+    (dz(d), dy(d), dx(d)) if ow else (0, 0, 0)
+
+# ---- losses ----
+
+# Reuse the student log probabilities from the KL loss.
+collapse_logp(logp[b tok proto ...])
+    prob = exp(logp)
+    conditional = mean{(b tok)} (-sum{proto} prob * logp)
+    avg = mean{b} prob
+    safe = avg if avg > 1e-8 else 1e-8
+    marginal = mean{tok} (-sum{proto} avg * log(safe))
+    log(proto) + conditional - marginal
+
+tokens(x[gz gy gx ...]) → [tok ...] = x{tok=ravel(gz gy gx)}
+
+# The same positions select the student, aligned teacher and validity mask.
+# Padding when fewer than sm overlap contributes to neither sum in wmean.
+structure(s[b gz gy gx dim], t[str b gz gy gx dim], noise[b gz gy gx], overlap[b gz gy gx], sh : [str]SHeadW)
+    score = tokens(noise if overlap else inf)
+    pick = smallest{tok → tok'}(score, sm)
+    valid = tokens(overlap)[tok=pick]
+    pairs = pairmask{tok' → tok' tok"}(valid)
+    u = l2norm{sdim}(shead(tokens(s)[tok=pick], sh), 1e-6)
+    v = l2norm{dim}(znorm{dim}(tokens(t)[tok=pick], 1e-5), 1e-6)
+    ss = gram{tok' sdim → tok' tok"}(u)
+    tt = stopgrad(gram{tok' dim → tok' tok"}(v))
+    per_layer = wmean{(b tok' tok")}((ss - tt)^2, pairs)
+    mean{str} per_layer
+
+# Target layers before the last count we; the last counts 1.
+lweight(layers[tgt], depth : int) = 1 if layers == depth else we
+
+# KL(teacher || student) per token, averaged over visible (iv == 1)
+# or masked (iv == 0) tokens inside the teacher crop.
+klterm(d : JemIn, w : JemW, tw : TeachW, iv : int)
+    tf = layerat{tgt l}(d.lt, tstream(d, tw))  # [tgt b gz gy gx dim]
+    sf = layerat{tgt l}(d.lt, sstream(d, w))   # [tgt b gz gy gx dim]
+    tl = jemhead(tf, tw.hd)                    # [tgt b gz gy gx proto]
+    sl = jemhead(sf, w.core.hd)                # [tgt b gz gy gx proto]
+    ow = inside(d)                             # [b gz gy gx]bool
+    sq = (1 - d.ms) if iv == 1 else d.ms
+    ti = source(d)                             # [b gz gy gx](Gz, Gy, Gx)
+    tg = tl[(gz gy gx) = ti]                   # tuple-index gather!
+    pt = stopgrad(softmax{proto}(tg))
+    lq = logsoftmax{proto}(sl)
+    kl = sum{proto} (pt > 0) * pt * (log(pt) - lq)
+    sum{tgt} lweight(d.lt, l) * wmean{(b gz gy gx)}(kl, ow * sq)
+
+rglobal(d : JemIn, w : JemW)
+    sf = layerat{tgt l}(d.lt, sstream(d, w))
+    logp = logsoftmax{proto}(jemhead(sf, w.core.hd))
+    sum{tgt} lweight(d.lt, l) * collapse_logp{b (gz gy gx) proto}(logp)
+
+# Structural targets include the raw patch embedding at layer zero.
+rstruct(d : JemIn, w : JemW, tw : TeachW)
+    assert l > 0
+    sx = sstream(d, w)
+    s = layernorm{dim}(sx[l = l - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
+    tr = tembed(d, tw) if d.ls == 0 else layerat{str l}(d.ls, tstream(d, tw))
+    t = tr[(gz gy gx) = source(d)]
+    structure(s, t, d.rn, inside(d), w.sh)
+
+# ---- schedules and full loss ----
+
+wglob(st : int)
+    assert wu > 0
+    g0 + (g1 - g0) * (st / wu) if st < wu else g1
+
+wstru(st : int)
+    assert wu > 0
+    assert rp > 0
+    ur = (st - wu) / rp if st - wu < rp else 1
+    s0 * (st / wu) if st < wu else s0 + (s1 - s0) * ur
+
+jem_ema(ea : TeachW, sa : TeachW) = ema(ea, sa, mo)
+
+jem_loss(visible, masked, global_loss, struct_loss, st : int)
+    wv * visible + wk * masked + wglob(st) * global_loss + wstru(st) * struct_loss
+
+jem(w : JemW, tw : TeachW, d : JemIn, st : int)
+    assert l > 0
+    av = klterm(d, w, tw, 1)
+    am = klterm(d, w, tw, 0)
+    rg = rglobal(d, w)
+    rs = rstruct(d, w, tw)
+    jem_loss(av, am, rg, rs, st)

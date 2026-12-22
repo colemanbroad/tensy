@@ -1,0 +1,29 @@
+# Python caches & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+
+# Compiled binaries & build artifacts
+*.so
+*.so.lock
+*.dylib
+*.dll
+*.o
+*.a
+*.exe
+*.test
+go/tensy
+go/tensy-*
+tree-sitter-tensy/build/
+node_modules/
+
+# OS & editor junk
+.DS_Store
+*.swp
+*.swo
+*~

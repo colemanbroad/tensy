@@ -1,0 +1,34 @@
+# DQN with a ring replay buffer and periodically refreshed target network.
+#
+# Each step `s` writes one transition into ring slot `s % |c|`, refreshes
+# the target network every `ku` steps, and takes one SGD step on `grad{w}(tdloss)`.
+
+gm = 0.99
+lr = 0.01
+ku = 4
+
+qv(o[f ...], w[f a ...]) = o *f w
+
+tdloss(w[f a ...], wt[f a ...], o[m f ...], ac : [m ...]&a, r[m ...], o2[m f ...], dn[m ...])
+    tg = r + gm * (1 - dn) * (max{a} qv(o2, wt))
+    mean{m} (qv(o, w)[a = ac] - tg)^2
+
+dqn(w0[f a], no[s f], na : [s]&a, nr[s], n2[s f], nd[s], ix : [s m]&c)
+    assert c > 0
+    z_o = for c. 0.0 * c * no[s = 0]
+    z_a = for c. 0 * c
+    z_r = for c. 0.0 * c
+    z_2 = for c. 0.0 * c * n2[s = 0]
+    z_d = for c. 0 * c
+    (ob, ab, rb, b2, db, w, tn) = for s with ob = z_o, ab = z_a, rb = z_r, b2 = z_2, db = z_d, w = w0, tn = w0
+        nw  = for c. c == (s % |c|)
+        ob' = no if nw else ob
+        ab' = na if nw else ab
+        rb' = nr if nw else rb
+        b2' = n2 if nw else b2
+        db' = nd if nw else db
+        tn' = w if (s % ku) == 0 else tn
+        g   = grad{w}(tdloss)(w, tn', ob'[c = ix], ab'[c = ix], rb'[c = ix], b2'[c = ix], db'[c = ix])
+        w'  = w - lr * g
+        (ob', ab', rb', b2', db', w', tn')
+    w

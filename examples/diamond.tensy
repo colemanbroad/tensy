@@ -1,0 +1,21 @@
+# The input supplies the dependencies a -> (b, c) -> d for packed execution.
+
+diamond_cells(x[a b c d]) = sum{d} x
+diamond_left(x[a b c d]) = sum{(c d)} x
+diamond_right(x[a b c d]) = sum{(b d)} x
+
+# Independently packed branches form a local product at each a.
+diamond_pairs(left[a b], right[a c]) = left * right
+
+# Both projections are needed in the same computation.
+diamond_mix(x[a b c d], left[a b], right[a c])
+    cells = sum{d} x
+    left * (sum{c} cells) + right * (sum{b} cells)
+
+# Reorder whole roots, including both branches and their shared descendant.
+diamond_pick(x[a b c d], pick : [s]&a)
+    x[a=pick]{b'=b c'=c d'=d}
+
+# Pick one local b per a. The c branch survives unchanged.
+diamond_branch(x[a b c d], pick : [a]&b)
+    x[b=pick]{d'=d}

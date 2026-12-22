@@ -1,0 +1,50 @@
+# Denoising diffusion (Ho et al., DDPM)
+#
+# Linear noise schedule, cumulative product alpha_bar, sinusoidal time
+# embedding, MLP denoiser, training loss (`dloss`), and reverse sampler.
+
+type Step int
+
+j = 2
+t t' s : Step
+
+b1 = 1e-4
+b2 = 0.02
+
+type DenW
+    w1 : [d k]float
+    wt : [j f k]float
+    c1 : [k]float
+    w2 : [k d]float
+    c2 : [d]float
+    om : [f]float
+
+# Linear noise schedule
+beta(x[t]) → [t] = for t. b1 + (b2 - b1) * t / (|t| - 1)
+
+# cumulative product alpha_bar.
+abar(be[t]) → [t] = for t. prod{t'} ((1 - be[t = t']) if t' ≤ t else 1)
+
+# Sinusoidal embedding of a time value along Pair = {sn, cs}.
+temb(tv[...], om[f]) → [j f ...]
+    for j. sin(tv * om) if j == 0 else cos(tv * om)
+
+# Time-conditioned noise predictor.
+eps(x[d ...], tv[...], w : [...]DenW)
+    silu(x *d w.w1 + temb(tv, w.om) *{j f} w.wt + w.c1) *k w.w2 + w.c2
+
+# Training loss: noise x0 to step tt and predict the added noise ep.
+dloss(x0[b d ...], ep[b d ...], tt : [b ...]&t, ab[t], w : [...]DenW)
+    at = ab[t = tt]
+    xt = sqrt(at) * x0 + sqrt(1 - at) * ep
+    mean{(b d)} (eps(xt, tt, w) - ep)^2
+
+# Reverse sampling from noise xT over steps s = 0..|s|-1 (t running down).
+ddpm_sample(xT[b d], z[s b d], be[t], w : DenW)
+    ab = abar(be)
+    for s with x = xT
+        tv = |s| - 1 - s
+        bt = be[t = tv]
+        at = ab[t = tv]
+        ns = sqrt(bt) * z if tv > 0 else 0
+        (x - bt / sqrt(1 - at) * eps(x, tv, w)) / sqrt(1 - bt) + ns

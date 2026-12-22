@@ -1,0 +1,74 @@
+# U-Net after milesial/Pytorch-UNet, in Tensy syntax.
+# Uses stdlib.tensy: relu, znorm, conv, maxpool, upconv, concat.
+#
+# Four steps down (2x max pool + double 3x3 conv/BN/ReLU), four steps up
+# (2x transposed conv + skip concat + double conv), and a 1x1 output head.
+# This example uses the 1D spatial kernels.
+
+type Batch int
+type Spatial int
+type Chan int
+
+b : Batch
+p p' : Spatial
+c c' c" c0 k : Chan
+
+# ---- weights ----
+
+type DConvW
+    wa    : [u c c']float
+    wb    : [u c' c"]float
+    ga sa : [c']float
+    gb sb : [c"]float
+
+type UnetUpW
+    wt : [r c c']float
+    bt : [c']float
+    k  : DConvW
+
+type UNetW
+    inc d1 d2 d3 d4 : DConvW
+    u1 u2 u3 u4     : UnetUpW
+    wo              : [c' k]float
+    bo              : [k]float
+
+# ---- blocks ----
+
+# batch norm relu
+bnrelu(x[b p c ...], g[c], sh[c])
+    relu(g * znorm{(b p)}(x, 1e-5) + sh)
+
+dconv(x[b p c], w : DConvW) → [b p c"]float
+    h1 = bnrelu{b p c'}(conv(x, w.wa), w.ga, w.sa)
+    bnrelu{b p c"}(conv{p c' u c"}(h1, w.wb), w.gb, w.sb)
+
+# One slice of a feature pyramid. Batch is shared across levels, while
+# spatial length and channel count belong to the selected level.
+type UnetLevel
+    data : [p c]float
+
+unet_level(x[b p c0], w : DConvW) → [b]UnetLevel
+    UnetLevel(data=dconv{b p c0 → b p c}(x, w))
+
+unet_down(x : [b]UnetLevel, k : DConvW) → [b]UnetLevel
+    pooled = maxpool{p → p'}(x.data)
+    unet_level{b p' c}(pooled, k)
+
+unet_up(x : [b]UnetLevel, skip : [b]UnetLevel, k : UnetUpW) → [b]UnetLevel
+    # Align the skip with the upsampled grid before joining channels.
+    t = upconv(x.data, k.wt, k.bt)
+    both = concat{c" c' → c0}(skip.data{p'=p c"=c}, t)
+    unet_level{b p' c0}(both, k.k)
+
+unet(x[b p c], w : UNetW) → [b p k]float
+    x1 = unet_level{b p c}(x, w.inc)
+    x2 = unet_down(x1, w.d1)
+    x3 = unet_down(x2, w.d2)
+    x4 = unet_down(x3, w.d3)
+    x5 = unet_down(x4, w.d4)
+
+    y4 = unet_up(x5, x4, w.u1)
+    y3 = unet_up(y4, x3, w.u2)
+    y2 = unet_up(y3, x2, w.u3)
+    y1 = unet_up(y2, x1, w.u4)
+    y1.data{c'=c} *c' w.wo + w.bo

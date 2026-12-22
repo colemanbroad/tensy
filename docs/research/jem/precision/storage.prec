@@ -1,0 +1,3 @@
+*: f32
+mlp: storage bf16
+mha/qkv: storage bf16

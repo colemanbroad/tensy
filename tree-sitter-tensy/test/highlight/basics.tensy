@@ -1,0 +1,106 @@
+# Highlight test for Tensy
+# <- comment
+
+type GptW
+# <- keyword
+#    ^ type
+    we : [vo dim]float
+#         ^ variable.parameter
+#                ^ type.builtin
+
+softmax(x[i ...])
+# ^ function
+#           ^ operator
+    ex = exp(x - max{i} x)
+#        ^ function.builtin
+#                ^ function.builtin
+    ex / sum{i} ex
+
+relu(x[...]) = x if x > 0 else 0
+# ^ function
+#            ^ operator
+
+y = softmax{t}(x)
+#   ^ function.call
+#           ^ variable.parameter
+o = z.q *d k
+#     ^ variable.other.member
+#       ^ operator
+f = x{tok=ravel(gz gy gx)}
+#     ^ variable.parameter
+#         ^ function.builtin
+log ls = log(x)
+# ^ keyword
+#        ^ function.builtin
+z : Depth = 12
+# <- variable.parameter
+#   ^ type
+#           ^ number
+id = ravel(s)
+#    ^ function.builtin
+#          ^ variable.parameter
+lb = for p of s with x = lp
+#    ^ keyword
+#        ^ variable.parameter
+#          ^ keyword
+#             ^ variable.parameter
+#               ^ keyword
+    ccstep1{p}(x, fg)
+xl = scan l with x = e
+#    ^ keyword
+#         ^ variable.parameter
+#           ^ keyword
+    vitblock(x, w.bl[l = l])
+p c : [l]int
+# <- variable.parameter
+# ^ variable.parameter
+#        ^ type.builtin
+f(x[a], ac : [m]&a) = x[a = ac]
+#               ^ type.builtin
+#                ^ variable.parameter
+p o : Spatial
+# <- variable.parameter
+# ^ variable.parameter
+#     ^ type
+c m d e k : Chan
+# <- variable.parameter
+# ^ variable.parameter
+#   ^ variable.parameter
+#     ^ variable.parameter
+#       ^ variable.parameter
+#           ^ type
+type DConvW
+# <- keyword
+#    ^ type
+    ga sa : [m]float
+#   ^ variable.other.member
+#      ^ variable.other.member
+
+time : [b]int
+# <- variable.parameter
+#       ^ variable.parameter
+
+type Spatial int
+#    ^ type
+#            ^ type.builtin
+p p' p" : Spatial
+# ^ variable.parameter
+#    ^ variable.parameter
+grid(x[b t])
+    cin cout join proj p c : [l]int
+#   ^ variable.parameter
+#                 ^ variable.parameter
+#                        ^ variable.parameter
+#                               ^ type.builtin
+    y[b t] = x[t=pick]
+#     ^ variable.parameter
+#       ^ variable.parameter
+#              ^ variable.parameter
+    for i j. i + j
+#   ^ keyword
+#       ^ variable.parameter
+#         ^ variable.parameter
+    for k in t. k
+#       ^ variable.parameter
+#         ^ keyword
+#            ^ variable.parameter

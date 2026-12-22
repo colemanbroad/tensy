@@ -1,0 +1,118 @@
+# 3D ViT encoder, from ssl-lejepa lib/encoders/vit3d.py, in draft Tensy syntax.
+# Uses stdlib.tensy: gelu, affine, layernorm, attn, concat.
+#
+# Not translated (all off by default): qk_norm, dropout, token dropout.
+# Register tokens live in residreg; resid is the encoder without them.
+
+type Batch int
+type Tok int
+type Dim int
+type Head int
+type HeadDim int
+type Hidden int
+type Layer int
+type Chan int
+type Z int
+type Y int
+type X int
+type Gz int
+type Gy int
+type Gx int
+type Pz int
+type Py int
+type Px int
+type Reg int
+
+b : Batch
+tok tok' : Tok
+dim : Dim
+h : Head
+c : HeadDim
+f : Hidden
+j = 3
+l : Layer
+ch : Chan
+vz : Z
+vy : Y
+vx : X
+gz : Gz
+gy : Gy
+gx : Gx
+pz : Pz
+py : Py
+px : Px
+reg : Reg
+
+# ---- weights ----
+
+type BlockW
+    g1 t1 g2 t2 : [dim]float
+    wq          : [j dim h c]float
+    bq          : [j h c]float
+    wo          : [h c dim]float
+    bo          : [dim]float
+    wa          : [dim f]float
+    ba          : [f]float
+    wb          : [f dim]float
+    bb          : [dim]float
+
+type EncW
+    wp    : [ch pz py px dim]float
+    bp    : [dim]float
+    bl    : [l]BlockW
+    gn bn : [dim]float
+
+# ---- layers ----
+
+mlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim])
+    hd = gelu(affine{dim f}(x, wa, ba))
+    affine{f dim}(hd, wb, bb)
+
+mha(x[tok dim ...], w[j dim h c], bq[j h c], wo[h c dim], bo[dim])
+    qkv = x *dim w + bq  # [j tok h c ...]
+    o   = attn{tok c tok' c}(qkv[j = 0], qkv[j = 1]{tok'=tok}, qkv[j = 2]{tok'=tok})
+    o *{h c} wo + bo
+
+block(x[tok dim ...], p : [...]BlockW)
+    a = layernorm{dim}(x, p.g1, p.t1, 1e-5)
+    r = x + mha{tok dim j h c}(a, p.wq, p.bq, p.wo, p.bo)
+    s = layernorm{dim}(r, p.g2, p.t2, 1e-5)
+    r + mlp(s, p.wa, p.ba, p.wb, p.bb)
+
+# Unravel each spatial axis into (grid, patch) and apply one linear map.
+patchembed(x[ch vz vy vx ...], wp[ch pz py px dim], bp[dim])
+    t = x{(gz pz)=vz (gy py)=vy (gx px)=vx}  # checks |vz| == |gz|*|pz|, etc.
+    t *{ch pz py px} wp + bp  # -> [gz gy gx dim ...]float
+
+# Sin/cos of one coordinate: first half of d is sin, second half is cos.
+band(co : [...]float, u : [...]int, d : int)
+    i = u if u < d / 2 else u - d / 2
+    w = 10000 ^ (-2 * i / d)
+    sin(co * w) if u < d / 2 else cos(co * w)
+
+# 3D sin/cos position embedding at any (possibly fractional) token coordinates.
+sincos(cz : [...]float, cy : [...]float, cx : [...]float) → [d ...]float
+    dz    = 2 * floor(d / 6)
+    dx    = d - 2 * dz
+    ex[d] = band(cx, d - 2 * dz, dx)
+    ey[d] = band(cy, d - dz, dz) if d < 2 * dz else ex
+    e[d]  = band(cz, d, dz)      if d < dz     else ey
+    e
+
+# Residual stream after every block, before final norm (all layers).
+resid(h0[tok dim ...], p : EncW)
+    scan l with x = h0
+        block{tok dim}(x, p.bl)
+
+# resid with learned register tokens: joined before block 0, dropped after last block.
+residreg(h0[tok dim ...], p : EncW, rg[reg dim])
+    x0 = concat{tok reg → tok'}(h0, rg)  # [tok' dim ...], |tok'| = |tok| + |reg|
+    xl = scan l with x = x0
+        block{tok' dim}(x, p.bl)
+    xl[tok' = (for tok. tok)]  # drop registers -> [l tok dim ...]
+
+# forward_features: patch tokens + positions -> final norm.
+trunk(h0[tok dim ...], p : EncW)
+    assert l > 0
+    xl = resid{tok dim}(h0, p)
+    layernorm{dim}(xl[l = l - 1], p.gn, p.bn, 1e-5)

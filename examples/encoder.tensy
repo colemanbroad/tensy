@@ -1,0 +1,9 @@
+# One encoder step. Each output channel mixes all pooled input channels.
+pool_project(x[b p c], w[c c']) → [b p' c']
+    maxpool{p → p'}(x) *c w
+
+# Each level has its own projection matrix and produces one skip.
+encoder(x[b p0 c0], w[l cin cout]) → [l b p c]
+    cin cout : [l]int
+    scan l with state = x
+        pool_project(state, w{c=cin c'=cout})

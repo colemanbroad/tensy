@@ -1,0 +1,22 @@
+# Connected components of an N-D binary mask via iterative label propagation.
+#
+# Written once for any dimensionality via an ordered axis-tuple parameter `[(s) ...]`,
+# explicit linearization `ravel(s)`, and sequential fold `for p of s with x = lp`
+# (works for 1D, 2D, 3D, or batched `[b z h w]`).
+
+bg = 1e9
+
+lmin(a[...], b[...]) = a if a < b else b
+
+ccstep1(lb[p ...], fg[p ...])
+    lm[p] = lb[p = p - 1] if p > 0 else bg
+    lp[p] = lb[p = p + 1] if p < |p| - 1 else bg
+    lmin(lb, lmin(lm, lp)) if fg else bg
+
+components_nd(fg : [(s) ...]bool)
+    init = ravel(s) if fg else bg
+    for i with lb = init
+        for p of s with x = lb
+            ccstep1{p}(x, fg)
+
+components(fg : [z h w]bool) = components_nd{(z h w)}(fg)

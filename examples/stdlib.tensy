@@ -1,0 +1,182 @@
+# Tensy standard library (draft syntax from notes.md)
+#
+# Conventions used here:
+#   (...)  value arguments, grouping, and axis tuples `(a b)`
+#   [...]  tensor shapes in types (`[n t]float`), param patterns (`x[i ...]`),
+#          and indexing / slicing / gathering (`x[a=3]`, `x[a=id]`, `x[a in L]`)
+#   {...}  axis-level ops:
+#            - on a function: bind fn-local dims to caller dims (`softmax{t}(x)`),
+#                             or `{in -> out}` for full output axes / fresh axes
+#                             (`concat{tok reg -> tok'}(h0, rg)`, `gram{tok sdim -> tok tok'}(u)`)
+#            - on a tensor:   rename / ravel / unravel (`x{new=old}`, `x{e=ravel(f g)}`, `x{(h i)=j}`)
+#   ...    opt-in broadcasting over extra caller dims at the definition site
+#   *d     contraction sugar: `x *d y` == `sum{d} (x * y)`
+
+# ---- elementwise activations & scalar helpers ----
+
+relu(x[...]) = x if x > 0 else 0
+
+lrelu(x[...], alpha) = x if x > 0 else alpha * x
+
+sigmoid(x[...]) = 1 / (1 + exp(-x))
+
+silu(x[...]) = x * sigmoid(x)
+
+gelu(x[...]) = x * (1 + erf(x / sqrt(2))) / 2
+
+gelutanh(x[...]) = 0.5 * x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3)))
+
+clamp(x[...], lo, hi) = lo if x < lo else (hi if x > hi else x)
+
+affine01(x[i ...])
+    lo = min{i} x
+    hi = max{i} x
+    (x - lo) / (hi - lo)
+
+# ---- reductions & normalizations ----
+
+mean(x[i ...])
+    assert i > 0
+    (sum{i} x) / i
+
+var(x[i ...])
+    mu = mean{i} x
+    mean{i} (x - mu)^2
+
+lse(x[i ...]) = log(sum{i} exp(x))
+
+softmax(x[i ...])
+    ex = exp(x - stopgrad(max{i} x))
+    ex / sum{i} ex
+
+logsoftmax(x[i ...]) = x - lse{i} x
+
+l2norm(x[i ...], eps)
+    nr = sqrt(sum{i} x^2)
+    x / (nr if nr > eps else eps)
+
+znorm(x[i ...], eps)
+    d = x - mean{i} x
+    d / sqrt((mean{i} d^2) + eps)
+
+layernorm(x[i ...], g[i], sh[i], eps)
+    g * znorm{i}(x, eps) + sh
+
+rmsnorm(x[i ...], g[i], eps)
+    g * x / sqrt((mean{i} x^2) + eps)
+
+# Masked mean over i, guarded against empty masks (count >= 1).
+wmean(x[i ...], w[i ...])
+    ps = sum{i} w
+    (sum{i} x * w) / (ps if ps > 1 else 1)
+
+# ---- linear algebra & attention ----
+
+matmul(x[i k ...], w[k j ...]) = x *k w
+
+affine(x[i ...], w[i j], bs[j]) = x *i w + bs
+
+# Lower-triangular Cholesky factor L of SPD matrix m[i j ...] (m = L L^T).
+cholesky(m[i j ...]) → [i j ...]
+    (l, a) = for k to i with l = 0.0 * m, a = m
+        piv = sqrt(a[i = k, j = k])
+        col = for i. (a[j = k] / piv) if i ≥ k else 0.0
+        l'  = col if (for j. j) == k else l
+        a'  = a - col * col{j = i}
+        (l', a')
+    l
+
+# Forward substitution: solve L * y = b for lower-triangular L[i j ...].
+tril_solve(l[i j ...], b[i ...]) → [i ...]
+    for k to i with y = 0.0 * b
+        s  = l[i = k] *j y{j = i}
+        yk = (b[i = k] - s) / l[i = k, j = k]
+        for i. yk if i == k else y
+
+# Scaled dot-product attention with optional additive/boolean mask.
+attn(q[t d ...], k[s d ...], v[s e ...])
+    z = q *d k / sqrt(d)
+    a = softmax{s}(z)
+    a *s v
+
+attn_masked(q[t d ...], k[s d ...], v[s e ...], mk[t s ...])
+    z = (q *d k / sqrt(d)) if mk else -inf
+    a = softmax{s}(z)
+    assert (sum{s} a) == 1
+    a *s v
+
+# Pairwise Gram matrix and off-diagonal pair mask along one axis.
+# Output introduces a second axis j over the same domain as i.
+gram(u[i k ...]) → [i j ...] = u *k u{j=i}
+
+pairmask(a[i ...]) → [i j ...]
+    j = i
+    for i j. a * a{j=i} * (i ≠ j)
+
+# ---- losses ----
+
+# Cross-entropy against a bounded index target y ∈ [0, |i|) of logits z.
+xent(z[i ...], y : [...]&i) = (lse{i} z) - z[i=y]
+
+mse(a[i ...], b[i ...]) = mean{i} (a - b)^2
+
+# ---- ordering & structural ops ----
+
+# Rank of each element along i (ties broken by lower index): bijection onto 0..|i|.
+rank(x[i ...])
+    for i. sum{i'} ((x{i'=i} < x) + (x{i'=i} == x) * (i' < i))
+
+# Indices of the k smallest values in ascending order, ties by original index.
+smallest(x[i ...], k : int) → [i' ...]&i
+    assert k ≥ 0
+    i' = i if i < k else k
+    r = rank{i}(x)
+    for i'. sum{i} i * (r == i')
+
+# Concatenation along p and p' into p" of length |p| + |p'|.
+concat(x[p ...], y[p' ...]) → [p" ...]
+    p" = p + p'
+    for p". x[p = p"] if p" < p else y[p' = p" - p]
+
+# Exponential moving average of two matching tensors or structs.
+ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
+
+# Global L2 norm across every field and axis of any heterogeneous weight/gradient struct.
+gradnorm(g) = sqrt(sum{k ; *} g.k ^ 2)
+
+# ---- spatial & vision ops (1D, 2D, or 3D via product axes) ----
+
+# Same-padded convolution (no bias).
+conv(x[p c ...], w[u c c'])
+    r = (u - 1) // 2
+    for p. sum{(u c)} (0 ≤ p + u - r < |p|) * w * x[p = p + u - r]
+
+# 2x max pooling (stride 2).
+maxpool(y[p ...]) → [p' ...]
+    p' = p // 2
+    r = 2
+    for p'. max{r} y[p = 2 * p' + r]
+
+# Halve each spatial extent independently, dropping incomplete windows.
+maxpool_nd(a[(s) ...])
+    for p of s with grid = a
+        maxpool{p → p}(grid)
+
+maxpool2d(a[h w ...]) → [h' w' ...] = maxpool_nd{(h w) → (h' w')}(a)
+maxpool3d(a[d h w ...]) → [d' h' w' ...] = maxpool_nd{(d h w) → (d' h' w')}(a)
+
+# Transposed 2x convolution (stride 2), with bias.
+upconv(x[p c ...], w[r c c'], bs[c']) → [p' c' ...]
+    p' = p * 2
+    for p'. (sum{c} x[p = p' // 2] * w[r = p' % 2]) + bs
+
+# Transposed 2x convolution (stride 2), no bias.
+upconv_nb(x[p c ...], w[r c c']) → [p' c' ...]
+    p' = p * 2
+    for p'. sum{c} x[p = p' // 2] * w[r = p' % 2]
+
+# Strided 16x patch embedding convolution with bias.
+patchify(x[p c ...], w[r c m], bs[m]) → [p' m ...]
+    p' = p // 16
+    r = 16
+    for p'. (sum{(r c)} x[p = 16 * p' + r] * w) + bs

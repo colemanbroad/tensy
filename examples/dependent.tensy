@@ -1,0 +1,42 @@
+type Batch int
+type Time int
+type Feature int
+
+b : Batch
+t : [b]Time
+d : Feature
+
+# Lengths [2, 0, 3] give 5 tokens. Picking rows [2, 0, 2] gives [3, 2, 3].
+token_count(lengths : [b]int)
+    t = lengths
+    sum{b} t
+
+selected_lengths(lengths : [b]int, pick : [s]&b)
+    t = lengths
+    t[b=pick]
+
+# JAX accepts flat data with _rows=pack_rows(lengths).
+sequence_sum(x[b t d])
+    sum{t} x
+
+# The standard library checks that every row has at least one token.
+sequence_mean(x[b t d]) = mean{t}(x)
+
+# Each row must contain a valid coordinate.
+sequence_pick(x[b t d], pos : [b]&t)
+    x[t=pos]
+
+# Consume t before selecting b. Changing pick reuses the same packed rows.
+selected_last_direct(x[b t d], last : [b]&t, pick : [s]&b)
+    x[t=last][b=pick]
+
+# When retaining t, supply pick to pack_selected_rows before JIT.
+selected_rows(x[b t d], pick : [s]&b)
+    x[b=pick]{t'=t}
+
+# Same result as selected_last_direct, with pick fixed in pack_selected_last.
+selected_last(x[b t d], last : [b]&t, pick : [s]&b)
+    t' = t[b=pick]
+    rows = x[b=pick]
+    ends = last[b=pick]
+    rows[t'=ends]

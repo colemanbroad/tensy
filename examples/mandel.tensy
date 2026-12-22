@@ -1,0 +1,8 @@
+t = 100
+
+mandelbrot(cr[x], ci[y]) → [y x]
+    zero = 0.0 * (ci + cr)
+    (zr, zi) = scan t with ar = zero, ai = zero
+        es = ar * ar + ai * ai > 4.0
+        (ar if es else ar * ar - ai * ai + cr, ai if es else 2.0 * ar * ai + ci)
+    Σ_t (zr * zr + zi * zi ≤ 4.0)

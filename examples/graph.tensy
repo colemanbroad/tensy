@@ -1,0 +1,42 @@
+# Graph neural networks on edge lists: GCN, GAT, and E(n)-equivariant EGNN.
+#
+# A graph is an edge list `sr[e]`, `ds[e]` of bounded node indices `&v`.
+# Reading along edges is a gather (`x[v = sr]`); aggregating incoming messages
+# `sum{e} val * (ds == v)` lowers to O(|E|) `stablehlo.scatter`.
+
+# GCN (Kipf & Welling): degree-normalized aggregation with self-loop.
+gcn(x[v m ...], sr : [e]&v, ds : [e]&v, w[m m']) → [v m' ...]
+    dg[v] = 1 + sum{e} (1.0 * (ds == v))
+    sq = sqrt(dg[v = sr] * dg[v = ds])
+    ag[v] = sum{e} (x[v = sr] / sq) * (ds == v)
+    relu((x / dg + ag) *m w)
+
+# GAT (Velickovic et al., single head): softmax over each node's incoming edges.
+gat(x[v m ...], sr : [e]&v, ds : [e]&v, w[m m'], a1[m'], a2[m']) → [v m' ...]
+    z  = x *m w
+    sc = lrelu(z[v = ds] *m' a1 + z[v = sr] *m' a2, 0.2)
+    ex = exp(sc - max{e} sc)
+    for v. (sum{e} (ex * z[v = sr]) * (ds == v)) / (sum{e} ex * (ds == v))
+
+# EGNN (Satorras et al.): E(n)-equivariant feature & coordinate updates.
+type EgnnW
+    we1 : [m j]float
+    we2 : [m j]float
+    wd  : [j]float
+    we  : [j]float
+    wx  : [j]float
+    wh1 : [m m']float
+    wh2 : [j m']float
+    wh  : [m']float
+
+emsg(h[v m ...], p[v k ...], sr : [e]&v, ds : [e]&v, w : EgnnW) → [e j ...]
+    hd = h[v = ds] *m w.we1 + h[v = sr] *m w.we2
+    silu(hd + (sum{k} (p[v = ds] - p[v = sr])^2) * w.wd + w.we)
+
+egnnp(h[v m ...], p[v k ...], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v k ...]
+    mx = emsg(h, p, sr, ds, w) *j w.wx
+    for v. p + sum{e} ((p[v = ds] - p[v = sr]) * mx) * (ds == v)
+
+egnnh(h[v m ...], p[v k ...], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v m' ...]
+    ag[v] = sum{e} emsg(h, p, sr, ds, w) * (ds == v)
+    h{m' = m} + silu(h *m w.wh1 + ag *j w.wh2 + w.wh)

@@ -1,0 +1,17 @@
+# Spatial extent and channel count both vary with the level.
+p c : [l]int
+
+# Visit encoder skips in decoder order. Only the layout determines the pick.
+decoder_skips(x[l p c])
+    pick = for l. |l| - 1 - l
+    x[l=pick]{p'=p c'=c}
+
+# Select the coarsest level, dropping the level index.
+bottleneck(x[l p c]) → [p' c']
+    x[l=l - 1]
+
+# A data-dependent experiment. Fall back to level zero for nonpositive sums.
+route_levels(x[l p c])
+    score = sum{(p c)} x
+    pick = for l. l if score > 0 else 0
+    x[l=pick]{p'=p c'=c}
