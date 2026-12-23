@@ -1,10 +1,10 @@
 # Tensy
 
-Tensy is an experimental language for tensor math. You give indices names,
-and those names tell the compiler which coordinates to line up, which to
-vary independently, and which to sum over.
+Tensy is an experimental language for tensor math. You name the indices.
+Tensy uses those names to line up values, check shapes, and compile your
+code to JAX or StableHLO.
 
-Here are the distances between every pair of points in a single array.
+**How far is each point from every other point?**
 
 ```tensy
 distances(x[i d])
@@ -12,14 +12,27 @@ distances(x[i d])
     sqrt(sum{d} delta^2)
 ```
 
-Each row of `x` is a point. The two copies of `x` share the coordinate
-index `d`. Renaming `i` to `j` on the right lets the two point indices
-vary independently. Summing over `d` leaves a matrix indexed by `[i j]`.
+```text
+      C (0,4)              A  B  C
+      |\                A  0  3  4
+    4 | \ 5             B  3  0  5
+      |  \              C  4  5  0
+(0,0) A---B (3,0)
+        3
+```
 
-## Try it
+In `x[i d]`, `i` picks a point and `d` picks a coordinate. Writing
+**`x{j=i}`** on the right renames `i` to `j`. Now `i` and `j` vary
+independently, while the shared `d` keeps the coordinates lined up.
 
-Clone the repo and run the example with [uv](https://docs.astral.sh/uv/).
-The first run downloads JAX and, if needed, Python. A CPU is enough.
+Take row B, column C. Subtracting `(0, 4)` from `(3, 0)` gives
+`(3, -4)`. Square those differences, sum over `d`, and take the square
+root to get **5**. The same expression does this for every pair `[i j]`.
+
+## Try the triangle
+
+You'll need [uv](https://docs.astral.sh/uv/). The first run downloads JAX
+and, if needed, Python. A CPU is enough.
 
 ```sh
 git clone git@github.com:colemanbroad/tensy.git
@@ -27,73 +40,132 @@ cd tensy
 uv run play.py
 ```
 
-The three points form a right triangle. You should see the side lengths
-twice, with zeros down the diagonal.
+[play.py](play.py) prints the Tensy source, the three points, and the
+distance matrix above.
 
-```text
-distances(x) =
-[[0. 3. 4.]
- [3. 0. 5.]
- [4. 5. 0.]]
+In [play.tensy](play.tensy), **replace `x{j=i}` with `x`**. Before you
+rerun `uv run play.py`, make a prediction. Will you get three zeros or nine?
+
+<details>
+<summary>Check your prediction</summary>
+
+Three. Both sides now use `i`, so each point is paired only with itself.
+Summing over `d` leaves a vector `[i]`. Restore the rename and you get
+all nine pairs again.
+
+For a second experiment, change the last line to `sum{d} abs(delta)`.
+If you can only walk horizontally and vertically, the trip from B to C
+now takes 7 units. The other two sides stay the same.
+
+</details>
+
+## What if you only care about neighbors?
+
+Imagine a million points. Computing a trillion distances is a lot of
+work if you already know which pairs are connected. Let's try a smaller
+version. Keep just the two short sides of our triangle. A has two
+neighbors. B and C have one each.
+
+```tensy
+neighbor_distances(x[i d], nbr : [i e]&i)
+    delta = x - x[i=nbr]
+    sqrt(sum{d} delta^2)
 ```
 
-Edit [play.tensy](play.tensy) and rerun `uv run play.py`. Try these one at a time.
+Each row of `nbr` lists the neighbors of point `i`. Each entry has type
+`&i`, a reference to a point. Notice the brackets. The braces in
+`x{j=i}` renamed an index. The square brackets in **`x[i=nbr]`** look
+up the coordinates of just the listed neighbors.
 
-1. Replace `x{j=i}` with `x`. Predict the **shape** before you run it.
-2. Restore the rename and replace the last line with `sum{d} abs(delta)`.
-   Which side of the triangle changes length?
-3. Replace the whole body with `x *d x{j=i}`. The attached `d` means
-   multiply and sum over `d`. What does the diagonal measure now?
+The result has shape `[i e]`, one distance per neighbor `e` of each point
+`i`. The same function works for rectangular tables and **ragged** ones
+like ours, where the length of `e` depends on `i`.
+[Graph attention](examples/graph_rows.tensy) uses the same idea.
 
-[play.py](play.py) supplies the points and calls the compiled function.
-Change the points there or use it as a starting point for your own program.
+<details>
+<summary>Run it with neighbor lists of lengths 2, 1, 1</summary>
 
-### Just inspect shapes
+Append `neighbor_distances` to [play.tensy](play.tensy). In
+[play.py](play.py), add these lines inside `main()` just after the
+assignment to `points`.
 
-With Python 3.10 or newer, these commands work without installing any packages.
-Run them from the repository root.
+```python
+    nbr = jnp.array([1, 2, 0, 0])  # A visits B and C, B visits A, C visits A
+    rows = {"e": functions["pack_rows"]([2, 1, 1])}
+    print(functions["neighbor_distances"](points, nbr, _rows=rows))
+```
+
+Run `uv run play.py` again. The first line is `[3. 4. 3. 4.]`.
+The four distances are [packed together](docs/dependent-indices.md#specializing-a-generic-function)
+with no padding.
+
+</details>
+
+## From distances to attention
+
+[Scaled dot-product attention](examples/stdlib.tensy) also compares every
+pair. This time we want a similarity score between each query `t` and
+each key `s`.
+
+```tensy
+attn(q[t d ...], k[s d ...], v[s e ...])
+    z = q *d k / sqrt(d)
+    a = softmax{s}(z)
+    a *s v
+```
+
+Read `q *d k` as **multiply and sum over `d`**. Dividing by the square
+root of the vector length `d` gives a scaled score for each pair
+`[t s]`. Softmax turns each query's scores into weights over
+`s`. The last line uses those weights to average the value vectors,
+leaving `[t e]`. The `...` lets extra indices like batch and head pass
+through all three lines.
+
+Look for `{pos'=pos}` in [GPT-2](examples/gpt2.tensy). It's the triangle
+trick again. Each token can compare itself to every token, and the mask
+`pos' ≤ pos` hides the ones in the future.
+
+## Explore
+
+**See the shapes as you edit.** With the [language server](tree-sitter-tensy/README.md),
+hover over both occurrences of `delta` in the original [play.tensy](play.tensy).
+At its definition you'll see `[i d j]float`. Inside `sum{d}`, you're looking
+at one coordinate at a time, so you'll see `[i j]float`. Jump to the
+definition of `d` to find it in the function signature.
+
+You can also inspect shapes from the repository root with Python 3.10+
+and no extra packages.
 
 ```sh
 python3 -m tensy shapes play.tensy
 python3 -m tensy check examples/*.tensy
 ```
 
-The original `delta` has shape `[i d j]float`. The result has shape
-`[i j]float`. A successful check prints nothing.
+The second command checks all the examples together. Success is silent.
 
-### Play in the browser
-
-With Go 1.27 and a C toolchain, run the local visual REPL from the repo root.
+**Make waves in the browser.** With Go 1.27 and a C toolchain, run the
+local visual REPL from the repository root.
 
 ```sh
 go -C go run ./cmd/tensy repl
 ```
 
-Open [localhost:8787](http://127.0.0.1:8787). Try **2D Wave Interference**,
-change the frequency in the line defining `k`, and press **Run**.
+Open [localhost:8787](http://127.0.0.1:8787) and press **Run** on
+**2D Wave Interference**. Change `18.0` to `32.0` in the line defining
+`k` and run it again to see the waves get closer together.
 The first launch may download the OpenXLA CPU plugin. The Go backend
-supports a subset of the language. Use Python/JAX for packed ragged tensors.
+supports a subset of Tensy. Use Python/JAX for packed rows.
 
-## Read and experiment
+**Read a bigger example.** [U-Net](examples/unet_levels.tensy) saves a
+different-sized tensor at each level on the way down and reads them
+in reverse on the way up. The [scan guide](docs/dependent-indices.md#scanning-a-pyramid)
+walks through the shapes.
 
-- [Editor setup](tree-sitter-tensy/README.md) covers highlighting and the language
-  server. Hover over `delta` to see its shape. The server checks sibling
-  `.tensy` files together.
-- [Attention](examples/stdlib.tensy) and [GPT-2](examples/gpt2.tensy) show
-  named contractions, masks and broadcasting.
-- [Graph attention](examples/graph_rows.tensy) shows how a node can have a
-  different number of neighbors from the next node. See the
-  [packed JAX examples](docs/dependent-indices.md#packed-rows-in-jax).
-- [U-Net](examples/unet_levels.tensy) saves a pyramid of skip tensors and
-  walks it in reverse. The [scan guide](docs/dependent-indices.md#scanning-a-pyramid)
-  explains how the sizes change.
-- The [grammar](docs/grammar.md), [index semantics](docs/index-semantics.md)
-  and [precision policies](docs/precision.md) cover the details.
-  [Design sketches](docs/research/example-review.md) explore possible changes.
+For reference, see the [grammar](docs/grammar.md), [index semantics](docs/index-semantics.md),
+[precision policies](docs/precision.md), and [design sketches](docs/research/example-review.md).
 
-## What felt surprising?
+## What made you pause?
 
-[Open a feedback issue](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md)
-with a line you had to read twice, a shape you expected to be different,
-or a calculation you wanted to write. A small unfinished example is welcome.
-The syntax is still changing.
+If you had to read a line twice, [show us the line](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md)
+and tell us what you expected it to do. An unfinished example of something
+you'd like to write is welcome too. The syntax is still changing.
