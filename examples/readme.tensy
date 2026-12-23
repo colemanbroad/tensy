@@ -1,0 +1,11 @@
+# Open this file alongside stdlib.tensy (softmax) and gpt2.tensy (GptW).
+
+# Channel statistics broadcast across batch and spatial axes.
+normalize(x[b c h w], mu[c], sigma[c]) = (x - mu) / sigma
+
+# Each row of src lists the nodes sending messages to v.
+neighbor_attn(x[v d], src : [v e]&v, score[v e])
+    softmax{e}(score) *e x[v=src]
+
+# Stack matching checkpoints along m, then reduce m in every field.
+blend(w[m], models : [m]GptW) = w *m models

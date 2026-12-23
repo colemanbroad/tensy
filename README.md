@@ -49,6 +49,19 @@ indented lines with `x *d x{j=i}` and rerun `uv run play.py`.
 The diagonal becomes `0, 9, 16`. The `*d` means multiply and sum over `d`,
 just like `einsum("id,jd->ij", x, x)`.
 
+## Normalize an image batch
+
+For an image batch shaped `[batch, channels, height, width]`, PyTorch
+and JAX align a vector of means with **width**. If width equals the
+channel count, `x - mu` runs but subtracts the wrong means.
+
+```tensy
+normalize(x[b c h w], mu[c], sigma[c]) = (x - mu) / sigma
+```
+
+Here `c` picks the channels. Switch the input to `x[b h w c]` and the
+formula stays the same.
+
 ## [Attention](examples/stdlib.tensy)
 
 ```tensy
@@ -62,7 +75,28 @@ Each query `t` scores every key `s`. `softmax{s}` normalizes over keys.
 Then `a *s v` takes a weighted average of the values, one vector per
 query. The `...` lets batch and head axes pass through.
 
+### Attend only to neighbors
+
+```tensy
+neighbor_attn(x[v d], src : [v e]&v, score[v e])
+    softmax{e}(score) *e x[v=src]
+```
+
+`src` lists neighbor IDs (`&v`) for each node. `x[v=src]` looks up their
+features, and `softmax{e}` normalizes over just those neighbors. The same
+code works with [uneven neighbor lists](docs/tour.md#what-if-you-only-care-about-neighbors).
+
+## Blend GPT-2 checkpoints
+
+```tensy
+blend(w[m], models : [m]GptW) = w *m models
+```
+
+Stack two [GPT-2 checkpoints](examples/gpt2.tensy) along `m` and pass
+`[0.25, 0.75]` as weights. That one expression blends every matching
+parameter, from token embeddings to layer norm biases.
+
+[Open the examples](examples/readme.tensy) ·
 [Take the short tour](docs/tour.md) ·
-[Explore GPT-2](examples/gpt2.tensy) ·
 [See shapes in your editor](tree-sitter-tensy/README.md) ·
 [Give feedback](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md)
