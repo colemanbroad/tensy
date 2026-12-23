@@ -1,4 +1,17 @@
-# Open this file alongside stdlib.tensy (softmax) and gpt2.tensy (GptW).
+# Open this file alongside stdlib.tensy (softmax, mean) and gpt2.tensy (GptW).
+
+# A perfect prediction scores 0, even when pred has a trailing axis of size 1.
+loss(pred[b o], y[b]) = mean{(b o)} (pred - y)^2
+
+# Causal multi-head attention. The declared result keeps the axes in input order.
+attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
+    z    = x *dim qkv
+    q    = z[j=0]
+    k    = z[j=1]{s=t}
+    v    = z[j=2]{s=t}
+    mask = for t s. s ≤ t
+    a    = softmax{s}(q *d k / sqrt(d) if mask else -inf)
+    (a *s v) *{h d} out
 
 # Channel statistics broadcast across batch and spatial axes.
 normalize(x[b c h w], mu[c], sigma[c]) = (x - mu) / sigma

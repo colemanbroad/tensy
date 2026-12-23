@@ -2,20 +2,41 @@
 
 **What if the axis names in `einsum` worked everywhere?**
 
-Tensy is an experimental language for tensor math. It checks shapes by
-axis name and compiles to JAX, including support for [`jit` and `grad`](docs/tour.md#call-tensy-from-jax).
+Tensy is a small, experimental language for tensor math. You name the axes.
+The compiler lines them up, checks them before anything runs, and hands you
+a JAX function that works with `jit` and `grad`.
 
-## Pairwise distances
-
-Here's one way to compare every pair of rows in PyTorch or JAX.
+## The bug you've already written
 
 ```python
-def distances(x):
-    delta = x[:, None, :] - x[None, :, :]
-    return (delta**2).sum(-1) ** 0.5
+# pred has shape [batch, 1], y has shape [batch]
+loss = ((pred - y) ** 2).mean()
 ```
 
-The same function in [Tensy](play.tensy) names the rows `i` and the coordinates `d`.
+Take `y = [0, 1, 2, 3]` and a model that gets every answer right. PyTorch
+and JAX both return **2.5**. Shapes line up from the right, so the
+subtraction compares every prediction with every target. Nothing
+crashes. The model just trains badly.
+
+```tensy
+loss(pred[b o], y[b]) = mean{(b o)} (pred - y)^2
+```
+
+Tensy returns **0**. Both arguments have an axis called `b`, so that's
+where they line up.
+
+## Try it
+
+[uv](https://docs.astral.sh/uv/) handles Python and JAX. A CPU is enough.
+
+```sh
+git clone https://github.com/colemanbroad/tensy.git
+cd tensy
+uv run play.py
+```
+
+This runs [play.tensy](play.tensy), which finds the distance between every
+pair of points.
 
 ```tensy
 distances(x[i d])
@@ -23,20 +44,9 @@ distances(x[i d])
     sqrt(sum{d} delta^2)
 ```
 
-`x{j=i}` renames the row axis on the right. Now `i` and `j` vary independently
-while `d` keeps coordinates aligned. Sum over `d` to get one distance per pair `[i j]`.
-
-## Try it
-
-[uv](https://docs.astral.sh/uv/) handles Python and JAX. A CPU is enough.
-
-```sh
-git clone git@github.com:colemanbroad/tensy.git
-cd tensy
-uv run play.py
-```
-
-You'll get the distances between the corners of a 3–4–5 triangle.
+`x{j=i}` renames the row axis. Now `i` and `j` vary independently, like
+`x[:, None] - x[None, :]`, while `d` keeps the coordinates aligned. The
+corners of a 3–4–5 triangle give
 
 ```text
 [[0. 3. 4.]
@@ -44,59 +54,159 @@ You'll get the distances between the corners of a 3–4–5 triangle.
  [4. 5. 0.]]
 ```
 
-**Try dot products.** In [play.tensy](play.tensy), replace the two
-indented lines with `x *d x{j=i}` and rerun `uv run play.py`.
-The diagonal becomes `0, 9, 16`. The `*d` means multiply and sum over `d`,
+**Change it.** Replace the two indented lines with `x *d x{j=i}` and run it
+again. `*d` means multiply and sum over `d`, so you get every dot product,
 just like `einsum("id,jd->ij", x, x)`.
 
-## Normalize an image batch
+## What you already know, by name
 
-For an image batch shaped `[batch, channels, height, width]`, PyTorch
-and JAX align a vector of means with **width**. If width equals the
-channel count, `x - mu` runs but subtracts the wrong means.
+| PyTorch / JAX | Tensy |
+|---|---|
+| `x.sum(-1)` | `sum{d} x` |
+| `softmax(z, -1)` | `softmax{s}(z)` |
+| `einsum("btd,bsd->bts", q, k)` | `q *d k` |
+| `x - mu[None, :, None, None]` | `x - mu` |
+| `x[:, None] - x[None, :]` | `x - x{j=i}` |
+| `emb[tokens]` | `emb[vocab=tokens]` |
+| `x.view(B, T, H, C // H)` | `x{(h d)=c}` |
+| `lax.scan(step, x0, layers)` | `for l with x = x0` |
+| `tree_map(lambda p, g: p - lr * g, params, grads)` | `params - lr * grads` |
+| `jax.grad(loss)(params, x)` | `grad{params}(loss)(params, x)` |
 
-```tensy
-normalize(x[b c h w], mu[c], sigma[c]) = (x - mu) / sigma
+## Attention without the reshaping
+
+You may know this one by heart.
+
+```python
+B, T, C = x.shape
+q, k, v = self.qkv(x).split(C, dim=2)
+q = q.view(B, T, H, C // H).transpose(1, 2)
+k = k.view(B, T, H, C // H).transpose(1, 2)
+v = v.view(B, T, H, C // H).transpose(1, 2)
+a = (q @ k.transpose(-2, -1)) / math.sqrt(C // H)
+a = a.masked_fill(mask[:T, :T] == 0, float("-inf"))
+y = F.softmax(a, dim=-1) @ v
+y = self.out(y.transpose(1, 2).contiguous().view(B, T, C))
 ```
 
-Here `c` picks the channels. Switch the input to `x[b h w c]` and the
-formula stays the same.
-
-## [Attention](examples/stdlib.tensy)
+Here it is in Tensy, weights included.
 
 ```tensy
-attn(q[t d ...], k[s d ...], v[s e ...])
-    z = q *d k / sqrt(d)
-    a = softmax{s}(z)
-    a *s v
+attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
+    z    = x *dim qkv
+    q    = z[j=0]
+    k    = z[j=1]{s=t}
+    v    = z[j=2]{s=t}
+    mask = for t s. s ≤ t
+    a    = softmax{s}(q *d k / sqrt(d) if mask else -inf)
+    (a *s v) *{h d} out
 ```
 
-Each query `t` scores every key `s`. `softmax{s}` normalizes over keys.
-Then `a *s v` takes a weighted average of the values, one vector per
-query. The `...` lets batch and head axes pass through.
+Each query `t` scores every key `s`, and the mask hides the future. Nothing
+gets transposed, because no axis has a position to be in. The batch `b`
+appears only in the signature. The heads `h` come along on their own until
+the last line sums them away.
 
-### Attend only to neighbors
+## Parameters are values
+
+This is the AdamW loop from the [GPT-2 example](examples/gpt2.tensy).
+`p` is every weight in the model.
+
+```tensy
+(p, m, v) = for s with p = p0, m = 0, v = 0
+    g  = grad{p}(gptloss)(p, tk, y)
+    m' = d1 * m + (1 - d1) * g
+    v' = d2 * v + (1 - d2) * g^2
+    mh = m' / (1 - d1^(s + 1))
+    vh = v' / (1 - d2^(s + 1))
+    p' = p - lr * (mh / (sqrt(vh) + 1e-8) + wd * p)
+    (p', m', v')
+```
+
+It reads like the paper, and there's no `tree_map` in sight. The same goes
+for blending checkpoints. Stack a few along `m`, choose the weights `w`, and
+every matching parameter is averaged at once.
+
+```tensy
+blend(w[m], models : [m]GptW) = w *m models
+```
+
+## Uneven lists without padding
+
+In a graph, each node has its own number of neighbors.
 
 ```tensy
 neighbor_attn(x[v d], src : [v e]&v, score[v e])
     softmax{e}(score) *e x[v=src]
 ```
 
-`src` lists neighbor IDs (`&v`) for each node. `x[v=src]` looks up their
-features, and `softmax{e}` normalizes over just those neighbors. The same
-code works with [uneven neighbor lists](docs/tour.md#what-if-you-only-care-about-neighbors).
+`src` lists neighbor IDs. Its type `&v` says they point at nodes, so
+`x[v=src]` looks up their features. `softmax{e}` normalizes over just those
+neighbors. The same code runs on a rectangular table or on
+[packed rows of different lengths](docs/tour.md#what-if-you-only-care-about-neighbors).
 
-## Blend GPT-2 checkpoints
+## Mistakes show up before you run
+
+Sum over the features, then take a softmax over the last axis. In PyTorch
+the last axis is now the rows, so you quietly normalize the wrong thing.
 
 ```tensy
-blend(w[m], models : [m]GptW) = w *m models
+scores(x[i d])
+    total = sum{d} x
+    softmax{d}(total)
 ```
 
-Stack two [GPT-2 checkpoints](examples/gpt2.tensy) along `m` and pass
-`[0.25, 0.75]` as weights. That one expression blends every matching
-parameter, from token embeddings to layer norm biases.
+```text
+scores.tensy:3:4: error: call to 'softmax': argument for 'x' ([i]) lacks expected index 'd'
+```
 
-[Open the examples](examples/readme.tensy) ·
-[Take the short tour](docs/tour.md) ·
-[See shapes in your editor](tree-sitter-tensy/README.md) ·
-[Give feedback](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md)
+You get the same messages [in your editor](tree-sitter-tensy/README.md),
+along with the shape of any variable you hover over.
+
+## Use it from your own code
+
+Keep your data loading and training scripts. Load a Tensy file and call its
+functions with JAX arrays.
+
+```python
+import jax
+from tensy.tojax import load_files
+
+attn = jax.jit(load_files(["examples/stdlib.tensy"])["attn"])
+```
+
+Arrays go in and out by position, in the order of the signature. Write the
+result shape, like `→ [b t dim]` above, when your Python code depends on it.
+
+**Coming from PyTorch?** Tensy runs on JAX. DLPack moves tensors between the
+two, but PyTorch's autograd won't follow them, so take gradients on the
+Tensy side.
+
+## Is it fast?
+
+It compiles to ordinary JAX, so XLA does the heavy lifting. Here it is next
+to the fastest JAX version we wrote by hand.
+
+| Milliseconds, lower is better | Handwritten JAX | Tensy |
+|---|---:|---:|
+| GPT-2 loss | 0.59 | **0.57** |
+| GPT-2, five training steps | **5.62** | 5.94 |
+| 1D U-Net | **0.85** | 0.91 |
+| 1D UNETR | **1.03** | 1.35 |
+
+These are small models in `float32` on an Apple M5 Max CPU. We haven't
+measured GPUs yet, and convolutions in `float64` have more catching up to do.
+[See all the numbers](bench/RESULTS.md).
+
+## Where to next
+
+Tensy is a research project. The syntax still changes, and there's no
+package to `pip install` yet. It's ready for you to play with and argue about.
+
+- **[Take the short tour](docs/tour.md)** to go from triangles to attention.
+- **Read a model you know**, like [GPT-2](examples/gpt2.tensy),
+  [U-Net](examples/unet.tensy), [mixture of experts](examples/moe.tensy),
+  [diffusion](examples/diffusion.tensy), [a VAE](examples/vae.tensy) or
+  [DQN](examples/dqn.tensy).
+- **[Tell us what confused you](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md)**,
+  or what you wanted to write and couldn't.
