@@ -13,5 +13,5 @@ bottleneck(x[l p c]) → [p' c']
 # A data-dependent experiment. Fall back to level zero for nonpositive sums.
 route_levels(x[l p c])
     score = sum{(p c)} x
-    pick = for l. l if score > 0 else 0
+    pick  = for l. l if score > 0 else 0
     x[l=pick]{p'=p c'=c}

@@ -24,7 +24,7 @@ topk(z[e ...], k : int) → [r ...]int
 moe_aux_loss(z[n e ...], tp[n r ...])
     probs = softmax{e}(z)
     frac  = for e. mean{(n r)} (tp == e)  # fraction of picks routed to expert e
-    mp    = mean{n} probs          # mean router probability for expert e
+    mp    = mean{n} probs                 # mean router probability for expert e
     e * (frac *e mp)
 
 # 1. Token-centric gather-execute-combine (best for small batch / decode).
@@ -41,15 +41,15 @@ moe_gather(x[m ...], p : MoeW, k : int)
 #    Packs tokens into fixed [e c m] expert buffers so each expert runs dense GEMMs
 #    with zero weight gathering; tokens whose slot >= cap are dropped.
 moe_capacity(x[n m ...], p : MoeW, k : int, cap : int)
-    c = cap
+    c    = cap
     z    = x *m p.wr
     tp   = topk{e → r}(z, k)
     g    = softmax{r}(z[e = tp])
     in_e = (tp == (for e. e))  # 1 iff token n's r-th pick is expert e
     # Exclusive prefix sum over (n, r) gives each token's slot inside expert e's buffer:
     slot = for n r. sum{(n' r')} in_e{n'=n r'=r} * ((n' < n) + (n' == n) * (r' < r))
-    disp = in_e * (slot == (for c. c))   # dispatch mask (drops overflow >= cap)
-    xe   = sum{(n r)} x * disp  # pack tokens into [e c m] expert buffers
+    disp = in_e * (slot == (for c. c))  # dispatch mask (drops overflow >= cap)
+    xe   = sum{(n r)} x * disp          # pack tokens into [e c m] expert buffers
     ye   = (silu(xe *m p.wg) * (xe *m p.wu)) *f p.wd
     sum{(r e c)} (g * disp) * ye  # weighted combine back to [n m]
 

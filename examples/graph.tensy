@@ -7,7 +7,7 @@
 # GCN (Kipf & Welling): degree-normalized aggregation with self-loop.
 gcn(x[v m ...], sr : [e]&v, ds : [e]&v, w[m m']) → [v m' ...]
     dg[v] = 1 + sum{e} (1.0 * (ds == v))
-    sq = sqrt(dg[v = sr] * dg[v = ds])
+    sq    = sqrt(dg[v = sr] * dg[v = ds])
     ag[v] = sum{e} (x[v = sr] / sq) * (ds == v)
     relu((x / dg + ag) *m w)
 

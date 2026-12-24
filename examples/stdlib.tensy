@@ -130,7 +130,7 @@ rank(x[i ...])
 smallest(x[i ...], k : int) → [i' ...]&i
     assert k ≥ 0
     i' = i if i < k else k
-    r = rank{i}(x)
+    r  = rank{i}(x)
     for i'. sum{i} i * (r == i')
 
 # Concatenation along p and p' into p" of length |p| + |p'|.
@@ -154,7 +154,7 @@ conv(x[p c ...], w[u c c'])
 # 2x max pooling (stride 2).
 maxpool(y[p ...]) → [p' ...]
     p' = p // 2
-    r = 2
+    r  = 2
     for p'. max{r} y[p = 2 * p' + r]
 
 # Halve each spatial extent independently, dropping incomplete windows.
@@ -178,5 +178,5 @@ upconv_nb(x[p c ...], w[r c c']) → [p' c' ...]
 # Strided 16x patch embedding convolution with bias.
 patchify(x[p c ...], w[r c m], bs[m]) → [p' m ...]
     p' = p // 16
-    r = 16
+    r  = 16
     for p'. (sum{(r c)} x[p = 16 * p' + r] * w) + bs

@@ -18,7 +18,7 @@ kx : Kx
 
 # One voxel. Only offsets and variances have a component axis.
 type Descriptor
-    off va : [d]float
+    off va       : [d]float
     zy zx yx cnt : float
 
 # 1D same-padded separable convolution (lowers to native 1D stablehlo.convolution).

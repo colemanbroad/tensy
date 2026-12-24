@@ -36,7 +36,7 @@ selected_rows(x[b t d], pick : [s]&b)
 
 # Same result as selected_last_direct, with pick fixed in pack_selected_last.
 selected_last(x[b t d], last : [b]&t, pick : [s]&b)
-    t' = t[b=pick]
+    t'   = t[b=pick]
     rows = x[b=pick]
     ends = last[b=pick]
     rows[t'=ends]

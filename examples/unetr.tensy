@@ -24,7 +24,7 @@ h : Head
 c : HeadDim
 f : Hidden
 l : Layer = 12
-j = 3
+j         = 3
 a d k : Chan
 
 # ---- weights ----
@@ -109,8 +109,8 @@ unetr_up(x[b p c], s[b p' c"], k : UnetrUpW) → [b p' c1]float
     t = upconv_nb(x, k.wt)
     resp{b p' c0 → b p' c1}(concat{c' c" → c0}(t, s), k.k)
 
-tok   = upconv_nb{n m r d → p4 c4}
-stp   = unetr_step{b p4 c4 → b p3 c3}
+tok = upconv_nb{n m r d → p4 c4}
+stp = unetr_step{b p4 c4 → b p3 c3}
 
 unetr(x[b p a], w : UNetRW) → [b p k]float
     z  = vit_enc(x, w.vt)

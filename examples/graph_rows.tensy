@@ -9,9 +9,9 @@ gcn_rows(x[v m ...], sr : [v e]&v, w[m m']) → [v m' ...]
 # Empty packed rows contribute zero to the final sum.
 # The caller can supply a uniform width or a separate width per vertex.
 gat_rows(x[v m ...], sr : [v e ...]&v, w[m m'], a1[m'], a2[m']) → [v m' ...]
-    z = x *m w
-    dst = z *m' a1
-    src = z *m' a2
+    z     = x *m w
+    dst   = z *m' a1
+    src   = z *m' a2
     score = lrelu(dst + src[v=sr], 0.2)
     softmax{e}(score) *e z[v=sr]
 
@@ -28,11 +28,11 @@ incoming(x[v d], sr : [v e]&v, a[v e]) → [v]Message
 
 # Each vertex owns a list of incoming edges.
 type Edge
-    src : &v
+    src    : &v
     weight : float
 
 type Vertex
-    x : [d]float
+    x     : [d]float
     edges : [e]Edge
 
 neighbors(g : [v]Vertex) → [v d] = g.edges.weight *e g.x[v=g.edges.src]

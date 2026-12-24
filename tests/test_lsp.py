@@ -160,7 +160,7 @@ full(x[a b c d]) = for d. x + |d|
             self.assertIn("t' : [s]Time", md)
             self.assertIn("= t[b=pick]", md)
         dest = definition(self.analysis, path, text, row, col)
-        _, site, q = self._pos("examples/dependent.tensy", "t' = t[b=pick]")
+        _, site, q = self._pos("examples/dependent.tensy", "t'   = t[b=pick]")
         self.assertIn("t' : [s]Time", hover(self.analysis, path, text, site, q))
         self.assertEqual(dest, (path, site, q, q + 2))
         _, header, pos = self._pos("examples/dependent.tensy", "pos : [b]&t")
@@ -257,7 +257,7 @@ full(x[a b c d]) = for d. x + |d|
     def test_hover_and_goto_dim_bound_alias(self):
         path, line, col = self._pos("examples/unetr.tensy", "tok(z[l=3]", 1)
         md = hover(self.analysis, path, self.texts[path], line, col)
-        self.assertIn("tok   = upconv_nb{n m r d → p4 c4}", md)
+        self.assertIn("tok = upconv_nb{n m r d → p4 c4}", md)
         self.assertIn("specialization of `upconv_nb(", md)
 
         hit = definition(self.analysis, path, self.texts[path], line, col)
@@ -302,7 +302,7 @@ full(x[a b c d]) = for d. x + |d|
         self.assertNotIn("0.999", md_d2)
 
         # Axis `tok` in jem.tensy resolves to `tok : Tok` (NOT unetr.tensy's `tok = upconv_nb{...}` alias!)
-        path_j, line_j, col_j = self._pos("examples/jem.tensy", "pick = smallest{tok", 16)
+        path_j, line_j, col_j = self._pos("examples/jem.tensy", "smallest{tok", 9)
         md_tok = hover(self.analysis, path_j, self.texts[path_j], line_j, col_j)
         self.assertIn("tok : Tok", md_tok)
         self.assertNotIn("upconv_nb", md_tok)

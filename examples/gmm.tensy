@@ -41,7 +41,7 @@ em(data[n d], mu0[k d], var0[k d], weight0[k])
         count     = sum{n} resp                                      # [k]   effective samples per component
         mu'       = (sum{n} (resp * data)) / count                   # [k d] M-step means
         variance' = (sum{n} (resp * (data - mu')^2)) / count + 1e-6  # [k d] M-step diagonal variances
-        weight'   = count / n                                      # [k]   M-step mixture weights
+        weight'   = count / n                                        # [k]   M-step mixture weights
         (mu', variance', weight')
     mu
 
@@ -65,11 +65,11 @@ log_likelihood_full(data[n d ...], mu[k d ...], cov[k d d' ...], weight[k ...])
 # Run |i| iterations of full-covariance EM from (mu0, cov0, weight0); return fitted means.
 em_full(data[n d], mu0[k d], cov0[k d d'], weight0[k])
     (mu, cov, weight) = for i with mu = mu0, cov = cov0, weight = weight0
-        resp    = e_step_full(data, mu, cov, weight)                                # [n k]    E-step responsibilities
-        count   = sum{n} resp                                                       # [k]      effective samples per component
-        mu'     = (sum{n} (resp * data)) / count                                    # [k d]    M-step means
-        diff    = data - mu'                                                        # [n k d]  centered samples
+        resp    = e_step_full(data, mu, cov, weight)                                          # [n k]    E-step responsibilities
+        count   = sum{n} resp                                                                 # [k]      effective samples per component
+        mu'     = (sum{n} (resp * data)) / count                                              # [k d]    M-step means
+        diff    = data - mu'                                                                  # [n k d]  centered samples
         cov'    = (sum{n} (resp * diff * diff{d' = d})) / count + 1e-6 * (for d d'. d == d')  # [k d d'] M-step full covariances
-        weight' = count / n                                                       # [k]      M-step mixture weights
+        weight' = count / n                                                                   # [k]      M-step mixture weights
         (mu', cov', weight')
     mu

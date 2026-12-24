@@ -96,7 +96,7 @@ type TeachW
 
 type JemW
     core : TeachW       # student; teacher is an EMA of this
-    mt   : [dim]float     # mask token replacing masked student tokens
+    mt   : [dim]float   # mask token replacing masked student tokens
     sh   : [str]SHeadW  # one struct head per struct layer
 
 # ---- inputs ----
@@ -108,11 +108,11 @@ type Origin
 # One batch: two views, their overlap, and sampled struct-token noise.
 type JemIn
     vs vt  : [b ch vz vy vx]float  # student and teacher views
-    ms     : [b gz gy gx]bool    # student tokens that are masked
-    so t_o : Origin              # student and teacher view origins
+    ms     : [b gz gy gx]bool      # student tokens that are masked
+    so t_o : Origin                # student and teacher view origins
     rn     : [b gz gy gx]float     # noise that ranks struct tokens
-    lt     : [tgt]int            # target layers, 1-based
-    ls     : [str]int            # struct layers, 0 = patch embedding
+    lt     : [tgt]int              # target layers, 1-based
+    ls     : [str]int              # struct layers, 0 = patch embedding
 
 # ---- heads ----
 
@@ -138,7 +138,7 @@ tembed(d : JemIn, tw : TeachW)
 
 # Residual stream of the teacher after each block.
 tstream(d : JemIn, tw : TeachW)
-    te = tembed(d, tw)              # [b gz gy gx dim]
+    te = tembed(d, tw)                            # [b gz gy gx dim]
     pg = for gz gy gx. sincos{→ dim}(gz, gy, gx)  # [gz gy gx dim]
     residreg{(gz gy gx) dim reg}(te + pg, tw.enc, tw.rg)  # [l b gz gy gx dim]
 
@@ -167,11 +167,11 @@ source(d : JemIn) → [b gz gy gx](Gz, Gy, Gx)
 
 # Reuse the student log probabilities from the KL loss.
 collapse_logp(logp[b tok proto ...])
-    prob = exp(logp)
+    prob        = exp(logp)
     conditional = mean{(b tok)} (-sum{proto} prob * logp)
-    avg = mean{b} prob
-    safe = avg if avg > 1e-8 else 1e-8
-    marginal = mean{tok} (-sum{proto} avg * log(safe))
+    avg         = mean{b} prob
+    safe        = avg if avg > 1e-8 else 1e-8
+    marginal    = mean{tok} (-sum{proto} avg * log(safe))
     log(proto) + conditional - marginal
 
 tokens(x[gz gy gx ...]) → [tok ...] = x{tok=ravel(gz gy gx)}
@@ -179,14 +179,14 @@ tokens(x[gz gy gx ...]) → [tok ...] = x{tok=ravel(gz gy gx)}
 # The same positions select the student, aligned teacher and validity mask.
 # Padding when fewer than sm overlap contributes to neither sum in wmean.
 structure(s[b gz gy gx dim], t[str b gz gy gx dim], noise[b gz gy gx], overlap[b gz gy gx], sh : [str]SHeadW)
-    score = tokens(noise if overlap else inf)
-    pick = smallest{tok → tok'}(score, sm)
-    valid = tokens(overlap)[tok=pick]
-    pairs = pairmask{tok' → tok' tok"}(valid)
-    u = l2norm{sdim}(shead(tokens(s)[tok=pick], sh), 1e-6)
-    v = l2norm{dim}(znorm{dim}(tokens(t)[tok=pick], 1e-5), 1e-6)
-    ss = gram{tok' sdim → tok' tok"}(u)
-    tt = stopgrad(gram{tok' dim → tok' tok"}(v))
+    score     = tokens(noise if overlap else inf)
+    pick      = smallest{tok → tok'}(score, sm)
+    valid     = tokens(overlap)[tok=pick]
+    pairs     = pairmask{tok' → tok' tok"}(valid)
+    u         = l2norm{sdim}(shead(tokens(s)[tok=pick], sh), 1e-6)
+    v         = l2norm{dim}(znorm{dim}(tokens(t)[tok=pick], 1e-5), 1e-6)
+    ss        = gram{tok' sdim → tok' tok"}(u)
+    tt        = stopgrad(gram{tok' dim → tok' tok"}(v))
     per_layer = wmean{(b tok' tok")}((ss - tt)^2, pairs)
     mean{str} per_layer
 
@@ -210,7 +210,7 @@ klterm(d : JemIn, w : JemW, tw : TeachW, iv : int)
     sum{tgt} lweight(d.lt, l) * wmean{(b gz gy gx)}(kl, ow * sq)
 
 rglobal(d : JemIn, w : JemW)
-    sf = layerat{tgt l}(d.lt, sstream(d, w))
+    sf   = layerat{tgt l}(d.lt, sstream(d, w))
     logp = logsoftmax{proto}(jemhead(sf, w.core.hd))
     sum{tgt} lweight(d.lt, l) * collapse_logp{b (gz gy gx) proto}(logp)
 
@@ -218,9 +218,9 @@ rglobal(d : JemIn, w : JemW)
 rstruct(d : JemIn, w : JemW, tw : TeachW)
     assert l > 0
     sx = sstream(d, w)
-    s = layernorm{dim}(sx[l = l - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
+    s  = layernorm{dim}(sx[l = l - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
     tr = tembed(d, tw) if d.ls == 0 else layerat{str l}(d.ls, tstream(d, tw))
-    t = tr[(gz gy gx) = source(d)]
+    t  = tr[(gz gy gx) = source(d)]
     structure(s, t, d.rn, inside(d), w.sh)
 
 # ---- schedules and full loss ----

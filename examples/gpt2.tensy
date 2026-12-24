@@ -55,8 +55,8 @@ type GptBlockW
 type GptW
     we : [vo dim]float   # token embedding (also tied output head)
     wp : [pos dim]float  # learned position embedding
-    nf : NormW         # final LayerNorm
-    bl : [l]GptBlockW  # one block per layer, stacked along l
+    nf : NormW           # final LayerNorm
+    bl : [l]GptBlockW    # one block per layer, stacked along l
 
 # ---- model ----
 
