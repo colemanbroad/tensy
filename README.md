@@ -161,6 +161,28 @@ ensemble(tk : [b pos]&vo, models : [m]GptW) = mean{m} softmax{vo}(gpt2(tk, model
 `gpt2` was written for one model. Hand it a stack and `m` rides along, with no
 `vmap` and no `in_axes`.
 
+## A gradient for every example
+
+Private training clips each example's gradient before averaging, so no single
+example can pull too hard. PyTorch and JAX usually hand you the average, with
+the individual gradients already gone. Getting them back takes something like
+`vmap(grad(sq_err), in_axes=(None, 0, 0))`.
+
+```tensy
+sq_err(w[d], x[d], y) = (x *d w - y)^2
+
+clipped_grad(w[d], x[b d], y[b]) → [d]
+    g    = for b. grad{w}(sq_err)(w, x, y)
+    size = sqrt(sum{d} g^2)
+    mean{b} g / (size if size > 1 else 1)
+```
+
+`sq_err` is written for one example. `for b.` asks for its gradient at every
+`b`, so `g` has shape `[b d]`. The next two lines measure each gradient, shrink
+the ones longer than 1, and average. Write `mean{b}` in place of `for b.` and
+you get the ordinary batch gradient. For a whole struct of parameters, declare
+the loss with `...` and leave out the `for`.
+
 ## Uneven lists without padding
 
 In a graph, each node has its own number of neighbors.
@@ -207,6 +229,7 @@ along with the shape of any variable you hover over.
 | `lax.scan(step, x0, layers)` | `for l with x = x0` |
 | `tree_map(lambda p, g: p - lr * g, params, grads)` | `params - lr * grads` |
 | `jax.grad(loss)(params, x)` | `grad{params}(loss)(params, x)` |
+| `vmap(grad(loss), (None, 0))(w, x)` | `for b. grad{w}(loss)(w, x)` |
 
 ## Try it
 

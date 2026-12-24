@@ -37,6 +37,14 @@ video_block(x[b t h w d]) → [b t h w d]
 # Channel statistics broadcast across batch and spatial axes.
 normalize(x[b c h w], mu[c], sigma[c]) = (x - mu) / sigma
 
+# Clip each example's gradient to length 1 before averaging, as in private training.
+sq_err(w[d], x[d], y) = (x *d w - y)^2
+
+clipped_grad(w[d], x[b d], y[b]) → [d]
+    g    = for b. grad{w}(sq_err)(w, x, y)
+    size = sqrt(sum{d} g^2)
+    mean{b} g / (size if size > 1 else 1)
+
 # Each row of src lists the nodes sending messages to v.
 neighbor_attn(x[v d], src : [v e]&v, score[v e])
     softmax{e}(score) *e x[v=src]
