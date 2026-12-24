@@ -1,5 +1,8 @@
 """Tests for source-to-source reverse-mode AD (`tensy.ad`): check + compile + numerical verify."""
 
+from contextlib import nullcontext
+from importlib.util import find_spec
+from itertools import product
 import os
 from pathlib import Path
 import sys
@@ -278,6 +281,70 @@ cost(x[b h w], pick : [b s](&h, &w)) = sum{(b s)} take(x, pick)
         with jaxshim.installed():
             got_p = ns["gpttrain"](pack_gpt2_weights(p_tr), tk_tr, y_tr)
         self.assertLess(max_diff(got_p, want_p), 1e-12)
+
+
+SQUARE = "err(w[d], x[d], y) = (x *d w - y)^2\n"
+
+
+class TestGradientCalls(unittest.TestCase):
+    def setUp(self):
+        rng = np.random.default_rng(0)
+        self.w, self.x, self.y = rng.normal(size=4), rng.normal(size=(3, 4)), rng.normal(size=3)
+        self.per_example = 2 * (self.x @ self.w - self.y)[:, None] * self.x
+
+    # Run `f` through jax.grad and through the expanded source, on the stand-in and on JAX when installed.
+    def check(self, src, args, want):
+        files = [("grad.tensy", src)]
+        backends = [jaxshim.installed] + [nullcontext] * bool(find_spec("jax"))
+        for sources, backend in product((files, expand_grads(files)), backends):
+            ns: dict = {}
+            with backend():
+                exec(JaxCompiler(analyze(sources)).compile(), ns)
+                got = ns["f"](*args)
+            for a, b in zip(got, want) if isinstance(want, tuple) else [(got, want)]:
+                self.assertEqual(np.shape(a), np.shape(b))
+                np.testing.assert_allclose(a, b, atol=1e-5)
+
+    def test_loop_indices_map_the_gradient(self):
+        args = self.w, self.x, self.y
+        sig = SQUARE + "f(w[d], x[b d], y[b])"
+        self.check(sig + " → [b d] = for b. grad{w}(err)(w, x, y)\n", args, self.per_example)
+        self.check(sig + " → [d] = sum{b} grad{w}(err)(w, x, y)\n", args, self.per_example.sum(0))
+
+    def test_each_example_can_have_its_own_weights(self):
+        w = np.stack([self.w, 2 * self.w, -self.w])
+        want = 2 * ((self.x * w).sum(1) - self.y)[:, None] * self.x
+        self.check(SQUARE + "f(w[b d], x[b d], y[b]) → [b d] = for b. grad{w}(err)(w, x, y)\n", (w, self.x, self.y), want)
+
+    def test_scalar_loss(self):
+        src = "err(w, a) = (w * a)^2\nf(w, a[b]) → [b] = for b. grad{w}(err)(w, a)\n"
+        self.check(src, (0.5, self.y), self.y**2)
+
+    def test_broadcast_loss_returns_values_and_gradients(self):
+        src = "err(w[d ...], x[d ...], y[...]) = (x *d w - y)^2\nf(w[d], x[b d], y[b])\n    (l, g) = value_and_grad{w}(err)(w, x, y)\n    (l, g)\n"
+        self.check(src, (self.w, self.x, self.y), ((self.x @ self.w - self.y)**2, self.per_example))
+
+    def test_gradient_keeps_the_names_of_a_transposed_argument(self):
+        src = "err(w[d e], x[d]) = sum{e} (x *d w)^2\nf(w[e d], x[d]) → [e d] = grad{w}(err)(w, x)\n"
+        w = np.stack([self.w, self.w + 1, self.w - 1])
+        self.check(src, (w, self.x[0]), 2 * (w @ self.x[0])[:, None] * self.x[0])
+
+    def test_gradients_beside_packed_rows(self):
+        sig = "f(w[d], x[v d], y[v], s[v e]) → [v d]\n    e : [v]int\n"
+        ns: dict = {}
+        with jaxshim.installed():
+            exec(JaxCompiler(analyze([("rows.tensy", SQUARE + sig + "    (sum{e} s) * (for v. grad{w}(err)(w, x, y))\n")])).compile(), ns)
+            got = ns["f"](self.w, self.x, self.y, np.array([1., 2., 3., 4.]), _rows=ns["pack_rows"]([2, 1, 1]))
+        np.testing.assert_allclose(got, np.array([3, 3, 4])[:, None] * self.per_example, atol=1e-6)
+
+    # A loss over the packed rows themselves must never return the loss as if it were the gradient.
+    def test_gradients_over_packed_rows_are_an_error(self):
+        src = "err(w, a[e]) = (w * sum{e} a)^2\nf(w, s[v e]) → [v]\n    e : [v]int\n    for v. grad{w}(err)(w, s)\n"
+        ns: dict = {}
+        with jaxshim.installed():
+            exec(JaxCompiler(analyze([("rows.tensy", src)])).compile(), ns)
+            with self.assertRaisesRegex(NotImplementedError, "cannot differentiate 'err' over packed rows"):
+                ns["f"](0.5, np.array([1., 2., 3., 4.]), _rows=ns["pack_rows"]([2, 1, 1]))
 
 
 if __name__ == "__main__":

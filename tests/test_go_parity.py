@@ -136,7 +136,16 @@ model(x[b p0 c0], w[l])
         step(state)
 """
         typed = "type Batch int\ntype Time int\nb : Batch = 3; t : [b]Time = [1 14 9]; u : [3]&t = [0, 2, 1]\nf() = u\n"
+        square = "err(w[d], x[d], y) = (x *d w - y)^2\n"
         cases = [
+            ("grad_per_example", True, square + "f(w[d], x[b d], y[b]) → [b d] = for b. grad{w}(err)(w, x, y)\n"),
+            ("grad_summed", True, square + "f(w[d], x[b d], y[b]) → [d] = sum{b} grad{w}(err)(w, x, y)\n"),
+            ("grad_broadcast", True, "err(w[d ...], x[d ...]) = (x *d w)^2\nf(w[d], x[b d]) → [b d] = grad{w}(err)(w, x)\n"),
+            ("grad_extra_index", False, square + "f(w[d], x[b d], y[b]) = grad{w}(err)(w, x, y)\n"),
+            ("grad_wrong_index", False, square + "f(w[q], x[q], y) = grad{w}(err)(w, x, y)\n"),
+            ("grad_missing_argument", False, square + "f(w[d], x[d]) = grad{w}(err)(w, x)\n"),
+            ("grad_unknown_parameter", False, square + "f(w[d], x[d], y) = grad{q}(err)(w, x, y)\n"),
+            ("grad_of_tensor", False, "err(w[d], x[d]) = x * w\nf(w[d], x[d]) = grad{w}(err)(w, x)\n"),
             ("typed", True, typed),
             ("signed_data", True, "x : [3]int = [-1 0 300]\nf() = x - 1\n"),
             ("negative_length", False, "n : int = -1\nf() = for n. n\n"),

@@ -2270,10 +2270,6 @@ func isGradCall(gc *syntax.CallExpr) bool {
 }
 
 func (c *checker) inferGradApply(e, gc *syntax.CallExpr, env map[string]*Shape, path string, emitErrors bool) *Shape {
-	argShapes := make([]*Shape, len(e.Args))
-	for i, a := range e.Args {
-		argShapes[i] = c.inferExpr(a, env, path, emitErrors)
-	}
 	if len(gc.Args) == 0 {
 		return nil
 	}
@@ -2288,32 +2284,43 @@ func (c *checker) inferGradApply(e, gc *syntax.CallExpr, env map[string]*Shape, 
 		}
 		return nil
 	}
-	if db, ok := gc.Callee.(*syntax.DimBind); ok && len(db.InDims) > 0 && db.InDims[0].Kind == "ident" {
-		wrtName := db.InDims[0].Name
-		for i, p := range tinfo.Node.Params {
-			if p.Name == wrtName && i < len(argShapes) {
-				op := db.Callee.(*syntax.Name)
-				if op.ID == "value_and_grad" {
-					loss := tinfo.ReturnShape
-					if loss == nil {
-						loss = &Shape{Elem: "float"}
-					}
-					if emitErrors && (len(loss.Axes) > 0 || len(loss.SubShapes) > 0 || c.an.Types[loss.Elem] != nil) {
-						c.addErr(path, e.Span, "value_and_grad requires a scalar loss")
-					}
-					return tupleShapeOf([]*Shape{loss, argShapes[i]})
+	op, wrt := gc.Callee, 0
+	if db, ok := op.(*syntax.DimBind); ok {
+		op = db.Callee
+		if len(db.InDims) > 0 {
+			wrt = slices.IndexFunc(tinfo.Node.Params, func(p *syntax.Param) bool { return p.Name == db.InDims[0].Name })
+			if wrt < 0 {
+				if emitErrors {
+					c.addErr(path, db.Span, fmt.Sprintf("'%s' has no parameter '%s'", tn.ID, db.InDims[0].Name))
 				}
-				return argShapes[i]
+				return nil
 			}
 		}
-		if emitErrors {
-			c.addErr(path, db.Span, fmt.Sprintf("'%s' has no parameter '%s'", tn.ID, wrtName))
-		}
 	}
-	if len(argShapes) > 0 {
-		return argShapes[0]
+	mode := op.(*syntax.Name).ID
+	if ret := tinfo.ReturnShape; emitErrors && ret != nil && (len(ret.Axes) > 0 || len(ret.SubShapes) > 0 || c.an.Types[ret.Elem] != nil) {
+		c.addErr(path, e.Span, mode+" requires a scalar loss")
 	}
-	return nil
+	// The arguments follow the rules for calling the loss. Extra indices map the whole gradient.
+	call := *e
+	call.Callee = tn
+	loss := c.inferCall(&call, env, path, emitErrors)
+	if loss == nil || wrt >= len(e.Args) {
+		return nil
+	}
+	arg := c.inferExpr(e.Args[wrt], env, path, false)
+	if arg == nil {
+		return nil
+	}
+	grad := *arg
+	grad.Axes = dedup(append(append([]string{}, loss.Axes...), arg.Axes...))
+	grad.HasEllipsis = loss.HasEllipsis || arg.HasEllipsis
+	if mode == "grad" {
+		return &grad
+	}
+	pair := tupleShapeOf([]*Shape{loss, &grad})
+	pair.Axes = loss.Axes
+	return pair
 }
 
 // ---- Helpers ----

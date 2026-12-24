@@ -2272,7 +2272,6 @@ class Checker:
     def _infer_grad_apply(self, expr: A.CallExpr, env: Dict[str, Shape], path: str, emit_errors: bool) -> Optional[Shape]:
         grad_call = expr.callee
         assert isinstance(grad_call, A.CallExpr)
-        arg_shapes = [self._infer_expr(a, env, path, emit_errors) for a in expr.args]
         if not grad_call.args or not isinstance(grad_call.args[0], A.Name):
             return None
         target_fn = self.funcs.get(grad_call.args[0].id)
@@ -2280,22 +2279,27 @@ class Checker:
             if emit_errors:
                 self.error(path, grad_call.args[0].span, f"unknown function '{grad_call.args[0].id}' in grad")
             return None
-        # `grad{p}(loss)(pp, tk, y)`: return the shape of argument corresponding to param `p`
-        if isinstance(grad_call.callee, A.DimBind) and grad_call.callee.in_dims:
-            wrt_name = grad_call.callee.in_dims[0].name
-            for idx, p in enumerate(target_fn.node.params):
-                if p.name == wrt_name and idx < len(arg_shapes):
-                    grad = arg_shapes[idx]
-                    op = grad_call.callee.callee
-                    if isinstance(op, A.Name) and op.id == "value_and_grad" and grad:
-                        loss = target_fn.return_shape or Shape((), "float")
-                        if emit_errors and (loss.axes or loss.sub_shapes or loss.elem in self.types):
-                            self.error(path, expr.span, "value_and_grad requires a scalar loss")
-                        return Shape((), f"({loss.format()}, {grad.format()})", sub_shapes=(loss, grad))
-                    return grad
-            if emit_errors:
-                self.error(path, grad_call.callee.span, f"'{target_fn.node.name}' has no parameter '{wrt_name}'")
-        return arg_shapes[0] if arg_shapes else None
+        op, i = grad_call.callee, 0
+        if isinstance(op, A.DimBind):
+            names = [p.name for p in target_fn.node.params]
+            wrt_name = op.in_dims[0].name if op.in_dims else names[0]
+            if wrt_name not in names:
+                if emit_errors:
+                    self.error(path, op.span, f"'{target_fn.node.name}' has no parameter '{wrt_name}'")
+                return None
+            op, i = op.callee, names.index(wrt_name)
+        ret = target_fn.return_shape or Shape((), "float")
+        if emit_errors and (ret.axes or ret.sub_shapes or ret.elem in self.types):
+            self.error(path, expr.span, f"{op.id} requires a scalar loss")
+        # The arguments follow the rules for calling the loss. Extra indices map the whole gradient.
+        loss = self._infer_call(replace(expr, callee=grad_call.args[0]), env, path, emit_errors)
+        arg = self._infer_expr(expr.args[i], env, path, False) if i < len(expr.args) else None
+        if loss is None or arg is None:
+            return None
+        grad = replace(arg, axes=_dedup(loss.axes + arg.axes), has_ellipsis=loss.has_ellipsis or arg.has_ellipsis)
+        if op.id == "grad":
+            return grad
+        return Shape(loss.axes, f"({loss.format()}, {grad.format()})", sub_shapes=(loss, grad), has_ellipsis=loss.has_ellipsis)
 
     def _check_record_op(self, op, left, right, path, span):
         # Fieldwise operations return the same record. Every leaf must

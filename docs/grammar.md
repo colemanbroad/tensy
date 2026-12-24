@@ -7,7 +7,7 @@ Formal syntax for the Tensy language exercised in [examples/](../examples/).
 1. **Context-free bracket separation:**
    - `(...)` — value argument lists, grouping, and index tuples `(a b)`
    - `[...]` — numeric vectors in typed initializers, shapes in type annotations (`[n t]float`), parameter patterns (`x[i ...]`, `x[pos : Seq]`), and tensor indexing / slicing / gathering (`x[a=3]`, `x[a=id]`)
-   - `grad{w}(f)` and `value_and_grad{w}(f)` bind the parameter named `w` of a scalar loss function `f`. Both accept the same arguments as `f`. The first returns the gradient with the structure of `w`. The second returns `(loss, gradient)` from one forward pass.
+   - `grad{w}(f)` and `value_and_grad{w}(f)` bind the parameter named `w` of a scalar loss function `f`. Both accept the same arguments as `f`. The first returns the gradient with the structure of `w`. The second returns `(loss, gradient)` from one forward pass. Extra indices follow the rules for calling `f`, and each one maps the whole gradient. So `for b. grad{w}(f)(w, x, y)` gives one gradient per `b`, and `sum{b}` adds them up.
    - `{...}` — index-level operations:
      - on a function: bind fn-local indices positionally or by name (`softmax{t}(x)`, `dconv{p=p'}(x, k)`, `concat{tok reg -> tok'}(h0, rg)`, `sincos{-> dim}(gz, gy, gx)`)
      - on a tensor: rename, ravel, unravel, or group nickname (`x{new=old}`, `y{e=ravel(f g)}`, `y{(h i)=j}`, `y{q=(f g)}`)

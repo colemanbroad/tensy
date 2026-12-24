@@ -1725,43 +1725,13 @@ class _FnEmitter:
     # ---- call lowering ----
 
     def _emit_call(self, expr: A.CallExpr) -> Val:
-        # `grad{p}(loss)(pp, tk, y)`
-        if isinstance(expr.callee, A.CallExpr):
-            gc = expr.callee
-            gcallee = gc.callee
-            wrt_name: Optional[str] = None
-            if isinstance(gcallee, A.DimBind):
-                wrt_name = gcallee.in_dims[0].name if gcallee.in_dims else None
-                gcallee = gcallee.callee
-            if isinstance(gcallee, A.Name) and gcallee.id in ("grad", "value_and_grad") and gc.args and isinstance(gc.args[0], A.Name):
-                target_name = gc.args[0].id
-                tinfo = self.an.funcs[target_name]
-                argnum = 0
-                if wrt_name is not None:
-                    for idx, p in enumerate(tinfo.node.params):
-                        if p.name == wrt_name:
-                            argnum = idx
-                            break
-                arg_vals = [self.emit_expr(a) for a in expr.args]
-                # Align args to target_name's param axes (no extra axes inside scan)
-                aligned_codes = [
-                    self._align_to(av, p_axes) if p_axes and not self.is_struct(av.elem) else av.code
-                    for av, (p_axes, _, _) in zip(arg_vals, tinfo.param_shapes)
-                ]
-                wrt_val = arg_vals[argnum]
-                code = f"jax.{gcallee.id}({py_name(target_name)}, argnums={argnum})({', '.join(aligned_codes)})"
-                if gcallee.id == "value_and_grad":
-                    result = self.fresh("_tuple")
-                    self.stmts_out.append(f"{result} = {code}")
-                    loss = Val(f"{result}[0]", (), tinfo.return_shape.elem if tinfo.return_shape else "float")
-                    grad = replace(wrt_val, code=f"{result}[1]")
-                    return Val(result, (), f"({loss.elem}, {grad.elem})", (loss, grad))
-                return Val(code, wrt_val.axes, wrt_val.elem)
-
         in_dims: Optional[List[A.DimArg]] = None
         named_dims: List[Tuple[str, A.DimArg]] = []
         out_dims: Optional[List[A.DimArg]] = None
-        callee = expr.callee
+        callee, grad = expr.callee, None
+        # `grad{p}(loss)(pp, tk, y)` calls the loss like any other function.
+        if isinstance(callee, A.CallExpr):
+            grad, callee = callee.callee, callee.args[0]
         if isinstance(callee, A.DimBind):
             in_dims = callee.in_dims
             named_dims = list(callee.named_dims)
@@ -1824,7 +1794,7 @@ class _FnEmitter:
 
         for slot, axis in self.an.implicit_calls.get((self.path, expr.span), {}).items():
             named_dims.append((slot, A.DimArg(expr.span, "ident", axis)))
-        return self._emit_user_call(finfo, in_dims, out_dims, arg_vals, named_dims=named_dims)
+        return self._emit_user_call(finfo, in_dims, out_dims, arg_vals, named_dims=named_dims, grad=grad)
 
     def _emit_user_call(
         self,
@@ -1833,11 +1803,12 @@ class _FnEmitter:
         out_dims: Optional[List[A.DimArg]],
         arg_vals: List[Val],
         named_dims: Optional[List[Tuple[str, A.DimArg]]] = None,
+        grad: Optional[A.Expr] = None,
     ) -> Val:
         fname = finfo.node.name
 
         # Fast path: pointwise scalar function (e.g. `relu`, `lrelu`, `gelu`, `gelutanh`, `ema`)
-        if self.comp.is_pointwise(fname):
+        if self.comp.is_pointwise(fname) and not grad:
             if any(self.is_struct(v.elem) for v in arg_vals):
                 params = ", ".join(f"_v{i}" for i in range(len(arg_vals)))
                 return self._record_op(arg_vals, f"{py_name(fname)}({params})")
@@ -1923,7 +1894,22 @@ class _FnEmitter:
                 for slot in finfo.pack_dims
             }
             self.stmts_out.extend(sub.emit())
+        if grad:
+            # Differentiate one loss, then map over the caller's extra indices.
+            op, wrt = (grad.callee.id, grad.in_dims[0].name) if isinstance(grad, A.DimBind) else (grad.id, None)
+            i = next((i for i, p in enumerate(finfo.node.params) if p.name == wrt), 0)
+            fn_expr = f"jax.{op}({fn_expr}, argnums={i})"
         call_code = self._mapped_call(fn_expr, prepped_codes, extra_axes, prepped_extra_lists)
+        if grad:
+            # The gradient has the indices and type of its argument.
+            slope = Val(call_code, extra_axes + tuple(arg_expected[i]), arg_vals[i].elem)
+            if op == "grad":
+                return slope
+            result = self.fresh("_tuple")
+            self.stmts_out.append(f"{result} = {call_code}")
+            loss = Val(f"{result}[0]", extra_axes, finfo.return_shape.elem if finfo.return_shape else "float")
+            slope = replace(slope, code=f"{result}[1]")
+            return Val(result, extra_axes, f"({loss.elem}, {slope.elem})", (loss, slope))
 
         # Determine return axes (and unflatten any product dims in the output!)
         ret = finfo.return_shape or Shape((), "float")
@@ -2161,11 +2147,11 @@ class _LevelEmitter(_FnEmitter):
                 self.stmts_out.extend([f"if any(_slice.shape[{i}] != {self.bound_sizes[axis]} for _slice in {code}):",
                                        f"    raise ValueError({message!r})"])
 
-    def _emit_user_call(self, finfo, in_dims, out_dims, arg_vals, named_dims=None):
+    def _emit_user_call(self, finfo, in_dims, out_dims, arg_vals, named_dims=None, grad=None):
         if not finfo.dependent_data:
-            return super()._emit_user_call(finfo, in_dims, out_dims, arg_vals, named_dims)
+            return super()._emit_user_call(finfo, in_dims, out_dims, arg_vals, named_dims, grad)
         scan = _terminal_scan(finfo)
-        if (not scan or scan.axis_var != self.level or in_dims or named_dims
+        if (grad or not scan or scan.axis_var != self.level or in_dims or named_dims
                 or any(v.axes != shape[0] for v, shape in zip(arg_vals, finfo.param_shapes))):
             raise CompileError("level fold requires a scan with matching input axes")
         ret = finfo.return_shape
@@ -2826,9 +2812,13 @@ class _PackedEmitter(_FnEmitter):
         axes = tuple(self.parent if a == self.child else a for a in self._physical(tv.axes))
         return Val(self._take_code(tv, offsets, pos), axes, tv.elem)
 
-    def _emit_user_call(self, finfo, in_dims, out_dims, arg_vals, named_dims=None):
-        if self.comp.is_pointwise(finfo.node.name):
-            return super()._emit_user_call(finfo, in_dims, out_dims, arg_vals, named_dims)
+    def _emit_user_call(self, finfo, in_dims, out_dims, arg_vals, named_dims=None, grad=None):
+        for v in arg_vals if grad else ():
+            self._require_uniform(v.elem)
+        if grad and any(self.graph.get(a) for v in arg_vals for a in v.axes):
+            raise CompileError(f"cannot differentiate '{finfo.node.name}' over packed rows inside Tensy; use jax.grad on the whole function")
+        if grad or self.comp.is_pointwise(finfo.node.name):
+            return super()._emit_user_call(finfo, in_dims, out_dims, arg_vals, named_dims, grad)
         if out_dims:
             raise CompileError("packed call output renaming is unsupported")
         bindings = dict(zip(finfo.in_dims, in_dims or []))
