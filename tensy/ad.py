@@ -114,6 +114,7 @@ class _Tracer:
         self.path = info.path
         self.tape: List[TapeNode] = []
         self.shapes: Dict[str, Shape] = {}
+        self.items: Dict[str, List[str]] = {}  # the variables inside each traced tuple
         self.consts: Dict[str, str] = {}
         self.cse: Dict[Tuple[str, str], str] = {}
         self.used_names: Set[str] = set()
@@ -167,6 +168,45 @@ class _Tracer:
             return "int"
         return a
 
+    ## Name a traced value, giving each name in a tuple target its own item.
+    def _bind(self, target: A.Expr, var: str, env: Dict[str, str]) -> None:
+        if isinstance(target, A.TupleExpr):
+            if var not in self.items:
+                raise ADError("cannot differentiate through this tuple; build it from separate values")
+            for item, v in zip(target.items, self.items[var]):
+                self._bind(item, v, env)
+        elif name := _lhs_name(target):
+            env[name] = var
+
+    ## Trace `(a, b)`, remembering its items so gradients reach each one.
+    def _tuple(self, items: List[str], hint: str) -> str:
+        axes = _dedup([a for v in items for a in self.shapes[v].axes])
+        elem = "(" + ", ".join(self.shapes[v].elem for v in items) + ")"
+        rhs = "(" + ", ".join(self._expr_ref(v) for v in items) + ")"
+        var = self.emit(rhs, Shape(axes, elem), "tuple", tuple(items), hint=hint)
+        self.items[var] = items
+        return var
+
+    ## Give a traced value the leading axes of `for`, one tuple item at a time.
+    def _lead(self, v: str, dims: Tuple[str, ...], hint: str) -> str:
+        if v in self.items:
+            return self._tuple([self._lead(item, dims, "v") for item in self.items[v]], hint)
+        src = self.shapes[v]
+        if set(dims).issubset(src.axes):
+            return v
+        shape = Shape(_dedup(dims + src.axes), src.elem)
+        return self.emit(f"for {' '.join(dims)}. {self._expr_ref(v)}", shape, "broadcast", (v,), hint=hint)
+
+    ## Trace `tv if cv else ev`, choosing between two tuples one item at a time.
+    def _choose(self, cv: str, tv: str, ev: str, hint: str) -> str:
+        if tv in self.items and ev in self.items:
+            return self._tuple([self._choose(cv, t, e, "v") for t, e in zip(self.items[tv], self.items[ev])], hint)
+        cs, ts, es = self.shapes[cv], self.shapes[tv], self.shapes[ev]
+        axes = _dedup(cs.axes + ts.axes + es.axes)
+        elem = self._combine_elem(ts.elem, es.elem)
+        rhs = f"{self._expr_ref(tv)} if {self._expr_ref(cv)} else {self._expr_ref(ev)}"
+        return self.emit(rhs, Shape(axes, elem), "if", (tv, ev), {"cond": self._expr_ref(cv)}, hint=hint)
+
     def _expr_ref(self, var: str) -> str:
         return self.consts.get(var, var)
 
@@ -213,10 +253,8 @@ class _Tracer:
                 idx += 1
                 continue
             if isinstance(stmt, A.AssignStmt):
-                name = _lhs_name(stmt.target)
-                val_v = self.trace_expr(stmt.value, env, dim_map, info.path, hint=name or "v")
-                if name:
-                    env[name] = val_v
+                val_v = self.trace_expr(stmt.value, env, dim_map, info.path, hint=_lhs_name(stmt.target) or "v")
+                self._bind(stmt.target, val_v, env)
             elif isinstance(stmt, A.ExprStmt):
                 last_var = self.trace_expr(stmt.expr, env, dim_map, info.path)
             idx += 1
@@ -235,12 +273,7 @@ class _Tracer:
     ) -> str:
         if isinstance(expr, A.Broadcast):
             v = self.trace_expr(expr.body, env, dim_map, path)
-            dims = self._subst_axes(expr.axes, dim_map)
-            src = self.shapes[v]
-            if set(dims).issubset(src.axes):
-                return v
-            shape = Shape(_dedup(dims + src.axes), src.elem)
-            return self.emit(f"for {' '.join(dims)}. {self._expr_ref(v)}", shape, "broadcast", (v,), hint=hint)
+            return self._lead(v, self._subst_axes(expr.axes, dim_map), hint)
         if isinstance(expr, A.Num):
             sh = Shape((), "int" if expr.text.isdigit() else "float")
             var = self.emit(expr.text, sh, "const", (), hint="c")
@@ -325,21 +358,13 @@ class _Tracer:
             return self.emit(rhs, Shape(out_axes, elem), "reduce", (bv,), {"op": expr.op, "axes": r_axes}, hint=hint)
 
         if isinstance(expr, A.TupleExpr):
-            parts = [self.trace_expr(item, env, dim_map, path) for item in expr.items]
-            axes = _dedup([a for v in parts for a in self.shapes[v].axes])
-            elem = "(" + ", ".join(self.shapes[v].elem for v in parts) + ")"
-            rhs = "(" + ", ".join(self._expr_ref(v) for v in parts) + ")"
-            return self.emit(rhs, Shape(axes, elem), "tuple", (), hint=hint)
+            return self._tuple([self.trace_expr(item, env, dim_map, path) for item in expr.items], hint)
 
         if isinstance(expr, A.IfExpr):
             cv = self.trace_expr(expr.cond, env, dim_map, path)
             tv = self.trace_expr(expr.then_expr, env, dim_map, path)
             ev = self.trace_expr(expr.else_expr, env, dim_map, path)
-            cs, ts, es = self.shapes[cv], self.shapes[tv], self.shapes[ev]
-            axes = _dedup(cs.axes + ts.axes + es.axes)
-            elem = self._combine_elem(ts.elem, es.elem)
-            rhs = f"{self._expr_ref(tv)} if {self._expr_ref(cv)} else {self._expr_ref(ev)}"
-            return self.emit(rhs, Shape(axes, elem), "if", (tv, ev), {"cond": self._expr_ref(cv)}, hint=hint)
+            return self._choose(cv, tv, ev, hint)
 
         if isinstance(expr, A.AxisOp):
             tv = self.trace_expr(expr.tensor, env, dim_map, path)
@@ -689,6 +714,43 @@ def _emit_backward_tensy(
         if target in active:
             cots.setdefault(target, []).append(term)
 
+    ## Write the cotangent of a record from the cotangents of its fields.
+    def build_struct_expr(owner_vars: List[str], type_name: str, access_path: str) -> str:
+        tinfo = analysis.types[type_name]
+        field_entries: List[str] = []
+        for fname, fsh in tinfo.fields.items():
+            direct_terms: List[str] = []
+            child_vars: List[str] = []
+            for ov in owner_vars:
+                direct_terms.extend(field_cots.get((ov, fname), []))
+                child_vars.extend(field_child_vars.get((ov, fname), []))
+            sub_access = f"{access_path}.{fname}"
+            if fsh.elem in analysis.types:
+                if direct_terms and not any(
+                    (cv, sub_f) in field_cots or (cv, sub_f) in field_child_vars
+                    for cv in child_vars
+                    for sub_f in analysis.types[fsh.elem].fields
+                ):
+                    val_code = " + ".join(direct_terms)
+                elif child_vars:
+                    val_code = build_struct_expr(child_vars, fsh.elem, sub_access)
+                    if direct_terms:
+                        val_code = " + ".join(direct_terms + [val_code])
+                else:
+                    val_code = f"(0 * {sub_access})"
+            else:
+                if direct_terms:
+                    val_code = " + ".join(direct_terms)
+                else:
+                    val_code = f"(0 * {sub_access})"
+            field_entries.append(f"{fname}={val_code}")
+        return f"{type_name}({', '.join(field_entries)})"
+
+    ## True once any field of a record, however deeply nested, has a cotangent.
+    def has_field_cots(var: str) -> bool:
+        return any(owner == var and ((owner, f) in field_cots or any(map(has_field_cots, children)))
+                   for (owner, f), children in field_child_vars.items())
+
     dy_name = "dy" if "dy" not in tracer.used_names else "dy_out"
     if mode == "vjp":
         tracer.used_names.add(dy_name)
@@ -743,6 +805,8 @@ def _emit_backward_tensy(
                     field_cots.setdefault((owner_v, fname), []).append(dv)
             continue
 
+        if has_field_cots(node.var):
+            add_cot(node.var, build_struct_expr([node.var], node.shape.elem, node.var))
         if node.var not in cots:
             continue
         dv = get_cot_var(node.var)
@@ -751,7 +815,13 @@ def _emit_backward_tensy(
         sv = node.shape
         ref = tracer._expr_ref
 
-        if node.op == "broadcast":
+        if node.op in ("bin", "contract") and sv.elem in analysis.types:
+            for d in node.deps:
+                if d in active and tracer.shapes[d].elem not in analysis.types:
+                    raise ADError(f"cannot differentiate the record '{node.rhs}' with respect to '{d}'; scale its fields separately")
+        if node.op == "tuple":
+            raise ADError(f"cannot differentiate the whole tuple {node.rhs}; use its items separately")
+        elif node.op == "broadcast":
             (a,) = node.deps
             add_cot(a, _reduce_to(dv, sv.axes, tracer.shapes[a].axes))
         elif node.op == "un":
@@ -813,10 +883,10 @@ def _emit_backward_tensy(
             r_axes = node.meta["axes"]
             rop = node.meta["op"]
             if rop == "sum":
-                add_cot(body, _broadcast_to(dv, sv.axes, body, sb.axes))
+                add_cot(body, _broadcast_to(dv, sv.axes, ref(body), sb.axes))
             elif rop == "mean":
                 denom = " * ".join(r_axes)
-                add_cot(body, _broadcast_to(f"({dv} / ({denom}))", sv.axes, body, sb.axes))
+                add_cot(body, _broadcast_to(f"({dv} / ({denom}))", sv.axes, ref(body), sb.axes))
             elif rop in ("max", "min"):
                 m = f"({ref(body)} == {node.var})"
                 add_cot(body, f"({dv} * {m} / (sum{{{_fmt_axes_spec(r_axes)}}} {m}))")
@@ -1001,37 +1071,6 @@ def _emit_backward_tensy(
             if whole_cot is not None and not has_field_access:
                 expr_s = whole_cot
             else:
-                def build_struct_expr(owner_vars: List[str], type_name: str, access_path: str) -> str:
-                    tinfo = analysis.types[type_name]
-                    field_entries: List[str] = []
-                    for fname, fsh in tinfo.fields.items():
-                        direct_terms: List[str] = []
-                        child_vars: List[str] = []
-                        for ov in owner_vars:
-                            direct_terms.extend(field_cots.get((ov, fname), []))
-                            child_vars.extend(field_child_vars.get((ov, fname), []))
-                        sub_access = f"{access_path}.{fname}"
-                        if fsh.elem in analysis.types:
-                            if direct_terms and not any(
-                                (cv, sub_f) in field_cots or (cv, sub_f) in field_child_vars
-                                for cv in child_vars
-                                for sub_f in analysis.types[fsh.elem].fields
-                            ):
-                                val_code = " + ".join(direct_terms)
-                            elif child_vars:
-                                val_code = build_struct_expr(child_vars, fsh.elem, sub_access)
-                                if direct_terms:
-                                    val_code = " + ".join(direct_terms + [val_code])
-                            else:
-                                val_code = f"(0 * {sub_access})"
-                        else:
-                            if direct_terms:
-                                val_code = " + ".join(direct_terms)
-                            else:
-                                val_code = f"(0 * {sub_access})"
-                        field_entries.append(f"{fname}={val_code}")
-                    return f"{type_name}({', '.join(field_entries)})"
-
                 struct_expr = build_struct_expr([wp], w_elem, wp)
                 expr_s = f"({whole_cot} + {struct_expr})" if whole_cot is not None else struct_expr
         else:

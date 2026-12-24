@@ -9,6 +9,28 @@ import (
 	"tensy/stablehlo"
 )
 
+// A gradient that misses a tuple item or a record field is written as zero times the parameter.
+func TestGradientsReachTuplesAndRecords(t *testing.T) {
+	for _, body := range []string{
+		"(a, s) = (x * p.w, p.w)\n    sum{(b d)} a * s",
+		"(a, s) = for b. (x * p.w, p.w)\n    sum{(b d)} a * s",
+		"(a, s) = (x * p.w, p.w) if sum{d} x > 0 else (p.w, x)\n    sum{(b d)} a * s",
+		"q = for b. p * 2\n    sum{(b d)} x * q.w",
+		"(q, s) = for b. (p, x)\n    sum{(b d)} s * q.w",
+		"sum{d} p.w",
+	} {
+		src := "type P\n    w : [d]float\nloss(p : P, x[b d])\n    " + body + "\nf(p : P, x[b d]) -> P = grad{p}(loss)(p, x)\n"
+		out, err := ExpandGrads([]check.SourceFile{{Path: "loss.tensy", Src: src}})
+		if err != nil {
+			t.Errorf("%s: %v", body, err)
+			continue
+		}
+		if an := check.Analyze(out); len(an.Diags) > 0 || strings.Contains(out[0].Src, "w=(0 * p.w)") {
+			t.Errorf("%s: %v\n%s", body, an.Diags, out[0].Src)
+		}
+	}
+}
+
 func TestExpandGradsGPT2AndEmitStableHLO(t *testing.T) {
 	std, err := os.ReadFile("../../examples/stdlib.tensy")
 	if err != nil {

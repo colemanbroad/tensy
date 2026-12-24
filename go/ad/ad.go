@@ -3,6 +3,7 @@ package ad
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"tensy/check"
@@ -156,6 +157,7 @@ type tracer struct {
 	rootInfo      *check.FuncInfo
 	tape          []*tapeNode
 	shapes        map[string]*check.Shape
+	items         map[string][]string // the variables inside each traced tuple
 	consts        map[string]string
 	usedNames     map[string]bool
 	counter       int
@@ -168,6 +170,7 @@ func newTracer(an *check.Analysis, info *check.FuncInfo) *tracer {
 		an:        an,
 		rootInfo:  info,
 		shapes:    map[string]*check.Shape{},
+		items:     map[string][]string{},
 		consts:    map[string]string{},
 		usedNames: map[string]bool{},
 		cse:       map[string]string{},
@@ -210,6 +213,71 @@ func (tr *tracer) emit(rhs string, sh *check.Shape, op string, deps []string, me
 	tr.shapes[v] = sh
 	tr.tape = append(tr.tape, &tapeNode{v: v, rhs: rhs, shape: sh, op: op, deps: deps, meta: meta})
 	return v
+}
+
+// bind names a traced value, giving each name in a tuple target its own item.
+func (tr *tracer) bind(target syntax.Expr, v string, env map[string]string) error {
+	if tup, ok := target.(*syntax.TupleExpr); ok {
+		items, ok := tr.items[v]
+		if !ok || len(items) != len(tup.Items) {
+			return fmt.Errorf("cannot differentiate through this tuple; build it from separate values")
+		}
+		for i, t := range tup.Items {
+			if err := tr.bind(t, items[i], env); err != nil {
+				return err
+			}
+		}
+	} else if nm := lhsName(target); nm != "" {
+		env[nm] = v
+	}
+	return nil
+}
+
+// tuple traces `(a, b)`, remembering its items so gradients reach each one.
+func (tr *tracer) tuple(items []string, hint string) string {
+	var refs, axes, elems []string
+	for _, v := range items {
+		refs = append(refs, tr.exprRef(v))
+		axes = append(axes, tr.shapes[v].Axes...)
+		elems = append(elems, tr.shapes[v].Elem)
+	}
+	sh := &check.Shape{Axes: dedupStr(axes), Elem: "(" + strings.Join(elems, ", ") + ")"}
+	v := tr.emit("("+strings.Join(refs, ", ")+")", sh, "tuple", items, nil, hint)
+	tr.items[v] = items
+	return v
+}
+
+// lead gives a traced value the leading axes of `for`, one tuple item at a time.
+func (tr *tracer) lead(v string, dims []string, hint string) string {
+	if items, ok := tr.items[v]; ok {
+		led := make([]string, len(items))
+		for i, item := range items {
+			led[i] = tr.lead(item, dims, "v")
+		}
+		return tr.tuple(led, hint)
+	}
+	src := tr.shapes[v]
+	axes := dedupStr(append(append([]string{}, dims...), src.Axes...))
+	if len(axes) == len(src.Axes) {
+		return v
+	}
+	return tr.emit("for "+strings.Join(dims, " ")+". "+tr.exprRef(v), &check.Shape{Axes: axes, Elem: src.Elem}, "broadcast", []string{v}, nil, hint)
+}
+
+// choose traces `tv if cv else ev`, choosing between two tuples one item at a time.
+func (tr *tracer) choose(cv, tv, ev, hint string) string {
+	thens, elses := tr.items[tv], tr.items[ev]
+	if len(thens) > 0 && len(thens) == len(elses) {
+		items := make([]string, len(thens))
+		for i := range thens {
+			items[i] = tr.choose(cv, thens[i], elses[i], "v")
+		}
+		return tr.tuple(items, hint)
+	}
+	cs, ts, es := tr.shapes[cv], tr.shapes[tv], tr.shapes[ev]
+	axes := dedupStr(append(append(append([]string{}, cs.Axes...), ts.Axes...), es.Axes...))
+	rhs := fmt.Sprintf("(%s if %s else %s)", tr.exprRef(tv), tr.exprRef(cv), tr.exprRef(ev))
+	return tr.emit(rhs, &check.Shape{Axes: axes, Elem: tr.combineElem(ts.Elem, es.Elem)}, "if", []string{tv, ev}, map[string]any{"cond": tr.exprRef(cv)}, hint)
 }
 
 func (tr *tracer) exprRef(v string) string {
@@ -281,8 +349,7 @@ func (tr *tracer) traceFunc(info *check.FuncInfo, argVars []string, dimMap map[s
 			idx++
 			continue
 		case *syntax.AssignStmt:
-			nm := lhsName(s.Target)
-			hint := nm
+			hint := lhsName(s.Target)
 			if hint == "" {
 				hint = "v"
 			}
@@ -290,8 +357,8 @@ func (tr *tracer) traceFunc(info *check.FuncInfo, argVars []string, dimMap map[s
 			if err != nil {
 				return "", err
 			}
-			if nm != "" {
-				env[nm] = vv
+			if err := tr.bind(s.Target, vv, env); err != nil {
+				return "", err
 			}
 		case *syntax.ExprStmt:
 			vv, err := tr.traceExpr(s.Expr, env, dimMap, info.Path, "v")
@@ -348,13 +415,7 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 		if err != nil {
 			return "", err
 		}
-		dims := tr.substAxes(ex.Axes, dimMap)
-		src := tr.shapes[v]
-		axes := dedupStr(append(append([]string{}, dims...), src.Axes...))
-		if len(axes) == len(src.Axes) {
-			return v, nil
-		}
-		return tr.emit("for "+strings.Join(dims, " ")+". "+tr.exprRef(v), &check.Shape{Axes: axes, Elem: src.Elem}, "broadcast", []string{v}, nil, hint), nil
+		return tr.lead(v, tr.substAxes(ex.Axes, dimMap), hint), nil
 	case *syntax.Num:
 		elem := "float"
 		if isDigits(ex.Text) {
@@ -515,10 +576,7 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 		if err != nil {
 			return "", err
 		}
-		cs, ts, es := tr.shapes[cv], tr.shapes[tv], tr.shapes[ev]
-		axes := dedupStr(append(append(append([]string{}, cs.Axes...), ts.Axes...), es.Axes...))
-		rhs := fmt.Sprintf("(%s if %s else %s)", tr.exprRef(tv), tr.exprRef(cv), tr.exprRef(ev))
-		return tr.emit(rhs, &check.Shape{Axes: axes, Elem: tr.combineElem(ts.Elem, es.Elem)}, "if", []string{tv, ev}, map[string]any{"cond": tr.exprRef(cv)}, hint), nil
+		return tr.choose(cv, tv, ev, hint), nil
 	case *syntax.AxisOp:
 		cur, err := tr.traceExpr(ex.Tensor, env, dimMap, path, "v")
 		if err != nil {
@@ -667,21 +725,15 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 		}
 		return "", fmt.Errorf("cannot resolve member .%s in AD", ex.Attr)
 	case *syntax.TupleExpr:
-		var refs []string
-		var axes []string
-		var elems []string
-		for _, it := range ex.Items {
+		items := make([]string, len(ex.Items))
+		for i, it := range ex.Items {
 			iv, err := tr.traceExpr(it, env, dimMap, path, "v")
 			if err != nil {
 				return "", err
 			}
-			ish := tr.shapes[iv]
-			refs = append(refs, tr.exprRef(iv))
-			axes = append(axes, ish.Axes...)
-			elems = append(elems, ish.Elem)
+			items[i] = iv
 		}
-		rhs := "(" + strings.Join(refs, ", ") + ")"
-		return tr.emit(rhs, &check.Shape{Axes: dedupStr(axes), Elem: "(" + strings.Join(elems, ", ") + ")"}, "tuple", nil, nil, hint), nil
+		return tr.tuple(items, hint), nil
 	case *syntax.CallExpr:
 		var inDims []syntax.DimArg
 		var namedDims []syntax.NamedDim
@@ -1072,6 +1124,66 @@ func emitBackwardTensy(
 		}
 	}
 
+	// buildStructExpr writes the cotangent of a record from the cotangents of its fields.
+	var buildStructExpr func(ownerVars []string, typeName, accessPath string) string
+	buildStructExpr = func(ownerVars []string, typeName, accessPath string) string {
+		ti := an.Types[typeName]
+		entries := make([]string, 0, len(ti.FieldOrder))
+		for _, fn := range ti.FieldOrder {
+			fsh := ti.Fields[fn]
+			var direct []string
+			var childVars []string
+			for _, ov := range ownerVars {
+				direct = append(direct, fieldCots[fieldKey{ov, fn}]...)
+				childVars = append(childVars, fieldChildVars[fieldKey{ov, fn}]...)
+			}
+			subAccess := accessPath + "." + fn
+			var valCode string
+			if subTi, isStruct := an.Types[fsh.Elem]; isStruct {
+				hasSub := false
+				for _, cv := range childVars {
+					for _, subF := range subTi.FieldOrder {
+						if len(fieldCots[fieldKey{cv, subF}]) > 0 || len(fieldChildVars[fieldKey{cv, subF}]) > 0 {
+							hasSub = true
+							break
+						}
+					}
+				}
+				if len(direct) > 0 && !hasSub {
+					valCode = strings.Join(direct, " + ")
+				} else if len(childVars) > 0 {
+					subCode := buildStructExpr(childVars, fsh.Elem, subAccess)
+					if len(direct) > 0 {
+						valCode = strings.Join(append(direct, subCode), " + ")
+					} else {
+						valCode = subCode
+					}
+				} else {
+					valCode = fmt.Sprintf("(0 * %s)", subAccess)
+				}
+			} else {
+				if len(direct) > 0 {
+					valCode = strings.Join(direct, " + ")
+				} else {
+					valCode = fmt.Sprintf("(0 * %s)", subAccess)
+				}
+			}
+			entries = append(entries, fmt.Sprintf("%s=%s", fn, valCode))
+		}
+		return fmt.Sprintf("%s(%s)", typeName, strings.Join(entries, ", "))
+	}
+
+	// hasFieldCots is true once any field of a record, however deeply nested, has a cotangent.
+	var hasFieldCots func(v string) bool
+	hasFieldCots = func(v string) bool {
+		for k, children := range fieldChildVars {
+			if k.owner == v && (len(fieldCots[k]) > 0 || slices.ContainsFunc(children, hasFieldCots)) {
+				return true
+			}
+		}
+		return false
+	}
+
 	dyName := "dy"
 	if tr.usedNames[dyName] {
 		dyName = "dy_out"
@@ -1141,6 +1253,9 @@ func emitBackwardTensy(
 			}
 			continue
 		}
+		if hasFieldCots(node.v) {
+			addCot(node.v, buildStructExpr([]string{node.v}, node.shape.Elem, node.v))
+		}
 		if len(cots[node.v]) == 0 {
 			continue
 		}
@@ -1151,7 +1266,16 @@ func emitBackwardTensy(
 		sv := node.shape
 		ref := tr.exprRef
 
+		if _, isStruct := an.Types[sv.Elem]; isStruct && (node.op == "bin" || node.op == "contract") {
+			for _, d := range node.deps {
+				if _, ok := an.Types[tr.shapes[d].Elem]; !ok && active[d] {
+					return "", fmt.Errorf("cannot differentiate the record '%s' with respect to '%s'; scale its fields separately", node.rhs, d)
+				}
+			}
+		}
 		switch node.op {
+		case "tuple":
+			return "", fmt.Errorf("cannot differentiate the whole tuple %s; use its items separately", node.rhs)
 		case "broadcast":
 			a := node.deps[0]
 			addCot(a, reduceTo(dv, sv.Axes, tr.shapes[a].Axes))
@@ -1239,13 +1363,13 @@ func emitBackwardTensy(
 			rAxes := node.meta["axes"].([]string)
 			switch node.meta["op"] {
 			case "sum":
-				addCot(body, broadcastTo(dv, sv.Axes, body, sb.Axes))
+				addCot(body, broadcastTo(dv, sv.Axes, ref(body), sb.Axes))
 			case "mean":
 				parts := make([]string, len(rAxes))
 				for i, ax := range rAxes {
 					parts[i] = ax
 				}
-				addCot(body, broadcastTo(fmt.Sprintf("(%s / (%s))", dv, strings.Join(parts, " * ")), sv.Axes, body, sb.Axes))
+				addCot(body, broadcastTo(fmt.Sprintf("(%s / (%s))", dv, strings.Join(parts, " * ")), sv.Axes, ref(body), sb.Axes))
 			case "max", "min":
 				m := fmt.Sprintf("(%s == %s)", ref(body), node.v)
 				addCot(body, fmt.Sprintf("(%s * %s / (sum{%s} %s))", dv, m, fmtAxesSpec(rAxes), m))
@@ -1519,54 +1643,6 @@ func emitBackwardTensy(
 			anyEll = true
 		}
 	}
-	var buildStructExpr func(ownerVars []string, typeName, accessPath string) string
-	buildStructExpr = func(ownerVars []string, typeName, accessPath string) string {
-		ti := an.Types[typeName]
-		entries := make([]string, 0, len(ti.FieldOrder))
-		for _, fn := range ti.FieldOrder {
-			fsh := ti.Fields[fn]
-			var direct []string
-			var childVars []string
-			for _, ov := range ownerVars {
-				direct = append(direct, fieldCots[fieldKey{ov, fn}]...)
-				childVars = append(childVars, fieldChildVars[fieldKey{ov, fn}]...)
-			}
-			subAccess := accessPath + "." + fn
-			var valCode string
-			if subTi, isStruct := an.Types[fsh.Elem]; isStruct {
-				hasSub := false
-				for _, cv := range childVars {
-					for _, subF := range subTi.FieldOrder {
-						if len(fieldCots[fieldKey{cv, subF}]) > 0 || len(fieldChildVars[fieldKey{cv, subF}]) > 0 {
-							hasSub = true
-							break
-						}
-					}
-				}
-				if len(direct) > 0 && !hasSub {
-					valCode = strings.Join(direct, " + ")
-				} else if len(childVars) > 0 {
-					subCode := buildStructExpr(childVars, fsh.Elem, subAccess)
-					if len(direct) > 0 {
-						valCode = strings.Join(append(direct, subCode), " + ")
-					} else {
-						valCode = subCode
-					}
-				} else {
-					valCode = fmt.Sprintf("(0 * %s)", subAccess)
-				}
-			} else {
-				if len(direct) > 0 {
-					valCode = strings.Join(direct, " + ")
-				} else {
-					valCode = fmt.Sprintf("(0 * %s)", subAccess)
-				}
-			}
-			entries = append(entries, fmt.Sprintf("%s=%s", fn, valCode))
-		}
-		return fmt.Sprintf("%s(%s)", typeName, strings.Join(entries, ", "))
-	}
-
 	builtExprs := make([]string, len(targets))
 	builtAnns := make([]string, len(targets))
 	for i, wp := range targets {

@@ -316,6 +316,20 @@ class TestGradientCalls(unittest.TestCase):
         want = 2 * ((self.x * w).sum(1) - self.y)[:, None] * self.x
         self.check(SQUARE + "f(w[b d], x[b d], y[b]) → [b d] = for b. grad{w}(err)(w, x, y)\n", (w, self.x, self.y), want)
 
+    ## Every loss is sum(x * w^2) or, for a record, sum(x * w * c), written through tuples and records.
+    def test_gradients_reach_tuple_items_and_record_fields(self):
+        head = "two(w[d ...], x[d ...]) = (x * w, w)\nloss(w[d], x[b d])\n    (a, s) = "
+        tail = "\n    sum{(b d)} a * s\nf(w[d], x[b d]) → [d] = grad{w}(loss)(w, x)\n"
+        for pair in ("(x * w, w)", "two(w, x)", "for b. (x * w, w)", "for b. two(w, x)", "(x * w, w) if sum{d} w^2 > 0 else (w, x)"):
+            with self.subTest(pair=pair):
+                self.check(head + pair + tail, (self.w, self.x), 2 * self.w * self.x.sum(0))
+        head = "type P\n    w : [d]float\n    c : float\nloss(p : P, x[b d])\n    "
+        tail = "\nf(p : P, x[b d])\n    g = grad{p}(loss)(p, x)\n    (g.w, g.c)\n"
+        for body in ("q = for b. p\n    sum{(b d)} x * q.w * q.c", "q = p * 2\n    sum{(b d)} x * q.w * q.c / 4",
+                     "(q, c) = for b. (p, p.c)\n    sum{(b d)} x * q.w * c", "sum{(b d)} x * p.w * p.c + 0 * sum{d} p.w"):
+            with self.subTest(body=body):
+                self.check(head + body + tail, ({"w": self.w, "c": 0.5}, self.x), (0.5 * self.x.sum(0), (self.x @ self.w).sum()))
+
     def test_scalar_loss(self):
         src = "err(w, a) = (w * a)^2\nf(w, a[b]) → [b] = for b. grad{w}(err)(w, a)\n"
         self.check(src, (0.5, self.y), self.y**2)
