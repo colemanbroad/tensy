@@ -1439,6 +1439,38 @@ func (e *emitter) evalStaticInt(expr syntax.Expr, env map[string]*Val) (int64, e
 	return 0, fmt.Errorf("cannot evaluate static int expression %T", expr)
 }
 
+// lead repeats a value over the axes it lacks and puts them first. Tuples do so per item.
+func (e *emitter) lead(v *Val, lead []string) (*Val, error) {
+	if v.Kind == "tuple" {
+		items := make([]*Val, len(v.TupleVals))
+		for i, item := range v.TupleVals {
+			var err error
+			if items[i], err = e.lead(item, lead); err != nil {
+				return nil, err
+			}
+		}
+		return &Val{Kind: "tuple", TupleVals: items}, nil
+	}
+	axes := append([]string{}, lead...)
+	for _, a := range v.Axes {
+		if idxStr(axes, a) < 0 {
+			axes = append(axes, a)
+		}
+	}
+	dims := make([]int64, len(axes))
+	for i, a := range axes {
+		if j := idxStr(v.Axes, a); j >= 0 {
+			dims[i] = v.Dims[j]
+			continue
+		}
+		var err error
+		if dims[i], err = e.sizeOf(a); err != nil {
+			return nil, err
+		}
+	}
+	return e.broadcastTo(v, axes, dims), nil
+}
+
 func (e *emitter) emitExpr(expr syntax.Expr, env map[string]*Val) (*Val, error) {
 	v, err := e.emitValue(expr, env)
 	if err != nil {
@@ -1486,24 +1518,7 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 		if err != nil {
 			return nil, err
 		}
-		axes := append([]string{}, ex.Axes...)
-		for _, a := range v.Axes {
-			if idxStr(axes, a) < 0 {
-				axes = append(axes, a)
-			}
-		}
-		dims := make([]int64, len(axes))
-		for i, a := range axes {
-			if j := idxStr(v.Axes, a); j >= 0 {
-				dims[i] = v.Dims[j]
-			} else {
-				dims[i], err = e.sizeOf(a)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-		return e.broadcastTo(v, axes, dims), nil
+		return e.lead(v, ex.Axes)
 	case *syntax.Num:
 		if iv, err := strconv.ParseInt(ex.Text, 10, 64); err == nil {
 			return e.constInt(iv), nil

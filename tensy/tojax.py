@@ -1337,6 +1337,13 @@ class _FnEmitter:
             return self._transpose(v, target)
         return self._repeat(v, target, [self.size_of(a) for a in target])
 
+    def _lead(self, v: Val, shape: Shape) -> Val:
+        parts = v.parts()
+        if parts is None:
+            return self._broadcast(v, self._axes(shape.axes))
+        parts = tuple(self._lead(p, s) for p, s in zip(parts, shape.tuple_parts()))
+        return Val("(" + ", ".join(p.code for p in parts) + ")", (), v.elem, sub_vals=parts)
+
     def _repeat(self, v: Val, target: Tuple[str, ...], sizes: List[str]) -> Val:
         shape = f"({', '.join(sizes)},)"
         if not self.is_struct(v.elem):
@@ -1371,9 +1378,7 @@ class _FnEmitter:
 
     def _emit_expr(self, expr: A.Expr) -> Val:
         if isinstance(expr, A.Broadcast):
-            v = self.emit_expr(expr.body)
-            target = self._axes(self.an.vector_shape(expr).axes)
-            return self._broadcast(v, target)
+            return self._lead(self.emit_expr(expr.body), self.an.vector_shape(expr))
         # Fuse multi-op elementwise struct arithmetic into a single `tree_map`
         if isinstance(expr, (A.Binary, A.Unary)):
             fused = self._try_fused_struct_expr(expr)

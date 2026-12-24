@@ -170,8 +170,13 @@ mix_loops(a[s], w[e i o], b[o], ids : [s]&e)
     m = mean{e} p
     ms = for s. m
     (a *s q) + (mean{s} ms)
+
+# The same result, with a loop that maps and repeats the items of a tuple.
+mix_tuple(a[s], w[e i o], b[o], ids : [s]&e)
+    (q, m, c) = for s. (w[e=ids], mean{e} w, b)
+    Linear(weight=(a *s q) + (mean{s} m), bias=(a *s c) + b)
 `
-	for _, fn := range []string{"mix", "mix_loops"} {
+	for _, fn := range []string{"mix", "mix_loops", "mix_tuple"} {
 		t.Run(fn, func(t *testing.T) { checkMix(t, src, fn) })
 	}
 }

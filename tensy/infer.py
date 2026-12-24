@@ -41,6 +41,14 @@ class Shape:
                        elem=f"&{names[target]}" if target in names else self.elem,
                        field_renames=renames if self.elem in types else ())
 
+    def map_axes(self, transform) -> Shape:
+        """Change the axes of each result while preserving its element and field bindings."""
+        if self.sub_shapes is None:
+            return replace(self, axes=transform(self.axes))
+        parts = tuple(s.map_axes(transform) for s in self.sub_shapes)
+        return Shape((), "(" + ", ".join(s.format() for s in parts) + ")",
+                     sub_shapes=parts, has_ellipsis=self.has_ellipsis)
+
     def tuple_parts(self) -> Tuple[Shape, ...]:
         if self.sub_shapes is not None:
             return self.sub_shapes
@@ -1719,11 +1727,10 @@ class Checker:
                     return None
             if emit_errors:
                 self._check_distinct(expr.axes, path, expr.span, "broadcast")
-                if body.sub_shapes:
-                    self.error(path, expr.span, "expected a tensor or record in broadcast")
             parents = tuple(p for a in expr.axes for p in self._parents.get(a, ()) if p not in expr.axes)
-            result = replace(body, axes=_dedup(parents + expr.axes + body.axes))
-            self._check_parents(result, path, expr.span, emit_errors)
+            result = body.map_axes(lambda axes: _dedup(parents + expr.axes + axes))
+            for part in result.tuple_parts() or (result,):
+                self._check_parents(part, path, expr.span, emit_errors)
             return result
 
         if isinstance(expr, A.ReduceExpr):

@@ -48,6 +48,23 @@ func (s *Shape) tupleParts() []*Shape {
 	return parts
 }
 
+// lead puts axes first in a tensor or record, or in each item of a tuple.
+func (s *Shape) lead(axes []string) *Shape {
+	if s == nil {
+		return nil
+	}
+	if len(s.SubShapes) > 0 {
+		parts := make([]*Shape, len(s.SubShapes))
+		for i, p := range s.SubShapes {
+			parts[i] = p.lead(axes)
+		}
+		return tupleShapeOf(parts)
+	}
+	sh := *s
+	sh.Axes = dedup(append(append([]string{}, axes...), s.Axes...))
+	return &sh
+}
+
 func (s *Shape) Format() string {
 	if s == nil {
 		return "?"
@@ -979,14 +996,12 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		}
 		if emitErrors {
 			c.checkDistinct(e.Axes, path, e.Span, "broadcast")
-			if len(body.SubShapes) > 0 {
-				c.addErr(path, e.Span, "expected a tensor or record in broadcast")
-			}
 		}
-		sh := *body
-		sh.Axes = dedup(append(append(axes, e.Axes...), body.Axes...))
-		c.checkParents(&sh, path, e.Span, emitErrors)
-		return &sh
+		sh := body.lead(append(axes, e.Axes...))
+		for _, part := range append([]*Shape{sh}, sh.SubShapes...) {
+			c.checkParents(part, path, e.Span, emitErrors)
+		}
+		return sh
 	case *syntax.Num:
 		if isDigits(e.Text) {
 			return &Shape{Elem: "int"}

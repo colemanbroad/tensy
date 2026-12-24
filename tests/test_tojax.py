@@ -583,6 +583,27 @@ batched(p : [b e]Layer, ids : [b s]&e) = p[e=ids]
                     got = self.run_source(types + src, args)
                     self.assert_records_equal(got, want)
 
+    ## `for` maps or repeats each item of a tuple on its own.
+    def test_loops_return_tuples(self):
+        types = "type P\n    w : [d]float\n    c : float\ntwo(x[d]) = (x * 2, sum{d} x)\nerr(p : P, x[d]) = (x *d p.w + p.c)^2\n"
+        rng = np.random.default_rng(0)
+        x, k, w = rng.normal(size=(3, 4)), rng.normal(size=3), rng.normal(size=4)
+        p, r = {"w": w, "c": 0.5}, x @ w + 0.5
+        cases = [
+            ("f(x[b d]) = for b. (x * 2, sum{d} x)\n", (x,), (2 * x, x.sum(1))),
+            ("f(x[b d]) = for b. two(x)\n", (x,), (2 * x, x.sum(1))),
+            ("f(k[b], w[d])\n    (a, c) = for b. (w, k)\n    (a, c)\n", (k, w), (np.tile(w, (3, 1)), k)),
+            ("f(p : P, k[b]) = for b. (p, k)\n", (p, k), ({"w": np.tile(w, (3, 1)), "c": np.full(3, 0.5)}, k)),
+            ("f(p : P, x[b d]) = for b. value_and_grad{p}(err)(p, x)\n", (p, x), (r**2, {"w": 2 * r[:, None] * x, "c": 2 * r})),
+        ]
+        for src, args, want in cases:
+            for backend in [jaxshim.installed] + [nullcontext] * bool(find_spec("jax")):
+                with self.subTest(src=src, backend=backend.__name__), backend():
+                    got = self.run_source(types + src, args)
+                    self.assertEqual(len(got), len(want))
+                    for a, b in zip(got, want):
+                        self.assert_records_equal(a, b)
+
     def test_loops_return_records_over_packed_rows(self):
         head = "type P\n    w : [d]float\n    c : float\ntype Node\n    x : [d]float\n    s : [e]float\nf(p : P, s[v e], k[a])"
         rng = np.random.default_rng(0)
