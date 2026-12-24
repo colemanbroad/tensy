@@ -1,4 +1,4 @@
-# Open this file alongside stdlib.tensy (softmax, mean) and gpt2.tensy (GptW).
+# Open this file alongside stdlib.tensy (softmax, attn, ...) and gpt2.tensy (GptW, gpt2).
 
 # A perfect prediction scores 0, even when pred has a trailing axis of size 1.
 loss(pred[b o], y[b]) = mean{(b o)} (pred - y)^2
@@ -13,6 +13,27 @@ attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
     a    = softmax{s}(q *d k / sqrt(d) if mask else -inf)
     (a *s v) *{h d} out
 
+# The four norms differ only in the axes they average over.
+batch_norm(x[b c h w])    → [b c h w] = znorm{(b h w)}(x, 1e-5)
+layer_norm(x[b c h w])    → [b c h w] = znorm{(c h w)}(x, 1e-5)
+instance_norm(x[b c h w]) → [b c h w] = znorm{(h w)}(x, 1e-5)
+
+group_norm(x[b c h w]) → [b c h w]
+    g = 32
+    y = znorm{(k h w)}(x{(g k)=c}, 1e-5)
+    y{c=(g k)}
+
+# Match images to captions in both directions.
+clip_loss(img[i d], txt[i d], scale)
+    z    = scale * img *d txt{j=i}
+    logp = logsoftmax{j}(z) + logsoftmax{i}(z)
+    -(mean{i} logp[j=i]) / 2
+
+# Attend over time, then over space. Other axes pass through attn.
+video_block(x[b t h w d]) → [b t h w d]
+    y = x + attn{t d s d}(x, x{s=t}, x{s=t})
+    y + attn{(h w) d (h' w') d}(y, y{h'=h w'=w}, y{h'=h w'=w})
+
 # Channel statistics broadcast across batch and spatial axes.
 normalize(x[b c h w], mu[c], sigma[c]) = (x - mu) / sigma
 
@@ -22,3 +43,6 @@ neighbor_attn(x[v d], src : [v e]&v, score[v e])
 
 # Stack matching checkpoints along m, then reduce m in every field.
 blend(w[m], models : [m]GptW) = w *m models
+
+# Run every checkpoint and average the predictions.
+ensemble(tk : [b pos]&vo, models : [m]GptW) = mean{m} softmax{vo}(gpt2(tk, models))
