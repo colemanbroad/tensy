@@ -979,8 +979,8 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		}
 		if emitErrors {
 			c.checkDistinct(e.Axes, path, e.Span, "broadcast")
-			if len(body.SubShapes) > 0 || c.an.Types[body.Elem] != nil {
-				c.addErr(path, e.Span, "expected a tensor in broadcast")
+			if len(body.SubShapes) > 0 {
+				c.addErr(path, e.Span, "expected a tensor or record in broadcast")
 			}
 		}
 		sh := *body

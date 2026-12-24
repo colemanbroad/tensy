@@ -176,6 +176,7 @@ These equalities hold for `p : [e]Linear`, `a[e]`, and
 | `(a * p).f` | `a * p.f` |
 | `(sum{e} p).f` | `sum{e} p.f` |
 | `(a *e p).f` | `a *e p.f` |
+| `(for e. p).f` | `for e. p.f` |
 
 For example, a weighted sum of models has one weight matrix and
 one bias vector. A coefficient indexed by `e` scales the entire model at

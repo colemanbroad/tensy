@@ -1335,9 +1335,17 @@ class _FnEmitter:
     def _broadcast(self, v: Val, target: Tuple[str, ...]) -> Val:
         if set(v.axes) == set(target):
             return self._transpose(v, target)
-        sizes = ", ".join(self.size_of(a) for a in target)
-        code = f"jnp.broadcast_to({self._align_to(v, target)}, ({sizes},))"
-        return Val(code, target, v.elem)
+        return self._repeat(v, target, [self.size_of(a) for a in target])
+
+    def _repeat(self, v: Val, target: Tuple[str, ...], sizes: List[str]) -> Val:
+        shape = f"({', '.join(sizes)},)"
+        if not self.is_struct(v.elem):
+            return Val(f"jnp.broadcast_to({_FnEmitter._align_to(self, v, target)}, {shape})", target, v.elem)
+        # Repeat every field over the missing outer axes, ahead of its own indices.
+        v = self._transpose(v, tuple(a for a in target if a in v.axes))
+        slots = ", ".join(":" if a in v.axes else "None" for a in target)
+        op = f"lambda _a: jnp.broadcast_to(jnp.asarray(_a)[{slots}], {shape} + jnp.shape(_a)[{len(v.axes)}:])"
+        return Val(f"jax.tree_util.tree_map({op}, {v.code})", target, v.elem)
 
     def _take_scalar(self, value, axis, index):
         pos = value.axes.index(axis)
@@ -2592,8 +2600,8 @@ class _PackedEmitter(_FnEmitter):
         if set(flat.axes) == set(physical):
             return replace(self._transpose(flat, physical), axes=target)
         sizes = [self._size(self._space(target)) if a == "@" else self.size_of(a) for a in physical]
-        aligned = super()._align_to(flat, physical)
-        return Val(f"jnp.broadcast_to({aligned}, ({', '.join(sizes)},))", target, v.elem)
+        self._require_uniform(v.elem)
+        return replace(self._repeat(flat, physical, sizes), axes=target)
 
     def _align_to(self, v: Val, target: Tuple[str, ...]) -> str:
         return super()._align_to(self._flat(v, target), self._physical(target))

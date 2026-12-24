@@ -162,12 +162,26 @@ mix(a[s], w[e i o], b[o], ids : [s]&e)
     p = Linear(weight=w, bias=b)
     q = p[e=ids]
     (a *s q) + (mean{e} p)
+
+# The same result, with loops that map and repeat whole records.
+mix_loops(a[s], w[e i o], b[o], ids : [s]&e)
+    p = for e. Linear(weight=w, bias=b)
+    q = for s. p[e=ids]
+    m = mean{e} p
+    ms = for s. m
+    (a *s q) + (mean{s} ms)
 `
+	for _, fn := range []string{"mix", "mix_loops"} {
+		t.Run(fn, func(t *testing.T) { checkMix(t, src, fn) })
+	}
+}
+
+func checkMix(t *testing.T, src, fn string) {
 	an := check.Analyze([]check.SourceFile{{Path: "mix.tensy", Src: src}})
 	if len(an.Diags) > 0 {
 		t.Fatal(an.Diags)
 	}
-	mod, err := stablehlo.Compile(an, "mix", stablehlo.Options{FloatDType: "f64", Dims: map[string]int64{"s": 3, "e": 2, "i": 1, "o": 2}})
+	mod, err := stablehlo.Compile(an, fn, stablehlo.Options{FloatDType: "f64", Dims: map[string]int64{"s": 3, "e": 2, "i": 1, "o": 2}})
 	if err != nil {
 		t.Fatal(err)
 	}

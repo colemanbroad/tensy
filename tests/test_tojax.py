@@ -1,5 +1,7 @@
 """Numerical tests for `tensy.tojax` via `tensy.jaxshim` against independent NumPy mirrors."""
 
+from contextlib import nullcontext
+from importlib.util import find_spec
 import os
 import sys
 import unittest
@@ -554,6 +556,60 @@ batched(p : [b e]Layer, ids : [b s]&e) = p[e=ids]
             np.testing.assert_array_equal(picked["model"]["weight"], expected[np.arange(3)[:, None], batch_ids])
             with self.assertRaisesRegex(ValueError, "conflicting extents"):
                 ns["weighted"](np.ones(1), p)
+
+    # Each case gives (for b. r).f == for b. r.f, on the stand-in and on JAX when installed.
+    def test_loops_return_records(self):
+        types = "type P\n    w : [d]float\n    c : float\ntype Outer\n    p : P\n    q : float\n"
+        rng = np.random.default_rng(0)
+        x, k, w = rng.normal(size=(3, 4)), rng.normal(size=3), rng.normal(size=4)
+        p, tiled = {"w": w, "c": 0.5}, {"w": np.tile(w, (3, 1)), "c": np.full(3, 0.5)}
+        cases = [
+            ("f(x[b d], k[b]) → [b]P = for b. P(w=x, c=k)\n", (x, k), {"w": x, "c": k}),
+            ("f(p : P, k[b]) → [b]P = for b. p * k\n", (p, k), {"w": k[:, None] * w, "c": k * 0.5}),
+            ("f(p : P, k[b]) → [b]P = for b. p\n", (p, k), tiled),
+            ("f(p : P, k[b]) → [b]P = for b. p\n", (p, k[:0]), {"w": np.zeros((0, 4)), "c": np.zeros(0)}),
+            ("f(ps : [b]P) → [b]P = for b. ps[b=|b| - 1 - b]\n", (tiled | {"c": k},), tiled | {"c": k[::-1]}),
+            ("f(ps : [b]P, k[a]) → [b a]P = for b a. ps\n", ({"w": x, "c": k}, k[:2]),
+             {"w": np.stack([x, x], 1), "c": np.stack([k, k], 1)}),
+            ("f(p : P, k[b]) → [b]Outer = Outer(p=p, q=k)\n", (p, k), {"p": tiled, "q": k}),
+            ("err(p : P, x[d], y) = (x *d p.w + p.c - y)^2\nf(p : P, x[b d], y[b]) → [b]P = for b. grad{p}(err)(p, x, y)\n", (p, x, k),
+             {"w": 2 * (x @ w + 0.5 - k)[:, None] * x, "c": 2 * (x @ w + 0.5 - k)}),
+            ("loss(p : P, k[b])\n    ps = for b. p\n    sum{b} (ps.c + sum{d} ps.w) * k\nf(p : P, k[b]) → P = grad{p}(loss)(p, k)\n", (p, k),
+             {"w": np.full(4, k.sum()), "c": k.sum()}),
+        ]
+        for src, args, want in cases:
+            for backend in [jaxshim.installed] + [nullcontext] * bool(find_spec("jax")):
+                with self.subTest(src=src, backend=backend.__name__), backend():
+                    got = self.run_source(types + src, args)
+                    self.assert_records_equal(got, want)
+
+    def test_loops_return_records_over_packed_rows(self):
+        head = "type P\n    w : [d]float\n    c : float\ntype Node\n    x : [d]float\n    s : [e]float\nf(p : P, s[v e], k[a])"
+        rng = np.random.default_rng(0)
+        s, w = rng.normal(size=5), rng.normal(size=4)
+        args = {"w": w, "c": 0.5}, s, np.ones(2)
+        with jaxshim.installed():
+            got = self.run_source(head + " → [v e]P\n    e : [v]int\n    for v e. p * s\n", args, [2, 0, 3])
+            self.assert_records_equal(got, {"w": s[:, None] * w, "c": s * 0.5})
+            got = self.run_source(head + " → [v e]P\n    e : [v]int\n    for v e. p\n", args, [2, 0, 3])
+            self.assert_records_equal(got, {"w": np.tile(w, (5, 1)), "c": np.full(5, 0.5)})
+            with self.assertRaisesRegex(NotImplementedError, "project a field of Node"):
+                self.run_source(head + "\n    e : [v]int\n    x = for v. p.w\n    g = Node(x=x, s=s)\n    h = for a v. g\n    sum{a} h.x\n", args, [2, 0, 3])
+
+    def run_source(self, src, args, lengths=None):
+        an = analyze([("records.tensy", src)])
+        self.assertEqual(an.diags, [])
+        ns = {}
+        exec(JaxCompiler(an).compile(), ns)
+        return ns["f"](*args, **({"_rows": ns["pack_rows"](lengths)} if lengths else {}))
+
+    def assert_records_equal(self, got, want):
+        if not isinstance(want, dict):
+            self.assertEqual(np.shape(got), np.shape(want))
+            return np.testing.assert_allclose(got, want, atol=1e-5)
+        self.assertEqual(got.keys(), want.keys())
+        for name in want:
+            self.assert_records_equal(got[name], want[name])
 
     def test_record_outer_indices_and_gather(self):
         from tensy.infer import analyze

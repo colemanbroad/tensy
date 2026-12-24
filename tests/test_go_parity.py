@@ -136,8 +136,14 @@ model(x[b p0 c0], w[l])
         step(state)
 """
         typed = "type Batch int\ntype Time int\nb : Batch = 3; t : [b]Time = [1 14 9]; u : [3]&t = [0, 2, 1]\nf() = u\n"
+        record = "type P\n    w : [d]float\n    c : float\n"
         square = "err(w[d], x[d], y) = (x *d w - y)^2\n"
         cases = [
+            ("loop_record", True, record + "f(p : P, x[b]) → [b]P = for b. p * x\n"),
+            ("loop_record_repeat", True, record + "f(p : P, x[b]) → [b]P = for b. p\n"),
+            ("loop_record_call", True, record + "mk(w[d], c) = P(w=w, c=c)\nf(x[b d], c[b]) → [b]P = for b. mk(x, c)\n"),
+            ("loop_record_field_clash", False, record + "f(p : P, x[d]) = for d. p\n"),
+            ("loop_tuple", False, "f(x[b])\n    (a, c) = for b. (x, 2 * x)\n    a + c\n"),
             ("grad_per_example", True, square + "f(w[d], x[b d], y[b]) → [b d] = for b. grad{w}(err)(w, x, y)\n"),
             ("grad_summed", True, square + "f(w[d], x[b d], y[b]) → [d] = sum{b} grad{w}(err)(w, x, y)\n"),
             ("grad_broadcast", True, "err(w[d ...], x[d ...]) = (x *d w)^2\nf(w[d], x[b d]) → [b d] = grad{w}(err)(w, x)\n"),

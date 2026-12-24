@@ -13,7 +13,7 @@ Formal syntax for the Tensy language exercised in [examples/](../examples/).
      - on a tensor: rename, ravel, unravel, or group nickname (`x{new=old}`, `y{e=ravel(f g)}`, `y{(h i)=j}`, `y{q=(f g)}`)
 2. **Numeric extents and lexical coordinates**
    - `i = 32` provides a length. A pattern such as `x[i]` obtains that length from the argument. Outside a coordinate binder, `x + i` adds the length to every entry.
-   - `for i j. expr` binds zero-based coordinates in the body. `y[i j] = expr` means `y = for i j. expr`. The named axes lead the result. Unmentioned body axes follow. Missing axes broadcast, including empty axes. A dependent axis brings its parents.
+   - `for i j. expr` binds zero-based coordinates in the body. `y[i j] = expr` means `y = for i j. expr`. The named axes lead the result. Unmentioned body axes follow. Missing axes broadcast, including empty axes. A record body maps or repeats every field, so `for b. grad{p}(loss)(p, x)` returns one record per `b`. A dependent axis brings its parents.
    - [Local reads](index-semantics.md#local-reads) select the coordinates supplied by the enclosing iteration. Given `i : [b]int`, inside `for b i.` both `i` and `|i|` are scalar integers with `0 ≤ i < |i|`.
    - `for k in i. k / i` binds the coordinate as `k`, leaving `i` available for the length. Use `|i|` only where a coordinate named `i` shadows the length. The formatter removes redundant bars. A reduction binds coordinates in its operand and removes the reduced axes. Write `(sum{i} x) / i` to divide by the length.
    - Axis positions keep their meaning. In `x *d y` the name `d` selects the contraction axis. In `x[i=14]` the name `i` selects the gather axis. The selector is an ordinary value expression.

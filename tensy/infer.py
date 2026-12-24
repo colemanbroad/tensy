@@ -1719,8 +1719,8 @@ class Checker:
                     return None
             if emit_errors:
                 self._check_distinct(expr.axes, path, expr.span, "broadcast")
-                if body.sub_shapes or body.elem in self.types:
-                    self.error(path, expr.span, "expected a tensor in broadcast")
+                if body.sub_shapes:
+                    self.error(path, expr.span, "expected a tensor or record in broadcast")
             parents = tuple(p for a in expr.axes for p in self._parents.get(a, ()) if p not in expr.axes)
             result = replace(body, axes=_dedup(parents + expr.axes + body.axes))
             self._check_parents(result, path, expr.span, emit_errors)
