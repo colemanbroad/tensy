@@ -20,24 +20,24 @@ AST-classified non-blank, non-comment code lines across all 14 benchmark models 
 
 | Model | Total | Idx | Dom | Types | Const/Alias | FnHdr | FnBody | Chars | NumPy (`tot/wrk`) | PyTorch (`tot/wrk`) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **gpt2** | 64 | 10 | 0 | 21 | 4 | 6 | 23 | 1,163 | 125 / 102 | 55 / 42 |
-| **unet** | 37 | 3 | 0 | 14 | 2 | 5 | 13 | 738 | 37 / 26 | 48 / 19 |
-| **unetr** | 84 | 10 | 0 | 38 | 4 | 9 | 23 | 1,714 | 66 / 46 | 94 / 35 |
-| **vit3d** | 72 | 19 | 0 | 15 | 0 | 9 | 29 | 1,415 | — | — |
-| **moe** | 31 | 0 | 0 | 3 | 0 | 4 | 24 | 628 | — | — |
-| **jem** | 157 | 18 | 0 | 32 | 12 | 16 | 79 | 3,287 | — | — |
-| **jem2**\* | 72 | 17 | 0 | 0\* | 10 | 1 | 44 | 2,025 | — | — |
-| **vae** | 24 | 0 | 0 | 11 | 0 | 4 | 9 | 492 | 16 / 12 | — |
-| **diffusion** | 29 | 2 | 0 | 7 | 2 | 4 | 14 | 614 | 28 / 21 | — |
-| **gmm** (diag + full) | 41 | 4 | 0 | 0 | 0 | 9 | 28 | 1,402 | 24 / 17 | — |
-| **graph** | 27 | 0 | 0 | 9 | 0 | 5 | 13 | 820 | 28 / 22 | — |
-| **components** (N-D) | 12 | 0 | 0 | 0 | 1 | 2 | 9 | 291 | 8 / 6† | — |
-| **dqn** | 27 | 0 | 0 | 0 | 3 | 2 | 22 | 652 | 27 / 21 | — |
-| **lsd** (3D) | 56 | 4 | 0 | 7 | 0 | 4 | 41 | 1,659 | — | — |
-| **All 14 models** | **733** | **87** | **0** | **157** | **38** | **80** | **371** | **16,900** | | |
-| *stdlib (shared)* | *87* | *0* | *0* | *0* | *0* | *20* | *67* | *1,944* | | |
+| **gpt2** | 75 | 10 | 0 | 30 | 4 | 6 | 25 | 1,252 | 125 / 102 | 55 / 42 |
+| **unet** | 47 | 3 | 0 | 19 | 0 | 6 | 19 | 1,043 | 37 / 26 | 48 / 19 |
+| **unetr** | 94 | 10 | 0 | 47 | 2 | 9 | 26 | 1,953 | 66 / 46 | 94 / 35 |
+| **vit3d** | 90 | 19 | 0 | 33 | 0 | 9 | 29 | 1,575 | — | — |
+| **moe** | 31 | 0 | 0 | 3 | 0 | 4 | 24 | 661 | — | — |
+| **jem** | 172 | 18 | 0 | 50 | 12 | 17 | 75 | 3,787 | — | — |
+| **jem2**\* | 26 | 0 | 0 | 0\* | 0 | 2 | 24 | 1,156 | — | — |
+| **vae** | 24 | 0 | 0 | 11 | 0 | 4 | 9 | 512 | 16 / 12 | — |
+| **diffusion** | 30 | 2 | 0 | 8 | 2 | 4 | 14 | 640 | 28 / 21 | — |
+| **gmm** (diag + full) | 45 | 4 | 0 | 4 | 0 | 9 | 28 | 1,445 | 24 / 17 | — |
+| **graph** | 28 | 0 | 0 | 9 | 0 | 5 | 14 | 830 | 28 / 22 | — |
+| **components** (N-D) | 12 | 0 | 0 | 0 | 1 | 2 | 9 | 297 | 8 / 6† | — |
+| **dqn** | 26 | 0 | 0 | 0 | 3 | 2 | 21 | 630 | 27 / 21 | — |
+| **lsd** (3D) | 54 | 4 | 0 | 6 | 0 | 4 | 40 | 1,659 | — | — |
+| **All 14 models** | **754** | **70** | **0** | **220** | **24** | **83** | **357** | **17,440** | | |
+| *stdlib (shared)* | *99* | *0* | *0* | *0* | *0* | *23* | *76* | *2,260* | | |
 
-\*`jem2.tensy` shares `jem.tensy`'s `type` definitions (`32` lines) while fusing all 22 functions into a single body (`44` lines vs `79`).  
+\*`jem2.tensy` shares `jem.tensy`'s index and `type` definitions (`68` lines) and needs `24` body lines vs `75`.  
 †`components_numpy.py` calls `scipy.ndimage.label` rather than implementing N-D label propagation.
 
 ### Gradients w.r.t. Parameters LoC (`just loc`)
@@ -46,20 +46,22 @@ User code to differentiate any function w.r.t. its parameter struct is **1 line*
 
 | Model | Target `fn (wrt)` | User Grad LoC | Generated Go AD Total | AD FnHdr | AD FnBody | AD Fns | NumPy `*_bwd` (`tot/wrk`) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| **gpt2** | `gptloss (p)` | 1 | 192 | 3 | 189 | 3 | 49 / 42 |
-| **unet** | `unet (w)` | 1 | 917 | 1 | 916 | 1 | — |
-| **unetr** | `unetr (w)` | 1 | 1,077 | 3 | 1,074 | 3 | — |
-| **vit3d** | `trunk (p)` | 1 | 129 | 2 | 127 | 2 | — |
+| **gpt2** | `gptloss (p)` | 1 | 194 | 3 | 191 | 3 | 49 / 42 |
+| **unet** | `unet (w)` | 1 | not supported‡ | — | — | — | — |
+| **unetr** | `unetr (w)` | 1 | 1,057 | 3 | 1,054 | 3 | — |
+| **vit3d** | `trunk (p)` | 1 | 131 | 2 | 129 | 2 | — |
 | **moe** | `moe_capacity (p)` | 1 | 68 | 1 | 67 | 1 | — |
-| **jem** | `jem (w)` | 1 | 1,619 | 6 | 1,613 | 6 | — |
-| **jem2** | `jem2 (w)` | 1 | 762 | 6 | 756 | 6 | — |
+| **jem** | `jem (w)` | 1 | 1,624 | 6 | 1,618 | 6 | — |
+| **jem2** | `jem2 (w)` | 1 | 797 | 6 | 791 | 6 | — |
 | **vae** | `vaeloss (w)` | 1 | 83 | 1 | 82 | 1 | — |
 | **diffusion** | `dloss (w)` | 1 | 50 | 1 | 49 | 1 | — |
 | **graph/gcn** | `gcn (w)` | 1 | 21 | 1 | 20 | 1 | — |
 | **graph/egnn** | `egnnh (w)` | 1 | 59 | 1 | 58 | 1 | — |
 | **dqn** | `tdloss (w)` | 1 | 17 | 1 | 16 | 1 | 7 / 6 |
 
-*(All 12 parameterized models differentiate cleanly via Go source-to-source AD; `jem2`'s structural sharing cuts the generated backward pass in half compared to modular `jem`: `762` vs `1,619` lines.)*
+*(11 of the 12 parameterized models differentiate via Go source-to-source AD; `jem2`'s structural sharing cuts the generated backward pass in half compared to modular `jem`: `797` vs `1,624` lines.)*
+
+‡`unet` builds records inside its body, which source-to-source AD doesn't support yet. `jax.grad` differentiates it on the JAX backend.
 
 ---
 
