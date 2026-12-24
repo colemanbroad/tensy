@@ -24,6 +24,13 @@ For a function like `keep(x[i ...]) = x`, calling `keep{t → b}(a)` on
 
 ## Local reads
 
+An integer parameter can supply an index length directly. For example,
+`ramp(k : int) = for k. k` returns `[k]int`. Calling `ramp(3)` gives
+`[0 1 2]`. Inside the loop, `k` is the coordinate and `|k|` is 3.
+In [the window example](../examples/patches.tensy), `for p k.` binds both
+coordinates and `q = p + k - |k| // 2` computes one source position.
+A length that determines a dense shape must be known when compiling that shape.
+
 A value read selects every coordinate supplied by its enclosing iteration.
 This applies equally to a tensor of data and a tensor of lengths.
 
@@ -36,13 +43,30 @@ step(x[b i]) = for i. adjust(x, i, |i|)
 The scalar function receives one element, its zero-based position and its
 row length. With lengths `[2 0 3]`, the last row visits `i = 0, 1, 2` with
 `|i| = 3` throughout. The empty row has no visits. The result has axes
-`[b i]` because iterating over `i` also supplies the parent coordinate `b`.
+`[b i]` because `x` and `i` both need a row. Reading a tensor in the loop
+selects its row `b` for us.
+
+The name `b` is a separate matter. Only `i` is bound here, so a bare `b`
+could mean the row number or the number of rows. Both checkers reject it.
+Bind `b` as well, then read `b` for the row and `|b|` for the length.
+
+```tensy
+i : [b]int
+row_ids(x[b i]) = for b i. b
+row_count(x[b i]) = for b i. |b|
+```
+
+For lengths `[2 0 3]` these give `[[0 0] [] [2 2 2]]` and
+`[[3 3] [] [3 3 3]]`. The same rule covers the operand of a reduction,
+so write `for b. sum{i} (x * b)` to weight each row by its number.
 
 | Scope | Shape of a read of `x` | Shape of the length expression |
 | --- | --- | --- |
 | Outside | `[b i]float` | `[b]int` |
 | `for b.` | `[i]float` | `int` |
 | `for b i.` or `for i.` | `float` | `int` |
+
+The last row holds for `x` and `i`. A bare `b` still needs `for b i.`.
 
 Only the selected axes disappear locally. For example, given `i : [a b]int`,
 bare `i` inside `for a.` is the current row of type `[b]int`. Inside
@@ -74,10 +98,19 @@ When an operation changes the size of the same logical dimension, use
 This is a convention for readers. Each spelling names a distinct index.
 A prime alone implies no relationship between extents.
 
-## One extent per binding
+## One length per binding
 
-An index has one immutable extent within its lexical scope. Ordinary
-assignments bind values in the same scope. For example, both size
+Tensors in the same scope that share a visible index must align on it.
+For a dependent index, they must agree on its length at every parent
+coordinate. For example, two tensors with `[v e]` can both have row
+lengths `[2 0 1]`. A second tensor with lengths `[1 0 2]` cannot share
+that `e`, even though both contain three elements.
+
+Only a missing index broadcasts. If `x[p]` has three elements and `y[q]`
+has one, `x + y` has shape `[p q]`. Both `x + y{p=q}` and `x *p y{p=q}`
+are errors. Naming the renamed tensor first makes no difference.
+
+Ordinary assignments bind values in the same scope. For example, both size
 expressions in this function remain meaningful after pooling.
 
 ```tensy
@@ -134,6 +167,42 @@ For example, `log_normal{d}(data, mu, variance)` in
 Its result has one value per `[n k]`. Both parameter tensors use the same
 component. Binary arithmetic follows this rule with two `[...]` operands.
 
+### Renaming an axis that is also a reference target
+
+In `[a b]&a`, the first `a` indexes rows. The second names the index
+that each entry points into. An output rename changes only the row axis.
+
+```tensy
+identity(x : [i j]&i) = x
+rename_rows(x : [a b]&a) = identity{a b → c b}(x)
+```
+
+At the call, `i` binds to `a`, so `&i` becomes `&a`. The result is
+`[c b]&a`, just as for `x{c=a}`. For example, renaming the rows of an
+adjacency list leaves its entries pointing into the original vertex table.
+If `b : [a]int`, renaming only `a` is invalid because `b` still needs
+its parent `a`. The reference `&a` doesn't supply that parent.
+
+Both `[a]` and `&a` bind the index `a` in a function parameter. In
+`[a b]&a` they share one binding. In `[c b]&a` the function has three
+index parameters, `c b a`. A local `a = 7` would redefine an input index
+in either case and is an error.
+
+```tensy
+keep(x : [c b]&t) = x
+forward(x : [a b]&a) = keep(x{c=a})
+```
+
+Here `keep` infers `t` from the argument's `&a`, so `forward` returns
+`[c b]&a`. All arguments referring to `t` must agree on its target.
+If the body reads the length `t`, the caller must supply it, for example
+through an input with an `[a]` axis. The references themselves can skip
+any number of rows, including the last one.
+
+**Open question.** Do we also need an explicit way to rename a binding
+throughout a type, including reference targets and dependencies? In the
+dense example this would give `[c b]&c`.
+
 ## Proposal for records
 
 Treat a record as one value at each outer coordinate. The field declarations
@@ -177,6 +246,11 @@ These equalities hold for `p : [e]Linear`, `a[e]`, and
 | `(sum{e} p).f` | `sum{e} p.f` |
 | `(a *e p).f` | `a *e p.f` |
 | `(for e. p).f` | `for e. p.f` |
+
+Two `Linear` values can have different internal widths. Adding them
+requires corresponding fields to align, just as adding their projections
+would. A bias of length one cannot silently expand to match a bias of
+length three.
 
 For example, a weighted sum of models has one weight matrix and
 one bias vector. A coefficient indexed by `e` scales the entire model at
@@ -322,8 +396,9 @@ maxpool2d(a[h w ...]) → [h' w' ...] = maxpool_nd{(h w) → (h' w')}(a)
 maxpool3d(a[d h w ...]) → [d' h' w' ...] = maxpool_nd{(d h w) → (d' h' w')}(a)
 ```
 
-The parentheses in `[(s) ...]` tell the compiler to retain the individual
-indices and their order. Each step binds `p` to the next index. In
+An ordinary parameter like `[i ...]` can already take a group for
+operations such as `sum{i} x`. The parentheses in `[(s) ...]` let the
+body visit its members in order. Each step binds `p` to the next index. In
 `maxpool{p → p}`, the input and output use the same name in two successive
 values of `grid`. The output carries the new extent into the next step.
 The original argument keeps its shape.

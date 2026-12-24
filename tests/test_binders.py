@@ -39,6 +39,47 @@ repeat(x[i]) = for i. x[i=0]
         self.assertEqual(normal.funcs["f"].return_shape.axes, ())
         self.assertEqual(analyze_binders("f(x[i]) = i\n").funcs["f"].return_shape.axes, ())
 
+    def test_comprehension_block(self):
+        funcs, ns = self.compile("""windows(x : [p ...]int, k : int, fill : int) → [p k ...]int
+    for p k.
+        q = p + k - |k| // 2
+        inside = 0 ≤ q < |p|
+        x[p=q] if inside else fill
+""")
+        self.assertNotIn("q", funcs["windows"].local_shapes)
+        for x in (np.arange(4), np.arange(8).reshape(4, 2)):
+            pad = np.full_like(x[:1], -1)
+            padded = np.concatenate([pad, x, pad])
+            expected = np.stack([padded[i:i + 3] for i in range(4)])
+            np.testing.assert_array_equal(ns["windows"](x, 3, -1), expected)
+
+    def test_local_result_lengths(self):
+        funcs, ns = self.compile("""trim(x[p]) → [p']
+    p' = p - 1
+    for p'. x[p=p']
+size(x[p])
+    y = trim(x)
+    p, p'
+named(x[p])
+    y = trim{→ q}(x)
+    q
+pair(x[p]) = trim(x), x
+unpack(x[p])
+    y, z = pair(x)
+    p'
+walk(x[p])
+    y = trim(x)
+    for p'. p' + |p'|
+""")
+        self.assertEqual(funcs["size"].return_shape.format(), "(int, int)")
+        self.assertEqual(funcs["unpack"].return_shape.format(), "int")
+        for n in (1, 5):
+            x = np.zeros(n)
+            self.assertEqual(ns["size"](x), (n, n - 1))
+            self.assertEqual(ns["named"](x), n - 1)
+            self.assertEqual(ns["unpack"](x), n - 1)
+            np.testing.assert_array_equal(ns["walk"](x), np.arange(n - 1) + n - 1)
+
     def test_exclusive_scan(self):
         _, ns = self.compile("""prefix(x[i])
     scan i exclusive with acc = 4.0

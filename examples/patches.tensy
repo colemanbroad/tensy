@@ -1,0 +1,52 @@
+# Read k consecutive samples centered at p along a single axis.
+windows(x : [p ...]int, k : int, fill : int) → [p k ...]int
+    for p k.
+        q = p + k - |k| // 2
+        x[p=q] if 0 ≤ q < |p| else fill
+
+# One sample per image position and offset. The caller supplies the lengths
+# of (k), one per spatial index. No kernel values are needed here.
+patch(x[(s)], fill : float) → [(s) (k)]
+    for (s) (k).
+        q = s + k - |k| // 2
+        x[(s)=q] if all(0 ≤ q < |s|) else fill
+
+# The same window with both offsets written out.
+patch2(x[h w], u : int, v : int, fill : float) → [h w u v]
+    for h w u v.
+        r      = h + u - |u| // 2
+        c      = w + v - |v| // 2
+        inside = 0 ≤ r < |h| and 0 ≤ c < |w|
+        x[h=r w=c] if inside else fill
+
+# Apply the kernel to zero-padded neighborhoods.
+correlate_nd(x[(s)], kern[(k)]) → [(s)]
+    samples = patch{k=k}(x, 0)
+    samples *k kern
+
+# Ignore positions outside the image, even when all the pixels are negative.
+local_max2d(x[h w], u : int, v : int)
+    max{u v} patch{(h w) (u v)}(x, -inf)
+
+correlate2d(x[h w], kern[h' w']) = correlate_nd{(h w) (h' w')}(x, kern)
+
+# Start at zero and keep only complete windows. With a 5×5 window,
+# step 2 overlaps by 3 pixels per axis and step 5 gives disjoint tiles.
+strided(x[(s)], step : int) → [(s') (k)]
+    assert step > 0
+    s' = (s - k) // step + 1 if s ≥ k else 0
+    for (s') (k). x[(s)=s' * step + k]
+
+correlate_strided(x[(s)], kern[(k)], step : int)
+    samples = strided{k=k}(x, step)
+    samples *k kern
+
+stride2d(x[h w], kern[u v], step : int) → [h' w']
+    correlate_strided{(h w) (u v) → (h' w')}(x, kern, step)
+
+# Subtract two blurs of the same image, e.g. a 3×3 and a 5×9 Gaussian.
+# Only the image indices are shared. Each kernel has its own center.
+bandpass(x[(s)], narrow[(k)], wide[(k')]) → [(s)]
+    fine   = correlate_nd(x, narrow)
+    coarse = correlate_nd{s k'}(x, wide)
+    fine - coarse

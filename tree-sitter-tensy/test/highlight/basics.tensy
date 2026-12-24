@@ -104,3 +104,27 @@ grid(x[b t])
 #       ^ variable.parameter
 #         ^ keyword
 #            ^ variable.parameter
+
+pair(x, y) = x, y
+#             ^ punctuation.delimiter
+swap(x, y)
+    a, b = pair(x, y)
+#    ^ punctuation.delimiter
+#          ^ function.call
+    b, a
+#    ^ punctuation.delimiter
+
+reverse(x[p])
+    y = for p.
+#       ^ keyword
+#           ^ variable.parameter
+        q = |p| - 1 - p
+        x[p=q]
+    y
+
+inside(x[(s)], k[(t)])
+    for (s) (t).
+#   ^ keyword
+#        ^ variable.parameter
+#            ^ variable.parameter
+        all(s < |t|)

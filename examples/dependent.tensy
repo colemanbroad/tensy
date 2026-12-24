@@ -20,7 +20,7 @@ sequence_sum(x[b t d])
     sum{t} x
 
 # The standard library checks that every row has at least one token.
-sequence_mean(x[b t d]) = mean{t}(x)
+sequence_mean(x[b t d]) = mean{t} x
 
 # Each row must contain a valid coordinate.
 sequence_pick(x[b t d], pos : [b]&t)

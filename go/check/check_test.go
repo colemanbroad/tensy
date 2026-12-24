@@ -36,7 +36,7 @@ func TestCheckAllExamples(t *testing.T) {
 		"gpt2":             "[pos vo ...]float",
 		"gpttrain":         "GptW",
 		"patchembed":       "[gz gy gx dim ...]float",
-		"residreg":         "[l tok dim ...]float",
+		"residreg":         "[l grid dim ...]float",
 		"jem":              "float",
 		"jem2":             "float",
 		"unet":             "[b p k]float",

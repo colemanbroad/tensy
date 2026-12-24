@@ -3,14 +3,15 @@
 # Conventions used here:
 #   (...)  value arguments, grouping, and axis tuples `(a b)`
 #   [...]  tensor shapes in types (`[n t]float`), param patterns (`x[i ...]`),
-#          and indexing / slicing / gathering (`x[a=3]`, `x[a=id]`, `x[a in L]`)
+#          and indexing / gathering by name (`x[a=3]`, `x[a=id]`)
 #   {...}  axis-level ops:
 #            - on a function: bind fn-local dims to caller dims (`softmax{t}(x)`),
 #                             or `{in -> out}` for full output axes / fresh axes
 #                             (`concat{tok reg -> tok'}(h0, rg)`, `gram{tok sdim -> tok tok'}(u)`)
 #            - on a tensor:   rename / ravel / unravel (`x{new=old}`, `x{e=ravel(f g)}`, `x{(h i)=j}`)
 #   ...    opt-in broadcasting over extra caller dims at the definition site
-#   *d     contraction sugar: `x *d y` == `sum{d} (x * y)`
+#   *d     contraction: `x *d y` == `sum{d} (x * y)`, except that `d` inside x or y
+#          is still the length. Write the sum to read the coordinate.
 
 # ---- elementwise activations & scalar helpers ----
 
@@ -78,12 +79,12 @@ affine(x[i ...], w[i j], bs[j]) = x *i w + bs
 
 # Lower-triangular Cholesky factor L of SPD matrix m[i j ...] (m = L L^T).
 cholesky(m[i j ...]) → [i j ...]
-    (l, a) = for k to i with l = 0.0 * m, a = m
+    l, a = for k to i with l = 0.0 * m, a = m
         piv = sqrt(a[i = k, j = k])
         col = for i. (a[j = k] / piv) if i ≥ k else 0.0
         l'  = col if (for j. j) == k else l
         a'  = a - col * col{j = i}
-        (l', a')
+        l', a'
     l
 
 # Forward substitution: solve L * y = b for lower-triangular L[i j ...].
@@ -177,6 +178,6 @@ upconv_nb(x[p c ...], w[r c c']) → [p' c' ...]
 
 # Strided 16x patch embedding convolution with bias.
 patchify(x[p c ...], w[r c m], bs[m]) → [p' m ...]
+    assert r == 16
     p' = p // 16
-    r  = 16
     for p'. (sum{(r c)} x[p = 16 * p' + r] * w) + bs

@@ -44,13 +44,13 @@ module.exports = grammar({
       $.type_definition,
       $.function_definition,
       $.loop_assignment,
-      $.loop_expression,
+      $._block_expression,
       $._simple_statement,
     ),
 
     _statement: $ => choice(
       $.loop_assignment,
-      $.loop_expression,
+      $._block_expression,
       $._simple_statement,
     ),
 
@@ -99,7 +99,8 @@ module.exports = grammar({
         field('return_type', $.type_expression),
       )),
       choice(
-        seq('=', field('body', $._expression), $._newline),
+        seq('=', field('body', $._statement_value), $._newline),
+        seq('=', field('body', alias($.block_comprehension, $.comprehension))),
         seq($._newline, field('body', $.block)),
       ),
     ),
@@ -173,15 +174,15 @@ module.exports = grammar({
     )),
 
     assignment: $ => seq(
-      field('left', $._expression),
+      field('left', $._statement_value),
       '=',
-      field('right', $._expression),
+      field('right', $._statement_value),
     ),
 
     loop_assignment: $ => seq(
-      field('left', $._expression),
+      field('left', $._statement_value),
       '=',
-      field('right', $.loop_expression),
+      field('right', $._block_expression),
     ),
 
     loop_bind: $ => seq(
@@ -213,7 +214,14 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
-    expression_statement: $ => $._expression,
+    expression_statement: $ => $._statement_value,
+
+    _statement_value: $ => choice(
+      $._expression,
+      alias($.bare_tuple, $.tuple_expression),
+    ),
+
+    bare_tuple: $ => seq($._expression, repeat1(seq(',', $._expression))),
 
     // ---- Types & Axis Specs ----
 
@@ -256,10 +264,30 @@ module.exports = grammar({
 
     // ---- Expressions (precedence-stratified for fine-grained selection) ----
 
+    _block_expression: $ => choice(
+      $.loop_expression,
+      alias($.block_comprehension, $.comprehension),
+    ),
+
+    _comprehension_axis: $ => choice(
+      field('axis', $.identifier),
+      seq('(', field('axis', $.identifier), ')'),
+    ),
+
+    _comprehension_header: $ => seq(
+      'for', choice(
+        seq(field('axis', $.identifier), 'in', field('source', $.identifier)),
+        repeat1($._comprehension_axis),
+      ),
+      '.',
+    ),
+
+    block_comprehension: $ => seq(
+      $._comprehension_header, $._newline, field('body', $.block),
+    ),
+
     comprehension: $ => prec.right(seq(
-      'for', field('axis', $.identifier),
-      choice(seq('in', field('source', $.identifier)), repeat(field('axis', $.identifier))),
-      '.', field('body', $._expression),
+      $._comprehension_header, field('body', $._expression),
     )),
 
     _expression: $ => choice(
@@ -353,10 +381,9 @@ module.exports = grammar({
       field('value', $._expression),
     ),
 
-    // `x[p = p + k - r]`, `z[l = 3]`, `x[(gz gy gx) = ti]`, `x@[0]`
+    // `x[p = p + k - r]`, `z[l = 3]`, `x[(gz gy gx) = ti]`
     index_expression: $ => prec.left(PREC.POSTFIX, seq(
       field('tensor', $._expression),
-      optional('@'),
       field('indices', $.index_list),
     )),
 

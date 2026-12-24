@@ -152,9 +152,68 @@ model(x[b p0 c0], w[l])
             ("grad_missing_argument", False, square + "f(w[d], x[d]) = grad{w}(err)(w, x)\n"),
             ("grad_unknown_parameter", False, square + "f(w[d], x[d], y) = grad{q}(err)(w, x, y)\n"),
             ("grad_of_tensor", False, "err(w[d], x[d]) = x * w\nf(w[d], x[d]) = grad{w}(err)(w, x)\n"),
+            ("unnamed_scalar", False, "f(x[i]) = x[0]\n"),
+            ("unnamed_predicate", False, "f(x[i]) = x[i < 2]\n"),
+            ("unnamed_mask", False, "f(x[i], m : [i]bool) = x[m]\n"),
+            ("unnamed_mixed", False, "f(x[i j]) = x[i=0 j < 2]\n"),
+            ("unnamed_in_loop", False, "f(x[i], n : int)\n    for k to n with y = x\n        y[0]\n"),
+            ("positional_index", False, "f(x[i j]) = x@[0]\n"),
+            ("positional_call", False, "g(x[i ...]) = sum{i} x\nf(x[i j]) = @g(x)\n"),
+            ("parent_unbound", False, ragged + "for t. b\n"),
+            ("parent_unbound_length", False, ragged + "for t. |b|\n"),
+            ("parent_unbound_sum", False, ragged + "sum{t} (x * b)\n"),
+            ("parent_unbound_block", False, ragged + "for t.\n        q = b + 1\n        q\n"),
+            ("parent_unbound_computed", False, "f(x[b t])\n    t : [b]int\n    t' = t // 2\n    for t'. b\n"),
+            ("parent_unbound_partial", False, "f(x[a b c])\n    b : [a]int\n    c : [a b]int\n    for b c. a\n"),
+            ("parent_bound", True, ragged + "for b t. b + |b|\n"),
+            ("parent_bound_outside", True, ragged + "for b. sum{t} (x * b)\n"),
+            ("parent_selected", True, "f(x[b t], bias[b])\n    t : [b]int\n    for t. x + bias\n"),
             ("typed", True, typed),
+            ("winner", True, "best(x[b i]) = argmax{i} x\nf(x[n k]) -> [n]&k = best{n k}(x)\n"),
+            ("arg_axes", False, "f(x[b i]) = argmin{b i} x\n"),
+            ("arg_mask", False, "f(x[i]) = argmax{i} (x > 0)\n"),
+            ("select_rename_top", True, "p : [l]int\nx : [l p]float\npick : [s]&l\ny = x[l=pick]{p'=p}\n"),
+            ("result_clash", False, "pool(x[p ...]) -> [p' ...]\n    p' = p // 2\n    for p'. x[p=2 * p']\nf(x[a], y[b])\n    u = pool{a}(x)\n    v = pool{b}(y)\n    u + v\n"),
+            ("result_named", True, "pool(x[p ...]) -> [p' ...]\n    p' = p // 2\n    for p'. x[p=2 * p']\nf(x[a], y[b])\n    u = pool{a}(x)\n    v = pool{b -> b'}(y)\n    (sum{p'} u) + sum{b'} v\n"),
+            ("result_stated", True, "pool(x[p]) -> [p']\n    p' = p // 2\n    for p'. x[p=2 * p']\nf(x[a], y[b])\n    u = pool{a}(x)\n    v = pool{b -> p'}(y)\n    u + v\n"),
+            ("result_shared", True, "pool(x[p ...]) -> [p' ...]\n    p' = p // 2\n    for p'. x[p=2 * p']\nf(x[a], y[a])\n    u = pool{a}(x)\n    v = pool{a}(y)\n    u + v\n"),
+            ("inside_last", True, "f(x[i]) = x[i=i - 1]\n"),
+            ("inside_half", True, "f(x[i])\n    k = 2 * i\n    for k. x[i=k // 2]\n"),
+            ("inside_rebound", True, "f(x[i], k : int)\n    n = 0 - 1\n    n = k\n    x[i=n]\n"),
+            ("inside_carry", True, "f(x[i])\n    n = 0\n    for t to 3 with n = n\n        n + 1 + x[i=n - 1]\n"),
+            ("outside_length", False, "f(x[i]) = x[i=i]\n"),
+            ("outside_negative", False, "f(x[i])\n    n = 0 - 1\n    x[i=n]\n"),
+            ("outside_shift", False, "f(x[i]) = for i. x[i=i + |i|]\n"),
+            ("outside_result", False, "i = 5\nf(x[i]) -> &i = 5\n"),
+            ("outside_argument", False, "g(x[i], p : &i) = x[i=p]\nf(x[a]) = g{a}(x, a)\n"),
+            ("return_order", True, "f(x[i j]) -> [j i] = x\n"),
+            ("return_widens", True, "f(x[i]) -> float = sum{i} (x > 0)\n"),
+            ("return_reference", True, "f(x[i], n : int) -> &i = n\n"),
+            ("return_missing", False, "f(x[i j]) -> [i] = x\n"),
+            ("return_renamed", False, "f(x[i]) -> [j] = x\n"),
+            ("return_no_loop", False, "f(x[i], y[j]) -> [k]\n    k = i + j\n    x[i=k] if k < i else y[j=k - i]\n"),
+            ("return_bool", False, "f(x[i]) -> [i]bool = x + 1\n"),
+            ("return_int", False, "f(x[i]) -> [i]int = x\n"),
+            ("return_other_reference", False, "f(x[i j], p : [k]&j) -> [k]&i = p\n"),
+            ("bool_not", True, "f(x[i]) -> [i]bool = not (x > 0 and x < 2)\n"),
+            ("number_not", False, "f(x[i]) = not x\n"),
+            ("number_and", False, "f(x[i]) = x and x > 0\n"),
+            ("count_not", False, "f(x[i]) = not (sum{i} (x > 0))\n"),
+            ("ref_same", True, "f(x[i j], p : [k]&j) = x[j=p]\n"),
+            ("ref_other", False, "f(x[i j], p : [k]&j) = x[i=p]\n"),
+            ("ref_argmax", False, "f(x[i j]) = x[i=argmax{j} x]\n"),
+            ("ref_to_int", True, "f(x[i j], p : [k]&j) = x[i=p + 0]\n"),
+            ("coordinate_diagonal", True, "f(x[i j]) = for i. x[j=i]\n"),
+            ("reduce_product", True, "f(x[i], y) = sum{i} (x + 1) * y\n"),
+            ("reduce_no_space", False, "f(x[i], y) = sum{i}(x + 1) * y\n"),
+            ("reduce_whole", True, "f(x[i]) = max(x)\n"),
+            ("any_numbers", False, "f(x[i]) = any{i} x\n"),
+            ("all_mask", True, "f(x[b i]) -> bool = all{b i} (x > 0)\n"),
             ("signed_data", True, "x : [3]int = [-1 0 300]\nf() = x - 1\n"),
             ("negative_length", False, "n : int = -1\nf() = for n. n\n"),
+            ("length_param", True, "ramp(k : int) = for k. k + |k|\n"),
+            ("negative_length_arg", False, "ramp(k : int) = for k. k\nf() = ramp(-1)\n"),
+            ("float_length_arg", False, "ramp(k : int) = for k. k\nf() = ramp(2.5)\n"),
             ("fixed_width", False, "f(x : u32) = x\n"),
             ("missing_coord", False, "f(x[h w], p : [s]&h) = x[(h w)=p]\n"),
             ("duplicate_axis", False, "f(x[h w], p : [s](&h, &h)) = x[(h h)=p]\n"),
@@ -174,7 +233,23 @@ selected(x[b t], pick : [s]&b)
             ("overflow", False, typed.replace("14", "9223372036854775808")),
             ("wrong_parent", False, typed.replace("[3]&t", "[c]&t")),
             ("grid", True, "grid()\n    i = 32\n    j = 20\n    for i j. i^2 - 2 * j + 3\n"),
+            ("block", True, "f(x[i j])\n    y = for i.\n        q = i + 1\n        for j.\n            q + j\n    y + x\n"),
+            ("block_escape", False, "f(x[i])\n    y = for i.\n        q = i\n        q + 1\n    y + q\n"),
+            ("block_missing_result", False, "f(x[i]) = for i.\n    q = i\n"),
+            ("block_rebind", False, "f(x[i]) = for i.\n    i = 1\n    i\n"),
+            ("unequal_arities", False, """same(x[(s)], y[(k)]) = for (s) (k). all(s == k)
+bad(x[h w], y[a]) = same{(h w) (a)}(x, y)
+"""),
+            ("independent_tuples", True, """outer(x[(s)], y[(k)]) = for (s) (k). x * y
+ok(x[h w], y[a]) = outer{(h w) (a)}(x, y)
+"""),
             ("indexed", True, "f(x[i])\n    y[i] = x + i\n    y + i\n"),
+            ("tuple_statement", True, """pair(x, y) = x, y
+swap(x, y)
+    a, b = pair(x, y)
+    a, b = b, a
+    a, b
+"""),
             ("unknown_binder", False, "f(x[i]) = for j. 1\n"),
             ("index_grouped", True, "l : int\np c : [l]int\nf(x[l p c]) = sum{(p c)} x\n"),
             ("index_grouped_missing_parent", False, "p c : [l]int\nf(x[c]) = x\n"),
@@ -182,6 +257,14 @@ selected(x[b t], pick : [s]&b)
             ("index_grouped_duplicate", False, "p p : [l]int\n"),
             ("reference_parent", False, "t : [b]int\nf(i : &t) = i\n"),
             ("reference_return", True, "t' : [b]int\nf(i : [b]&t') -> [b]&t' = i\n"),
+            ("reference_rebind", False, "f(x : [c b]&a)\n    a = 7\n    for a. x\n"),
+            ("reference_conflict", False, "same(x : [i]&t, y : [i]&t) = x\ng(x : [i]&a, y : [i]&b) = same(x, y)\n"),
+            ("reference_forward", True, "keep(x : [c b]&t) = x\ng(x : [a b]&a) -> [c b]&a = keep(x{c=a})\n"),
+            ("reference_capture", False, """local(x : [i j]&i)
+    a = 7
+    for a. x
+caller(x : [a b]&a) = local{a b → a c b}(x)
+"""),
             ("reference_legacy", False, "f(x : Ix(t)) -> &t = x\n"),
             ("reference_syntax", False, "f(x : [b]&) = x\n"),
             ("reference_expression", False, "f(x[t]) = &t\n"),
@@ -246,9 +329,43 @@ use(x[b t])
             ("generic_contract", False, "f(x[i j]) = sum{j} (x *i x)\n" + ragged + "f{b t}(x)\n"),
             ("generic_extra", True, normalize + ragged + "normrow{t}(x)\n"),
             ("generic_extra_parent", False, normalize + ragged + "normrow{b}(x)\n"),
+            ("forward_shapes", True, """f(x[i]) = head(x) *i x
+head(x[i]) = outer(x)
+outer(x[i]) = mid(x)
+mid(x[i]) = inner(x)
+inner(x[i])
+    a = b
+    b = c
+    c = x
+    a
+"""),
+            ("recursive_shapes", True, "f(x[i]) = x if 1 else g(x)\ng(x[i]) = f(x)\nuse(x[i]) = g(x) *i x\n"),
+            ("forward_tuple", True, "f(x[i])\n    y = b\n    a, b = 0, x\n    y *i x\n"),
             ("generic_forward", False, ragged + "outer{b t}(x)\nouter(x[a c]) = mid{a}(x)\nmid(x[i ...]) = normrow{i}(x)\n" + normalize),
             ("generic_named", False, normalize + ragged + "normrow{i=b}(x)\n"),
             ("generic_tuple", True, normalize + ragged + "normrow{(b t)}(x)\n"),
+            ("group_contract", True, "dot(x[i], y[i]) = x *i y\nf(x[h w]) = dot{(h w)}(x,x)\n"),
+            ("group_rename", True, "keep(x[i]) = x\nf(x[h w]) = keep{(h w) -> (u v)}(x)\n"),
+            ("group_collapse", False, "keep(x[i]) = x\nf(x[h w]) = keep{(h w) -> p}(x)\n"),
+            ("group_implicit_ravel", False, "f(x[h w]) = x{p=(h w)}\n"),
+            ("missing_lengths", False, "tile(x[(s)]) -> [(s) (k)] = for (s) (k). x\nf(x[h]) = tile{h u}(x)\n"),
+            ("implicit_tuple", False, "tile(x[(s)]) -> [(s) (k)] = for (s) (k). x\nf(x[(s)], w[(k)]) = tile(x) *k w\n"),
+            ("explicit_tuple", True, "tile(x[(s)]) -> [(s) (k)] = for (s) (k). x\nf(x[(s)], w[(k)]) = tile{k=k}(x) *k w\n"),
+            ("result_tuple", True, "tile(x[(s)]) -> [(s) (k)] = for (s) (k). x\nf(x[h], u : int, v : int) = tile{h (u v)}(x)\n"),
+            ("computed_tuple_rank", False, """half(x[(s)]) -> [(s')]
+    s' = s // 2
+    for (s'). x[(s)=2 * s']
+bad(x[h w]) = half{(h w) -> p}(x)
+"""),
+            ("group_alias", False, "first(x[i]) = x[i=0]\nread = first{(h w)}\n"),
+            ("group_broadcast", True, "ones(x[i]) = for i. 1\nf(x[h w]) = ones{(h w)}(x)\n"),
+            ("group_coordinate", False, "ids(x[i]) = for i. i\nf(x[h w]) = ids{(h w)}(x)\n"),
+            ("group_length", False, "size(x[i]) = i // 2\nf(x[h w]) = size{(h w)}(x)\n"),
+            ("group_gather", False, "first(x[i]) = x[i=0]\nf(x[h w]) = first{(h w)}(x)\n"),
+            ("group_reference", False, "best(x[i]) = argmax{i} x\nf(x[h w]) = best{(h w)}(x)\n"),
+            ("group_wrapper", False, "f(x[h w]) = wrap{(h w)}(x)\nwrap(x[p]) = first{i=p}(x)\nfirst(x[i]) = x[i=0]\n"),
+            ("group_ordered", False, "first(x[i]) = x[i=0]\nf(x[(s)]) = first{s}(x)\n"),
+            ("group_ravel", True, "first(x[i]) = x[i=0]\nf(x[(s)]) = first{p}(x{p=ravel(s)})\n"),
 
             ("index_value_inline", True, bound.replace("    rows = x[b=pick]\n", "") + "    x[b=pick][q=last[b=pick]]\n"),
             ("index_value_permute", True, bound.replace("[s]Ix", "[b]Ix") + "    rows[q=last[b=pick]]\n"),
@@ -267,6 +384,10 @@ use(x[b t])
             ("wrong_target", False, selected + "    ends = last[b=other]{r=t}\n    rows[q=ends]\n"),
             ("wrong_origin", False, selected + "    rows[q=last]\n"),
             ("unbound_ix", False, selected + "    last[b=pick]\n"),
+            ("same_line_rebind", False, seq + """f(x[b t], last : [b]&t, first : [s]&b, other : [s]&b)
+    pick = first; rows = x[b=pick]{q=t}; pick = other
+    last[b=pick]{q=t}
+"""),
             ("reassigned_pick", False, selected + "    pick = other\n    last[b=pick]{q=t}\n"),
             ("other_data", False, selected + "    x[b=other]{q=t}\n"),
             ("selected_first", True, seq + "f(x[b t], end : [b]&t)\n    i = end[b=0]{q=t}\n    y = x[b=0]{q=t}\n    y[q=i]\n"),
@@ -311,6 +432,7 @@ use(x[b t])
             ("extent_return", True, halve + "f(a[p]) = half{p -> p}(a)\n"),
             ("extent_wrapper", False, halve + "f(a[p]) = half{p -> p}(a)\ng(a[t]) = f{t}(a) + a\n"),
             ("extent_preserved", True, "keep(x[i]) = x\nf(a[p]) = keep{p -> p}(a) + a\n"),
+            ("tuple_fold_assert", False, fold.replace("        half{", "        assert (grid *bad grid) > 0\n        half{")),
             ("extent_fold", True, fold + "f(a[h w]) = down{(h w) -> (y x)}(a) + a\n"),
             ("extent_fold_result", False, fold + "f(a[h w]) = down{(h w)}(a) + a\n"),
             ("extent_fold_assignment", False, halve + "f(a[(s) ...])\n    for p of s with grid = a\n        tmp = half{p -> p}(grid)\n        tmp\n"),
@@ -361,6 +483,8 @@ use(x[b t])
             ("ok_axis_tuple_for_and_ravel", True, "h : int\nw : int\np : int\nstep1(a[p ...]) = a * 2.0\nfold_nd(x[(s) ...])\n    y = x + ravel(s)\n    for p of s with acc = y\n        step1{p}(acc)\nfold2d(x[h w]) = fold_nd{(h w)}(x)\n"),
             ("err_axis_tuple_unmarked_for", False, "step1(a[p ...]) = a * 2.0\nbad(x[s ...])\n    for p of s with acc = x\n        step1{p}(acc)\n"),
             ("err_axis_tuple_implicit_ravel", False, "bad(x[(s) ...]) = s + x\n"),
+            ("ravel_indices", True, "ids(x[h w]) = ravel(h, w)\n"),
+            ("ravel_duplicate", False, "ids(x[h w]) = ravel(h, h)\n"),
             ("ok_compile_time_fn_arg", True, "p : int\nk : int\nid1(x[p], w[k]) = x\nwrap(f(x[p], w), w[...], x[p]) = f(x, w)\ncall_wrap(x[p], w[k]) = wrap(id1, w, x)\n"),
         ]
         with tempfile.TemporaryDirectory() as td:

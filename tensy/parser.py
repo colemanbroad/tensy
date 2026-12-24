@@ -8,7 +8,11 @@ from typing import List, Optional, Tuple
 from . import ast as A
 from .lexer import LexError, Token, tokenize
 
-REDUCTION_OPS = {"sum", "prod", "mean", "max", "min", "lse", "var"}
+PREDICATE_REDUCTIONS = {"any", "all"}
+INDEX_REDUCTIONS = {"argmin", "argmax"}
+PRIMITIVE_REDUCTIONS = {"sum", "prod", "mean", "max", "min"} | PREDICATE_REDUCTIONS | INDEX_REDUCTIONS
+REDUCTION_OPS = PRIMITIVE_REDUCTIONS | {"lse", "var"}
+REDUCTION_SPACE = "put a space before '('. A reduction covers the whole product after it, as in sum{i} (x + y) * z"
 
 
 @dataclass
@@ -60,7 +64,7 @@ class Parser:
             return tok
         return None
 
-    def error(self, tok: Token, msg: str) -> None:
+    def error(self, tok: Token | A.Span, msg: str) -> None:
         self.errors.append(ParseError(tok.line, tok.col, msg))
 
     def span_from(self, start: Token, end: Optional[Token] = None) -> A.Span:
@@ -152,11 +156,11 @@ class Parser:
                 return decl
         # Otherwise expression or assignment `lhs = expr`
         start = self.cur()
-        lhs = self.parse_expr()
+        lhs = self.parse_expr_list()
         if self.match("EQ"):
             if isinstance(lhs, A.SizeExpr):
                 self.error(start, "assign to the length name directly")
-            val = self.parse_expr()
+            val = self.parse_expr_list()
             return A.AssignStmt(self.span_from(start), lhs, val)
         return A.ExprStmt(lhs.span, lhs)
 
@@ -321,7 +325,7 @@ class Parser:
         body: List[A.Stmt] = []
         eq_tok = self.match("EQ")
         if eq_tok is not None and not self.at("NEWLINE"):
-            expr = self.parse_expr()
+            expr = self.parse_expr_list()
             body.append(A.ExprStmt(expr.span, expr))
         else:
             if eq_tok is not None:
@@ -444,27 +448,76 @@ class Parser:
 
     # ---- expressions (precedence climbing) ----
 
+    def parse_expr_list(self, grouped=False) -> A.Expr:
+        # Commas form tuples at statement boundaries and inside grouping
+        # parentheses. Calls, indices and loop bindings own their separators.
+        start = self.cur()
+        if grouped:
+            self.eat("LPAREN")
+        first = self.parse_expr()
+        if not self.at("COMMA"):
+            if grouped:
+                self.eat("RPAREN")
+            return first
+        items = [first]
+        while self.match("COMMA"):
+            if grouped and self.at("RPAREN"):
+                break
+            items.append(self.parse_expr())
+        if grouped:
+            self.eat("RPAREN")
+        return A.TupleExpr(self.span_from(start), items)
+
     def parse_expr(self) -> A.Expr:
         # Leave ordered folds ("for ... with") to the standard parser.
         if self.at("FOR"):
             end = 1
-            while self.peek(end).kind == "IDENT":
-                end += 1
-            if end > 1 and self.peek(end).kind == "DOT":
-                start = self.eat("FOR")
-                first = self.cur()
-                words = tuple(self.eat("IDENT").value for _ in range(end - 1))
-                self.eat("DOT")
-                if len(words) == 3 and words[1] == "in":
+            names, packs = [], []
+            while True:
+                if self.peek(end).kind == "IDENT":
+                    names.append(self.peek(end).value)
+                    end += 1
+                elif (self.peek(end).kind == "LPAREN" and self.peek(end + 1).kind == "IDENT"
+                      and self.peek(end + 2).kind == "RPAREN"):
+                    names.append(self.peek(end + 1).value)
+                    packs.append(names[-1])
+                    end += 3
+                else:
+                    break
+            if names and self.peek(end).kind == "DOT":
+                start, first = self.cur(), self.peek(1)
+                self.pos += end + 1
+                words = tuple(names)
+                if not packs and len(words) == 3 and words[1] == "in":
                     names, axes = words[:1], words[2:]
                     self.axis_reads[first.line, first.col] = (axes[0], True)
                 else:
                     names = axes = words
-                body = self.parse_expr()
-                return A.Comprehension(self.span_from(start), axes, names, body)
+                body = self._comprehension_block() if self.at("NEWLINE") else self.parse_expr()
+                span = A.Span(start.line, start.col, body.span.end_line, body.span.end_col)
+                return A.Comprehension(span, axes, names, body, tuple(packs))
         if self.at("FOR", "SCAN"):
             return self.parse_loop_expr()
         return self.parse_conditional()
+
+    def _comprehension_block(self) -> A.Expr:
+        stmts = self._parse_block("expected indented comprehension body")
+        if not stmts or not isinstance(stmts[-1], A.ExprStmt):
+            self.error(stmts[-1].span if stmts else self.cur(), "comprehension must end with an expression")
+            raise _SyntaxAbort()
+        result = stmts[-1].expr
+        bindings = []
+        for stmt in stmts[:-1]:
+            if (not isinstance(stmt, A.AssignStmt) or not isinstance(stmt.target, A.Name)
+                    or isinstance(stmt.value, A.Typed)):
+                self.error(stmt.span, "expected 'name = expression' before the comprehension result")
+                continue
+            bindings.append(A.Binding(stmt.target.span, stmt.target.id, stmt.value))
+        if not bindings:
+            return result
+        start = bindings[0].span
+        span = A.Span(start.line, start.col, result.span.end_line, result.span.end_col)
+        return A.Block(span, bindings, result)
 
     def parse_loop_expr(self) -> A.LoopExpr:
         start = self.cur()
@@ -493,13 +546,13 @@ class Parser:
             if self.match("TO"):
                 bound = self.parse_conditional()
         self.eat("WITH", f"expected 'with' in '{kind}' header")
-        binds: List[A.LoopBind] = []
+        binds: List[A.Binding] = []
         while True:
             acc_tok = self.eat("IDENT", "expected state variable after 'with'")
             self.eat("EQ", "expected '=' after state variable in 'with'")
             init_expr = self.parse_conditional()
             binds.append(
-                A.LoopBind(
+                A.Binding(
                     A.Span(acc_tok.line, acc_tok.col, init_expr.span.end_line, init_expr.span.end_col),
                     acc_tok.value,
                     init_expr,
@@ -617,9 +670,8 @@ class Parser:
                     depth -= 1
                     if depth == 0:
                         after = self.peek(k + 1)
-                        # If immediately followed by `(` with no space, treat as normal CallExpr (`sum{i}(x)`).
                         if after.kind == "LPAREN" and not after.space_before:
-                            return False
+                            self.error(after, REDUCTION_SPACE)
                         return after.kind not in ("NEWLINE", "EOF", "RPAREN", "RBRACK", "RBRACE", "COMMA")
                 k += 1
         return False
@@ -697,19 +749,11 @@ class Parser:
                                   expr, args)
                 continue
 
-            # Positional indexing: `x@[...]`
-            if self.at("AT") and not self.cur().space_before and self.peek(1).kind == "LBRACK":
-                self.eat("AT")
-                items, end_tok = self.parse_index_brackets()
-                expr = A.IndexExpr(A.Span(expr.span.line, expr.span.col, end_tok.line, end_tok.end_col),
-                                   expr, items, positional=True)
-                continue
-
             # Tensor indexing: `x[...]`
             if self.at("LBRACK") and not self.cur().space_before:
                 items, end_tok = self.parse_index_brackets()
                 expr = A.IndexExpr(A.Span(expr.span.line, expr.span.col, end_tok.line, end_tok.end_col),
-                                   expr, items, positional=False)
+                                   expr, items)
                 continue
 
             # Postfix `{...}`: either function DimBind or tensor AxisOp
@@ -892,29 +936,7 @@ class Parser:
             end_tok = self.eat("BAR", "expected closing '|' after coordinate name, use abs(x) for absolute value")
             return A.SizeExpr(A.Span(tok.line, tok.col, end_tok.line, end_tok.end_col), inner)
         if tok.kind == "LPAREN":
-            self.pos += 1
-            first = self.parse_expr()
-            if self.match("COMMA"):
-                items = [first]
-                if not self.at("RPAREN"):
-                    items.append(self.parse_expr())
-                    while self.match("COMMA"):
-                        if self.at("RPAREN"):
-                            break
-                        items.append(self.parse_expr())
-                end_tok = self.eat("RPAREN")
-                return A.TupleExpr(A.Span(tok.line, tok.col, end_tok.line, end_tok.end_col), items)
-            self.eat("RPAREN")
-            return first
-        if tok.kind == "AT":
-            # Positional function call: `@softmax(x)`
-            self.pos += 1
-            callee = self.parse_postfix()
-            if isinstance(callee, A.CallExpr):
-                callee.positional = True
-                callee.span = A.Span(tok.line, tok.col, callee.span.end_line, callee.span.end_col)
-                return callee
-            return A.Unary(A.Span(tok.line, tok.col, callee.span.end_line, callee.span.end_col), "@", callee)
+            return self.parse_expr_list(grouped=True)
 
         self.error(tok, f"unexpected token {tok.kind} ({tok.value!r}) in expression")
         raise _SyntaxAbort()

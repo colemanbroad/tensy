@@ -4,7 +4,10 @@ from contextlib import nullcontext
 from importlib.util import find_spec
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -131,6 +134,98 @@ def make_unetr_weights(rng, a=1, m=8, h=2, c=4, f=16, fs=2, k=3, n=4):
 
 
 class TestToJaxNumerical(unittest.TestCase):
+    def test_tuple_windows(self):
+        src = Path(ROOT, "examples/patches.tensy").read_text() + """
+rows(x : [h w]int) = windows{w}(x, 3, -1)
+line(x : [h w]int) = windows{p}(x{p=ravel(h w)}, 3, -1)
+patch3(x[z h w], a : int, b : int, c : int) = patch{(z h w) (a b c)}(x, 0)
+corr3(x[z h w], k[a b c]) = correlate_nd{(z h w) (a b c)}(x, k)
+detail(x[h w], a[u v], b[i j]) = bandpass{(h w) (u v) (i j)}(x, a, b)
+both(x[h w], k[u v])
+    samples = patch{(h w) (u v)}(x, 0)
+    total = samples *{u v} k
+    total, samples
+weighted(x[(s)], k[(t)]) = for (s) (t). x * k
+conflict(x[h w], k[a b], other[u v])
+    samples = weighted{(h w) (u v)}(x, k{u=a v=b})
+    sum{u v} samples
+"""
+        an = analyze([("patches", src)])
+        self.assertEqual(an.diags, [])
+        with jaxshim.installed() as jax:
+            ns = JaxCompiler(an).load()
+            x = np.arange(24.).reshape(2, 3, 4)
+            kernel = np.arange(6.).reshape(1, 2, 3)
+            padded = np.pad(x, ((0, 0), (1, 0), (1, 1)))
+            patches = np.lib.stride_tricks.sliding_window_view(padded, kernel.shape)
+            filtered = (patches * kernel).sum((3, 4, 5))
+            grid = np.arange(1, 7).reshape(2, 3)
+            np.testing.assert_array_equal(ns["rows"](grid)[0, 2], [2, 3, -1])
+            np.testing.assert_array_equal(ns["line"](grid)[2], [2, 3, 4])
+            np.testing.assert_array_equal(ns["patch2"](x[0], 2, 3, 0), patches[0, :, :, 0])
+            np.testing.assert_array_equal(ns["patch3"](x, *kernel.shape), patches)
+            peaks = ns["local_max2d"](-grid.astype(float), 2, 3)
+            np.testing.assert_array_equal(peaks, [[-1, -1, -2], [-1, -1, -2]])
+            with patch.object(jax.lax, "scan", wraps=jax.lax.scan) as scan:
+                np.testing.assert_array_equal(ns["corr3"](x, kernel), filtered)
+                total, samples = ns["both"](x[0], kernel[0])
+                scan.assert_called_once()  # Only the single-use case streams.
+            np.testing.assert_array_equal(samples, patches[0, :, :, 0])
+            np.testing.assert_array_equal(total, filtered[0])
+            np.testing.assert_array_equal(ns["corr3"](x, kernel[:, :0]), np.zeros_like(x))
+            with self.assertRaisesRegex(ValueError, "index 'u'"):
+                ns["conflict"](x[0], kernel[0], np.ones((3, 3)))
+            detail = ns["detail"](x[0], np.ones((1, 1)), kernel[0])
+            np.testing.assert_array_equal(detail, x[0] - filtered[0])
+
+    def test_strided_patches(self):
+        src = Path(ROOT, "examples/patches.tensy").read_text() + """
+tiles(x[h w], u : int, v : int, step : int)
+    strided{(h w) (u v) → (h' w')}(x, step)
+"""
+        an = analyze([("patches", src)])
+        self.assertEqual(an.diags, [])
+        with jaxshim.installed():
+            ns = JaxCompiler(an).load()
+            x = np.arange(8 * 11.).reshape(8, 11)
+            k = np.arange(12.).reshape(3, 4)
+            windows = np.lib.stride_tricks.sliding_window_view(x, k.shape)
+            for step in (1, 2, 3, 5):
+                expected = windows[::step, ::step]
+                np.testing.assert_array_equal(ns["tiles"](x, *k.shape, step), expected)
+                np.testing.assert_array_equal(ns["stride2d"](x, k, step), (expected * k).sum((2, 3)))
+            self.assertEqual(ns["tiles"](x, 9, 4, 2).shape, (0, 4, 9, 4))
+            with self.assertRaisesRegex(ValueError, "assertion"):
+                ns["tiles"](x, 3, 4, 0)
+
+    def test_component_sweeps(self):
+        ns = compile_and_load("examples/components.tensy")
+        # The top right site touches the lower middle one only diagonally.
+        mask = np.array([[1, 0, 1], [1, 1, 0]], dtype=bool)
+        progression = [
+            [[1, 0, 3], [4, 5, 0]],
+            [[1, 0, 3], [1, 4, 0]],
+            [[1, 0, 3], [1, 1, 0]],
+        ]
+        for steps, expected in enumerate(progression):
+            result = run_shim(ns["components2d"], mask, steps)
+            self.assertEqual(result.dtype, np.int64)
+            np.testing.assert_array_equal(result, expected)
+            slices = run_shim(ns["components_slices"], mask[None], steps)
+            np.testing.assert_array_equal(slices[0], expected)
+
+        stack = np.array([[[1, 1]], [[0, 1]]], dtype=bool)
+        np.testing.assert_array_equal(run_shim(ns["components_slices"], stack, 2), [[[1, 1]], [[0, 2]]])
+        np.testing.assert_array_equal(run_shim(ns["components"], stack, 2), [[[1, 1]], [[0, 1]]])
+
+    def test_reference_length_from_caller(self):
+        src = """count(refs : [i]&t) = t
+sized(x[a], refs : [i]&a) = count(refs)
+"""
+        with jaxshim.installed():
+            ns = JaxCompiler(analyze([("refs.tensy", src)])).load()
+            self.assertEqual(ns["sized"](np.zeros(8), np.array([0, 2, 1])), 8)
+
     def test_jem_shared_losses(self):
         ns = compile_and_load("examples/stdlib.tensy", "examples/vit3d.tensy",
                               "examples/jem.tensy", "examples/jem2.tensy")
@@ -191,6 +286,31 @@ class TestToJaxNumerical(unittest.TestCase):
         want, _ = g2.gptloss(p, tk, y)
         got = run_shim(ns["gptloss"], pack_gpt2_weights(p), tk, y)
         self.assertLess(abs(float(got) - want), 1e-12)
+
+    # The NumPy stand-in cannot see integer widths, so these two run on JAX itself.
+    @unittest.skipUnless(find_spec("jax"), "needs JAX")
+    def test_literal_gather_gradient_on_jax(self):
+        import jax
+        src = "loss(w[j d]) = sum{d} w[j=1]^2\nstep(w0[j d]) → [j d]\n    for s to 2 with w = w0\n        w - 0.25 * grad{w}(loss)(w)\n"
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "literal.tensy")
+            Path(path).write_text(src, encoding="utf-8")
+            ns = load_files([path])
+        w = np.ones((3, 2), np.float32)
+        np.testing.assert_array_equal(jax.grad(ns["loss"])(w), [[0, 0], [2, 2], [0, 0]])
+        np.testing.assert_array_equal(jax.jit(ns["step"])(w), [[1, 1], [0.25, 0.25], [1, 1]])
+
+    @unittest.skipUnless(find_spec("jax"), "needs JAX")
+    def test_gpt2_training_on_jax(self):
+        import jax
+        ns = load_files([os.path.join(ROOT, "examples", f) for f in ("stdlib.tensy", "gpt2.tensy")])
+        p = g2.init(V=5, N=3, M=4, H=2, C=2, F=8, L=1)
+        rng = np.random.default_rng(3)
+        tk, y = rng.integers(0, 5, (2, 1, 3)), rng.integers(0, 5, (2, 1, 3))
+        single = jax.tree.map(np.float32, pack_gpt2_weights(p))
+        got = jax.jit(ns["gpttrain"])(single, tk, y)
+        want = pack_gpt2_weights(g2.gpttrain(p, tk, y)[0])
+        jax.tree.map(lambda a, b: np.testing.assert_allclose(a, b, atol=1e-5), got, want)
 
     def test_gpt2_adamw_training_with_grad_matches_numpy(self):
         ns = compile_and_load("examples/stdlib.tensy", "examples/gpt2.tensy")
@@ -346,6 +466,127 @@ class TestToJaxNumerical(unittest.TestCase):
             actual = ns["selected_last"](x, np.array(last), _layout=layout)
             np.testing.assert_array_equal(actual, x[expected])
 
+    def test_boolean_arithmetic_counts(self):
+        source = """pairs(x[i]) = (x > 0) * (x > 0) + (x > 1) * (x > 1)
+flip(x[i]) = -(x > 1)
+top(x[i]) = max{i} (x > 1)
+count(x[i]) = (sum{i} (x > 0)) + (x > 0) *i (x > 1)
+"""
+        an = analyze([("bools.tensy", source)])
+        self.assertEqual(an.diags, [])
+        self.assertEqual([an.funcs[f].return_shape.elem for f in ("pairs", "flip", "top", "count")], ["int"] * 4)
+        with jaxshim.installed():
+            ns = JaxCompiler(an).load()
+        x = np.array([1., 2., 3., 0.])
+        for name, want in dict(pairs=[1, 2, 2, 0], flip=[0, -1, -1, 0], top=1, count=5).items():
+            np.testing.assert_array_equal(ns[name](x), want)
+
+    def test_gathers_clamp_and_empty_slices_give_the_identity(self):
+        source = """type R
+    a : float
+
+one(x[b i], n : int) = x[i=n]
+each(x[b i], n : [b]int) = x[i=n]
+many(x[b i], n : [k]int) = x[i=n]
+record(x[b i], n : [k]int)
+    r = R(a=x)
+    r[i=n].a
+top(x[b i]) = max{i} x
+low(x : [b i]int) = min{i} x
+"""
+        with jaxshim.installed():
+            an = analyze([("gather.tensy", source)])
+            self.assertEqual(an.diags, [])
+            ns = JaxCompiler(an).load()
+        x = np.arange(6.).reshape(2, 3)
+        n = np.array([-1, 7])
+        np.testing.assert_array_equal(ns["one"](x, -1), x[:, 0])
+        np.testing.assert_array_equal(ns["one"](x, 7), x[:, 2])
+        np.testing.assert_array_equal(ns["each"](x, n), [0, 5])
+        np.testing.assert_array_equal(ns["many"](x, n), x[:, [0, 2]])
+        np.testing.assert_array_equal(ns["record"](x, n), x[:, [0, 2]])
+        np.testing.assert_array_equal(ns["top"](x[:, :0]), [-np.inf] * 2)
+        np.testing.assert_array_equal(ns["low"](np.zeros((2, 0), int)), [np.iinfo(np.int64).max] * 2)
+
+    def test_predicate_and_index_reductions(self):
+        source = """best(x[b i]) = argmax{i} x
+low(x[b i]) = argmin{i} x
+picked(x[b i]) = x[i=best(x)]
+some(x[b i]) = any{i} (x > 0)
+every(x[b i]) = all{i} (x > 0)
+"""
+        an = analyze([("reduce.tensy", source)])
+        self.assertEqual(an.diags, [])
+        self.assertEqual(an.funcs["best"].return_shape.format(), "[b]&i")
+        with jaxshim.installed():
+            ns = JaxCompiler(an).load()
+        x = np.array([[-1., 3., 3.], [4., 2., 2.]])
+        np.testing.assert_array_equal(ns["picked"](x), [3, 4])
+        np.testing.assert_array_equal(ns["best"](x), [1, 0])
+        rows = {"i": ns["pack_rows"]([2, 4])}
+        np.testing.assert_array_equal(ns["low"](x.ravel(), _rows=rows), [0, 2])
+        np.testing.assert_array_equal(ns["best"](x.ravel(), _rows=rows), [1, 1])
+        rows = {"i": ns["pack_rows"]([2, 0, 4])}
+        np.testing.assert_array_equal(ns["some"](x.ravel(), _rows=rows), [True, False, True])
+        np.testing.assert_array_equal(ns["every"](x.ravel(), _rows=rows), [False, True, True])
+        with self.assertRaisesRegex(ValueError, "nonempty"):
+            ns["best"](x.ravel(), _rows=rows)
+
+    def test_packed_tuple_calls(self):
+        # The caller's s is also the name of the innermost helper's tuple.
+        src = """stamp(x[(s) ...]) = x * (1 + ravel(s))
+nested(x[(t) ...]) = stamp{(t)}(x)
+trial(x[v e s w])
+    e : [v]int
+    y = nested{(w s) → (i j)}(x)
+    z = y * i
+    sum{e i j} z
+"""
+        an = analyze([("packed.tensy", src)])
+        self.assertEqual(an.diags, [])
+        with jaxshim.installed():
+            ns = JaxCompiler(an).load()
+            rows = ns["pack_rows"]([1, 0, 3])
+            x = np.arange(24.).reshape(4, 2, 3)
+            actual = ns["trial"](x, _rows=rows)
+        weights = 1 + np.arange(6).reshape(3, 2).T
+        expected = (x * weights * 3).sum((1, 2))
+        np.testing.assert_array_equal(actual, [expected[0], 0, expected[1:].sum()])
+
+    def test_packed_component_selection(self):
+        src = """second(x[v e])
+    d = 2
+    pair = for d. x + d
+    pair[d=1]
+
+trial(x[v e])
+    e : [v]int
+    sum{e} second(x)
+"""
+        an = analyze([("packed.tensy", src)])
+        self.assertEqual(an.diags, [])
+        with jaxshim.installed():
+            ns = JaxCompiler(an).load()
+            rows = ns["pack_rows"]([1, 0, 3])
+            actual = ns["trial"](np.arange(4.), _rows=rows)
+        np.testing.assert_array_equal(actual, [1, 0, 9])
+
+    def test_packed_ravel_order(self):
+        src = """stamp(x[(s) ...]) = x + ravel(s)
+trial(x[v e])
+    e : [v]int
+    local = stamp{(e)}(x)
+    whole = stamp{(v e)}(x)
+    10 * whole + local
+"""
+        an = analyze([("packed.tensy", src)])
+        self.assertEqual(an.diags, [])
+        with jaxshim.installed():
+            ns = JaxCompiler(an).load()
+            rows = ns["pack_rows"]([1, 0, 3])
+            actual = ns["trial"](np.zeros(4), _rows=rows)
+        np.testing.assert_array_equal(actual, [0, 10, 21, 32])
+
     def test_packed_reductions_and_coordinates(self):
         from tensy.infer import analyze
         from tensy.tojax import JaxCompiler
@@ -461,6 +702,9 @@ ambiguous(x[v e d]) = sum{e} x
         src = """use(x[p], y[q])
     z = y{p=q}
     p + z
+inline(x[p], y[q]) = x + y{p=q}
+dot(x[p], y[q]) = x *p y{p=q}
+fresh(x[p], y[q]) = x{r=p} + y{r=q}
 """
         analysis = analyze([("extent.tensy", src)])
         self.assertEqual(analysis.diags, [])
@@ -470,9 +714,13 @@ ambiguous(x[v e d]) = sum{e} x
             np.testing.assert_array_equal(ns["use"](np.ones(3), np.ones(3)), [4, 4, 4])
             with self.assertRaisesRegex(ValueError, "conflicting extents for index 'p'"):
                 ns["use"](np.ones(3), np.ones(5))
+            for name in ("inline", "dot"):
+                with self.assertRaisesRegex(ValueError, "conflicting extents for index 'p'"):
+                    ns[name](np.ones(3), np.ones(1))
+            with self.assertRaisesRegex(ValueError, "conflicting extents for index 'r'"):
+                ns["fresh"](np.ones(3), np.ones(1))
 
     def test_shape_changing_folds(self):
-        from pathlib import Path
         from tensy.infer import analyze
         from tensy.tojax import JaxCompiler
 
@@ -523,6 +771,7 @@ blend(a[e], p : [e]Layer) = a *e p
 weighted(a[e], p : [e]Layer) = sum{e} (a * p)
 average(p : [e]Layer) = mean{e} p
 pairs(p : [e]Layer, q : [s]Layer) → [s e]Layer = p + q
+fused(p : [e]Layer, q : [e]Layer) = 2 * p + q
 pick(p : [e]Layer, ids : [s]&e) = p[e=ids]
 permute(p : [e]Layer, ids : [e]&e) = p[e=ids]
 batched(p : [b e]Layer, ids : [b s]&e) = p[e=ids]
@@ -551,6 +800,10 @@ batched(p : [b e]Layer, ids : [b s]&e) = p[e=ids]
             pairs = ns["pairs"](p, q)
             expected = w[ids, None] + w
             np.testing.assert_array_equal(pairs["model"]["weight"], expected)
+            narrow = ns["make"](w[:, :1], b)
+            for fn in ("pairs", "fused"):
+                with self.assertRaisesRegex(ValueError, "corresponding record fields"):
+                    ns[fn](p, narrow)
             batch_ids = np.array([[1, 0], [0, 1], [1, 1]])
             picked = ns["batched"](pairs, batch_ids)
             np.testing.assert_array_equal(picked["model"]["weight"], expected[np.arange(3)[:, None], batch_ids])
@@ -723,8 +976,9 @@ sample(x : [level batch]Grid, ids : [n]&level) = read{batch level n}(x, ids)
         self.assertIn("jnp.einsum('grc,rcm->gm', x.reshape(", code)
 
         # `gpttrain` should fuse the 5 AdamW updates into 5 tree_map calls (+ 2 zeros_like = 7 total)
-        gpttrain_src = code[code.index("def gpttrain("):]
-        self.assertLessEqual(gpttrain_src.count("jax.tree_util.tree_map("), 7)
+        train = code[code.index("def gpttrain("):]
+        updates = train[train.index("g = jax.grad("):]
+        self.assertLessEqual(updates.count("jax.tree_util.tree_map("), 7)
 
         # 2. O(N*D) scatter-add lowering for `sum{n} val * (idx == v)` including out-of-bounds indices
         from tensy.infer import analyze

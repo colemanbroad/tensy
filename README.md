@@ -41,7 +41,7 @@ instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
 group_norm(x[b c h w])
     g = 32
     y = znorm{(k h w)}(x{(g k)=c}, 1e-5)
-    y{c=(g k)}
+    y{c=ravel(g k)}
 ```
 
 `znorm` is an ordinary function from the [standard library](examples/stdlib.tensy).
@@ -137,14 +137,14 @@ This is the AdamW loop from the [GPT-2 example](examples/gpt2.tensy).
 `p` is every weight in the model.
 
 ```tensy
-(p, m, v) = for s with p = p0, m = 0, v = 0
+p, m, v = for s with p = p0, m = 0, v = 0
     g  = grad{p}(gptloss)(p, tk, y)
     m' = d1 * m + (1 - d1) * g
     v' = d2 * v + (1 - d2) * g^2
     mh = m' / (1 - d1^(s + 1))
     vh = v' / (1 - d2^(s + 1))
     p' = p - lr * (mh / (sqrt(vh) + 1e-8) + wd * p)
-    (p', m', v')
+    p', m', v'
 ```
 
 It reads like the paper, and there's no `tree_map` in sight.

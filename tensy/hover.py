@@ -7,7 +7,7 @@ from typing import List, Optional, Tuple
 from . import ast as A
 from .infer import Analysis, FuncInfo, Shape, TypeInfo, _ix_target
 from .lexer import split_comment
-from .semantic import extent_at as _extent_at
+from .semantic import call_shape, extent_at as _extent_at
 
 
 def _program_for(analysis: Analysis, path: str) -> Optional[A.Program]:
@@ -39,16 +39,15 @@ def _docs_for(prog: A.Program, line: int) -> str:
 def _func_header(info: FuncInfo, prog: Optional[A.Program]) -> str:
     params_parts: List[str] = []
     for p, (axes, has_ell, elem) in zip(info.node.params, info.param_shapes):
+        ax_list = list(info.signature_axes(axes)) + (["..."] if has_ell else [])
         if p.type_expr is not None:
-            ax_list = list(axes) + (["..."] if has_ell else [])
             shape_str = ("[" + " ".join(ax_list) + "]") if ax_list else ""
             params_parts.append(f"{p.name} : {shape_str}{elem}")
         elif p.shape is not None:
-            ax_list = list(axes) + (["..."] if has_ell else [])
             params_parts.append(f"{p.name}[{' '.join(ax_list)}]")
         else:
             params_parts.append(p.name)
-    ret = info.return_shape.format() if info.return_shape else "?"
+    ret = info.return_shape.map_axes(info.signature_axes).format() if info.return_shape else "?"
     return f"{info.node.name}({', '.join(params_parts)}) -> {ret}"
 
 
@@ -90,13 +89,32 @@ def _axes_domain_info(
 
 
 def _index_hover(fn: FuncInfo, name: str) -> str:
+    if name in fn.shape_inputs:
+        return (f"Ordered index tuple `{name}` of `{fn.node.name}`. "
+                f"The caller supplies its lengths explicitly, e.g. `{fn.node.name}{{{name}={name}}}(...)`.")
+    if name in fn.pack_dims:
+        return f"Ordered index tuple `{name}` of `{fn.node.name}`."
     text = f"Index parameter `{name}` of `{fn.node.name}`."
+    if name in fn.ref_inputs:
+        text += f" References of type `&{name}` identify the index without supplying its length."
+    elif source := _index_source(fn, name):
+        text += f" Bound by `{source}`."
+    if reason := fn.single_dims.get(name):
+        text += f"\n\nRequires a single index for {reason}."
+    else:
+        text += "\n\nAccepts one index or a group of indices."
     kept = [axis for axis in fn.in_dims + ["..."] if (name, axis) in fn.reductions]
     if kept:
         labels = ["broadcast indices" if a == "..." else f"`{a}`" for a in kept]
         text += f"\n\nReducing `{name}` keeps " + ", ".join(labels) + "."
         text += f" Their sizes must be independent of `{name}`."
     return text
+
+
+def _index_source(fn, name):
+    for param, (axes, ell, elem) in zip(fn.node.params, fn.param_shapes):
+        if name in axes:
+            return f"{param.name} : {Shape(axes, elem, has_ellipsis=ell).format()}"
 
 
 def _index_text(analysis: Analysis, path: str, name: str, line: int, *, dependent_only=False, selected=()) -> str:
@@ -138,26 +156,16 @@ def _slice_detail(analysis, path, lines, slot, axis):
     site = origin.span
     source = axis[1:].split("@")[0]
     if isinstance(origin, A.LoopExpr):
-        return f"{slot} : int   # final {source} from scan on line {site.line}"
+        return f"{slot} : int   # starts at final {source} from scan on line {site.line}"
     selection = (f"{lines[site.line - 1][site.col:site.end_col]} (line {site.line})" if site.line == site.end_line
                  else f"line {site.line}")
     return f"{slot} : int   # {source} introduced by {selection}"
 
 
 def _slice_hover(analysis, path, lines, line, col, shape=None):
-    """Display call-local roles without exposing internal slice identities."""
-    for (file, span), bindings in analysis.implicit_calls.items():
-        if file != path or not (span.line, span.col) <= (line, col) < (span.end_line, span.end_col):
-            continue
-        roles = {axis: slot for slot, axis in bindings.items()}
-        if shape and not any(a in roles for a in shape.axes):
-            continue
-        details = [_slice_detail(analysis, path, lines, slot, axis)
-                   for slot, axis in bindings.items() if not shape or axis in shape.axes]
-        if shape:
-            shape = Shape(tuple(roles.get(a, a) for a in shape.axes), shape.elem)
-        return shape, "\n".join(details)
-    return shape, ""
+    shape, bindings = call_shape(analysis, path, line, col, shape)
+    return shape, "\n".join(_slice_detail(analysis, path, lines, slot, axis)
+                            for slot, axis in bindings.items())
 
 
 def hover(analysis: Analysis, path: str, text: str, line: int, col: int) -> str:
@@ -183,6 +191,15 @@ def hover(analysis: Analysis, path: str, text: str, line: int, col: int) -> str:
     if hit and isinstance(hit[0], A.TypeDef) and hit[0].base:
         return f"```tensy\ntype {name} {hit[0].base}\n```\nNominal numeric type."
     read = prog.axis_reads.get((lineno, start_col)) if prog else None
+    fn = analysis.funcs.get(symbol.owner)
+    if fn and name in fn.pack_dims and symbol.kind in ("index parameter", "local", "implicit index"):
+        if read and read[1]:
+            return f"Current coordinates of `{name}`, one integer per index in tuple order."
+        if start_col and lines[line][start_col - 1] == "|":
+            return f"Lengths of `{name}`, one integer per index in tuple order."
+        if name in fn.pack_sources:
+            return (f"Computed index tuple `{name}`. One length per index in `{fn.pack_sources[name]}`, "
+                    "in the same order.")
     if read and read[1]:
         axis = read[0]
         detail = f"\nCurrent index of `{axis}`." if axis != name else ""
@@ -211,6 +228,18 @@ def hover(analysis: Analysis, path: str, text: str, line: int, col: int) -> str:
         details = "\n" + roles if roles else _dependent_indices(analysis, path, lineno, axes, sh.elem, selected)
         role = "local in" if symbol.kind == "local" else "parameter of"
         body = f"```tensy\n{name} : {sh.format()}{details}\n```\n{role} `{symbol.owner}`"
+        if symbol.history:
+            axis, carry = symbol.history
+            body += f"\n\nSaves `{carry}` before each step of `{axis}`."
+            if axis in selected:
+                loop = next((l for l in analysis.symbols.loops_at(path, line) if l.axis_var == axis), None)
+                if loop:
+                    order = "last to first" if loop.reverse else "first to last"
+                    body += f" This loop reads the saved values from {order}."
+        if symbol.owner in analysis.funcs and (target := _ix_target(sh.elem)):
+            source = _index_source(analysis.funcs[symbol.owner], target)
+            if source:
+                body += f"\n\n`&{target}` refers to index `{target}` of `{source}`."
         if symbol.contractions:
             body += "\n\nContracts " + ", ".join(f"`{a}`" for a in symbol.contractions)
         return "\n\n".join(filter(None, (body, ax_info, doc)))
@@ -220,6 +249,9 @@ def hover(analysis: Analysis, path: str, text: str, line: int, col: int) -> str:
         finfo = analysis.funcs[name]
         fprog = _program_for(analysis, finfo.path)
         header = _func_header(finfo, fprog)
+        singles = [a for a in finfo.in_dims if a in finfo.single_dims]
+        if singles:
+            header += "\n# Requires one index for " + ", ".join(singles)
         doc = _docs_for(fprog, finfo.node.span.line) if fprog else ""
         if fprog and finfo.result_names:
             header += "\n# Inferred result axes"

@@ -1,11 +1,20 @@
 """Tests for Tensy lexer and parser."""
 
 import glob
+import re
 import unittest
+from dataclasses import fields, is_dataclass
 
 from tensy import ast as A
+from tensy.infer import analyze
 from tensy.lexer import tokenize
 from tensy.parser import parse
+
+## The program without source positions.
+def meaning(node):
+    if is_dataclass(node):
+        return type(node), [meaning(getattr(node, f.name)) for f in fields(node) if "span" not in f.name]
+    return [meaning(n) for n in node] if isinstance(node, (list, tuple)) else node
 
 
 class TestLexerAndParser(unittest.TestCase):
@@ -25,6 +34,26 @@ class TestLexerAndParser(unittest.TestCase):
         self.assertEqual(errs, [])
         self.assertFalse(any(t.kind == "CONTRACT" for t in toks))
         self.assertTrue(any(t.kind == "STAR" for t in toks))
+
+    def test_one_space_keeps_the_meaning_or_is_an_error(self):
+        src = """g(x[i ...], w[i]) = sum{i} (x * w) * 2 - (max{i} x) ^ 2
+f(x[a b], w[b k], n : int) -> [a' k]
+    y = x *b w + (sum{b} x)
+    z = g{b}(x, for b. |b| - b) / -n
+    r = x{b'=b}[a=n % a] *{b'} w{b'=b}
+    (y + z + r if not (y > 0 and z < 1) else 2*y){a'=a}
+"""
+        want = meaning(parse(src)[0].stmts)
+        self.assertEqual([d.message for d in analyze([("a", src)]).diags], [])
+        for m in re.finditer(r"(?<=\S) (?=\S)|(?<=\S)(?=\S)", src):
+            a, b = m.span()
+            edited = src[:a] + ("" if b > a else " ") + src[b:]
+            # Joining or splitting a name is a different name, not a different grammar.
+            if re.fullmatch(r"[\w']{2}", src[a - 1] + src[b]):
+                continue
+            program, errors = parse(edited)
+            if not errors and meaning(program.stmts) != want:
+                self.assertTrue(analyze([("a", edited)]).diags, repr(src[max(0, a - 12):b + 12]))
 
     def test_unicode_equivalents(self):
         src = "b : int\nsoftmax(x[i ...]) = exp(x) / Σ_i exp(x)\n"
@@ -75,19 +104,14 @@ u = y{(h i)=j : h < 5}
         self.assertIsNotNone(u_stmt.value.constraint)
 
     def test_indexing_forms(self):
-        src = """x1 = x[a=3 b<10]
-x2 = x[a%3 == 0]
-x3 = x[evens]
-x4 = x[(gz gy gx) = ti]
-x5 = x@[3]
-x6 = x[a = tok]
-"""
-        prog, errs = parse(src)
+        prog, errs = parse("x1 = x[a=3 b=10]\nx2 = x[(gz gy gx) = ti]\nx3 = x[a = tok]\n")
         self.assertEqual(errs, [])
-        self.assertEqual(len(prog.stmts), 6)
-        s5 = prog.stmts[4]
-        assert isinstance(s5, A.AssignStmt) and isinstance(s5.value, A.IndexExpr)
-        self.assertTrue(s5.value.positional)
+        self.assertEqual(len(prog.stmts), 3)
+        for item in ("a=3 b<10", "a%3 == 0", "evens", "3", "a"):
+            _, errs = parse(f"y = x[{item}]\n")
+            self.assertEqual([e.message.split(",")[0] for e in errs], ["name the index to select"], item)
+        for expr in ("x@[3]", "@softmax(x)"):
+            self.assertTrue(parse(f"y = {expr}\n")[1], expr)
 
     def test_error_recovery_reports_multiple_errors(self):
         src = """a = 1 +

@@ -21,7 +21,7 @@ instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
 group_norm(x[b c h w])
     g = 32
     y = znorm{(k h w)}(x{(g k)=c}, 1e-5)
-    y{c=(g k)}
+    y{c=ravel(g k)}
 
 # Match images to captions in both directions.
 clip_loss(img[i d], txt[i d], scale)

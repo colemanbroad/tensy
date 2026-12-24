@@ -401,8 +401,8 @@ func TestPJRTSuiteModelsAndGrads(t *testing.T) {
 	// ---- 5. 3D Connected Components (`components` on PJRT!) ----
 	{
 		an := check.Analyze(loadWithStd("components.tensy"))
-		dims := map[string]int64{"z": 4, "h": 4, "w": 4, "i": 16}
-		mod, err := stablehlo.Compile(an, "components", stablehlo.Options{FloatDType: "f64", Dims: dims})
+		dims := map[string]int64{"z": 2, "h": 3, "w": 4}
+		mod, err := stablehlo.Compile(an, "components", stablehlo.Options{FloatDType: "f64", Dims: dims, StaticArgs: map[string]int64{"steps": 8}})
 		if err != nil {
 			t.Fatalf("components compile: %v", err)
 		}
@@ -411,11 +411,11 @@ func TestPJRTSuiteModelsAndGrads(t *testing.T) {
 			t.Fatalf("components PJRT: %v", err)
 		}
 		defer exec.Destroy()
-		// Two disjoint 2-voxel components: (0,0,0)-(0,0,1) and (3,3,2)-(3,3,3)
-		fg := make([]bool, 64)
-		fg[0], fg[1] = true, true
-		fg[62], fg[63] = true, true
-		bFg, err := xla.ArrayToBuffer(client, fg, 4, 4, 4)
+		// The first region turns from the z axis onto the w axis.
+		fg := make([]bool, 24)
+		fg[0], fg[12], fg[13] = true, true, true
+		fg[22], fg[23] = true, true
+		bFg, err := xla.ArrayToBuffer(client, fg, 2, 3, 4)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -424,12 +424,17 @@ func TestPJRTSuiteModelsAndGrads(t *testing.T) {
 		if err != nil {
 			t.Fatalf("components exec: %v", err)
 		}
-		vals, _, _ := BufferToArrayF64(outs[0])
-		if vals[0] != 0 || vals[1] != 0 || vals[62] != 62 || vals[63] != 62 || vals[10] != 1e9 {
-			t.Fatalf("components unexpected labels: [0]=%g [1]=%g [62]=%g [63]=%g [10]=%g",
-				vals[0], vals[1], vals[62], vals[63], vals[10])
+		defer outs[0].Destroy()
+		vals, _, err := BufferToArrayI64(outs[0])
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Logf("components (3D label propagation on PJRT): exact labels verified!")
+		want := make([]int64, 24)
+		want[0], want[12], want[13] = 1, 1, 1
+		want[22], want[23] = 23, 23
+		if !slices.Equal(vals, want) {
+			t.Fatalf("components: got %v, want %v", vals, want)
+		}
 	}
 
 	// ---- 6. DQN (`dqn` with `grad{w}(tdloss)` expanded by Go AD on PJRT!) ----

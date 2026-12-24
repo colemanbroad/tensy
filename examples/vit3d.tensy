@@ -105,11 +105,12 @@ resid(h0[tok dim ...], p : EncW)
         block{tok dim}(x, p.bl)
 
 # resid with learned register tokens: joined before block 0, dropped after last block.
-residreg(h0[tok dim ...], p : EncW, rg[reg dim])
-    x0 = concat{tok reg → tok'}(h0, rg)  # [tok' dim ...], |tok'| = |tok| + |reg|
+residreg(h0[(grid) dim ...], p : EncW, rg[reg dim])
+    tokens = h0{tok=ravel(grid)}
+    x0     = concat{tok reg → tok'}(tokens, rg)
     xl = scan l with x = x0
         block{tok' dim}(x, p.bl)
-    xl[tok' = (for tok. tok)]  # drop registers -> [l tok dim ...]
+    xl[tok' = (for tok. tok)]{(grid)=tok}
 
 # forward_features: patch tokens + positions -> final norm.
 trunk(h0[tok dim ...], p : EncW)

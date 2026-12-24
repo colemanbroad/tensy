@@ -26,7 +26,7 @@
 [
   "+" "-" "*" "/" "//" "^" "%"
   "<" ">" "=" "==" "<=" ">=" "!=" "->" ":="
-  "≤" "≥" "≠" "→" "∧" "∨" "¬" "|" "@"
+  "≤" "≥" "≠" "→" "∧" "∨" "¬" "|"
 ] @operator
 
 ; Definitions
@@ -62,7 +62,7 @@
 
 ; Builtin math, reductions, and autodiff operators.
 ((identifier) @function.builtin
-  (#match? @function.builtin "^(sum|prod|mean|max|min|lse|var|Σ|Π|exp|log|sqrt|sin|cos|tan|tanh|abs|erf|floor|ceil|round|sign|grad|value_and_grad|stopgrad|ravel|unravel)$"))
+  (#match? @function.builtin "^(sum|prod|mean|max|min|any|all|argmin|argmax|lse|var|Σ|Π|exp|log|sqrt|sin|cos|tan|tanh|abs|erf|floor|ceil|round|sign|grad|value_and_grad|stopgrad|ravel|unravel)$"))
 
 ; Axis names inside declarations, shapes, indices, loops, and brace bindings.
 (size_expression expr: (identifier) @variable.parameter)

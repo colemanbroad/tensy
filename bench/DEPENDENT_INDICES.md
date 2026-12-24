@@ -5,6 +5,35 @@ It replaces a hand-written grouped normalization with a call to the
 existing softmax. The Python JAX backend now runs this function on dense
 and packed rows. The Go backend supports dense execution.
 
+## Trace a U-Net in the editor
+
+From the repository root, save a shape trace for eight positions and two
+levels. This replaces any previous inspection file in `examples/`.
+
+```sh
+uv run --python 3.12 --with jax python bench/unet_levels.py --inspect > examples/.tensy-inspect.json
+```
+
+In [unet_levels.tensy](../examples/unet_levels.tensy), hover on `skips`
+at the assignment and again inside `unet_expand`. The trace follows each
+loop's visit order.
+
+| Site | First step | Second step |
+|---|---|---|
+| Saved `skips` | `l=0  [b=2 p=8 c=4]` | `l=1  [b=2 p=4 c=6]` |
+| Decoder `skips` | `l=1  [b=2 p=4 c=6]` | `l=0  [b=2 p=8 c=4]` |
+| Decoder `state` | `l=1  [b=2 p1=2 c1=8]` | `l=0  [b=2 p1=4 c1=6]` |
+
+For your own inputs, call `tensy.inspection.inspect_shapes(paths, entry, *args)`
+and save its result as JSON beside the source files. JAX traces the entry
+function using the supplied shapes. The snapshot records names, locations,
+shapes and dtypes, with no tensor contents. It covers dense tensor bindings
+and level loops. It omits record contents and packed graph layouts.
+
+Keep the snapshot local because it contains absolute paths. The editor
+hides it when a source changes, including unsaved edits. Regenerate it
+after changing inputs, or delete it to see only static types.
+
 ## Reading the examples
 
 Compare [edge lists](../examples/graph.tensy) with

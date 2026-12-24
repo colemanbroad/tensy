@@ -26,7 +26,10 @@ from .infer import (
     FuncInfo,
     Shape,
     analyze,
+    join_elem,
+    number_elem,
 )
+from .parser import PREDICATE_REDUCTIONS, INDEX_REDUCTIONS, PRIMITIVE_REDUCTIONS
 from .tojax import _is_last_index_expr
 
 NON_DIFF_OPS = {"==", "!=", "<", "<=", ">", ">=", "and", "or", "//", "%"}
@@ -60,6 +63,14 @@ def _fmt_axes_spec(axes: Sequence[str]) -> str:
     if len(axes) == 1:
         return axes[0]
     return "(" + " ".join(axes) + ")"
+
+
+def _axis_op(src, dst, mode):
+    if mode == "ravel":
+        return f"{_fmt_axes_spec(dst)}=ravel({' '.join(src)})"
+    if mode == "unravel":
+        return f"({' '.join(dst)})={_fmt_axes_spec(src)}"
+    return f"{_fmt_axes_spec(dst)}={_fmt_axes_spec(src)}"
 
 
 def _reduce_to(cot_code: str, cot_axes: Tuple[str, ...], target_axes: Tuple[str, ...]) -> str:
@@ -157,17 +168,6 @@ class _Tracer:
             self.cse[(op, rhs)] = var
         return var
 
-    def _combine_elem(self, a: str, b: str) -> str:
-        if a in self.an.types:
-            return a
-        if b in self.an.types:
-            return b
-        if a == "float" or b == "float":
-            return "float"
-        if a == "int" or b == "int" or (a == "bool" and b == "bool"):
-            return "int"
-        return a
-
     ## Name a traced value, giving each name in a tuple target its own item.
     def _bind(self, target: A.Expr, var: str, env: Dict[str, str]) -> None:
         if isinstance(target, A.TupleExpr):
@@ -203,9 +203,12 @@ class _Tracer:
             return self._tuple([self._choose(cv, t, e, "v") for t, e in zip(self.items[tv], self.items[ev])], hint)
         cs, ts, es = self.shapes[cv], self.shapes[tv], self.shapes[ev]
         axes = _dedup(cs.axes + ts.axes + es.axes)
-        elem = self._combine_elem(ts.elem, es.elem)
+        elem = join_elem(self.an.types, ts.elem, es.elem)
         rhs = f"{self._expr_ref(tv)} if {self._expr_ref(cv)} else {self._expr_ref(ev)}"
         return self.emit(rhs, Shape(axes, elem), "if", (tv, ev), {"cond": self._expr_ref(cv)}, hint=hint)
+
+    def _operator_elem(self, a: str, b: str) -> str:
+        return join_elem(self.an.types, number_elem(a), number_elem(b))
 
     def _expr_ref(self, var: str) -> str:
         return self.consts.get(var, var)
@@ -263,6 +266,16 @@ class _Tracer:
             raise ADError(f"function '{info.node.name}' has no return expression")
         return last_var
 
+    def _trace_reduce(self, op, body, axes, hint):
+        base = self.shapes[body]
+        kept = () if "*" in axes else tuple(a for a in base.axes if a not in axes)
+        rhs = f"{op}{{{_fmt_axes_spec(axes)}}} {self._expr_ref(body)}" if axes else f"{op}({self._expr_ref(body)})"
+        if op in INDEX_REDUCTIONS or op in PREDICATE_REDUCTIONS:
+            elem = "&" + axes[0] if op in INDEX_REDUCTIONS else base.elem
+            return self.emit(rhs, Shape(kept, elem), "const", (), hint=hint)
+        elem = "float" if op == "mean" else number_elem(base.elem)
+        return self.emit(rhs, Shape(kept, elem), "reduce", (body,), {"op": op, "axes": axes}, hint=hint)
+
     def trace_expr(
         self,
         expr: A.Expr,
@@ -271,6 +284,11 @@ class _Tracer:
         path: str,
         hint: str = "v",
     ) -> str:
+        if isinstance(expr, A.Block):
+            local = dict(env)
+            for b in expr.bindings:
+                local[b.name] = self.trace_expr(b.init, local, dim_map, path, b.name)
+            return self.trace_expr(expr.result, local, dim_map, path, hint)
         if isinstance(expr, A.Broadcast):
             v = self.trace_expr(expr.body, env, dim_map, path)
             return self._lead(v, self._subst_axes(expr.axes, dim_map), hint)
@@ -279,6 +297,15 @@ class _Tracer:
             var = self.emit(expr.text, sh, "const", (), hint="c")
             self.consts[var] = expr.text
             return var
+
+        if isinstance(expr, A.Coordinate):
+            mapped = dim_map.get(expr.id, [expr.id])
+            if len(mapped) == 1:
+                ax = mapped[0]
+                var = self.emit(ax, Shape((ax,), "int"), "const", (), hint="c")
+                self.consts[var] = f"(for {ax}. {ax})"
+                return var
+            raise ADError(f"cannot differentiate index expression over product axis {mapped}")
 
         if isinstance(expr, A.Name):
             if expr.id in env:
@@ -294,13 +321,7 @@ class _Tracer:
                 var = self.emit(expr.id, sh, "const", (), hint="c")
                 self.consts[var] = self.literals.get((path, expr.id), expr.id)
                 return var
-            mapped = dim_map.get(expr.id, [expr.id])
-            if len(mapped) == 1:
-                ax = mapped[0]
-                var = self.emit(ax, Shape((ax,), "int"), "const", (), hint="c")
-                self.consts[var] = f"(for {ax}. {ax})"
-                return var
-            raise ADError(f"cannot differentiate index expression over product axis {mapped}")
+            expr = A.SizeExpr(expr.span, expr)
 
         if isinstance(expr, A.SizeExpr):
             if isinstance(expr.expr, A.Name):
@@ -316,7 +337,7 @@ class _Tracer:
             ov = self.trace_expr(expr.operand, env, dim_map, path)
             sh = self.shapes[ov]
             op_code = f"({expr.op}{self._expr_ref(ov)})" if expr.op != "not" else f"(not {self._expr_ref(ov)})"
-            out_sh = Shape(sh.axes, "bool" if expr.op == "not" else sh.elem)
+            out_sh = Shape(sh.axes, "bool" if expr.op == "not" else number_elem(sh.elem))
             return self.emit(op_code, out_sh, "un", (ov,), {"op": expr.op}, hint=hint)
 
         if isinstance(expr, A.Binary):
@@ -324,7 +345,7 @@ class _Tracer:
             rv = self.trace_expr(expr.right, env, dim_map, path)
             ls, rs = self.shapes[lv], self.shapes[rv]
             axes = _dedup(ls.axes + rs.axes)
-            elem = "bool" if expr.op in ("==", "!=", "<", "<=", ">", ">=", "and", "or") else self._combine_elem(ls.elem, rs.elem)
+            elem = "bool" if expr.op in ("==", "!=", "<", "<=", ">", ">=", "and", "or") else self._operator_elem(ls.elem, rs.elem)
             rhs = f"{self._expr_ref(lv)} {expr.op} {self._expr_ref(rv)}"
             op_kind = "const" if expr.op in NON_DIFF_OPS else "bin"
             deps = () if op_kind == "const" else (lv, rv)
@@ -339,23 +360,18 @@ class _Tracer:
             out_axes = _dedup([a for a in ls.axes + rs.axes if a not in c_set])
             c_str = c_axes[0] if len(c_axes) == 1 else "{" + " ".join(c_axes) + "}"
             rhs = f"{self._expr_ref(lv)} *{c_str} {self._expr_ref(rv)}"
-            return self.emit(rhs, Shape(out_axes, self._combine_elem(ls.elem, rs.elem)), "contract", (lv, rv), {"axes": c_axes}, hint=hint)
+            return self.emit(rhs, Shape(out_axes, self._operator_elem(ls.elem, rs.elem)), "contract", (lv, rv), {"axes": c_axes}, hint=hint)
 
         if isinstance(expr, A.ReduceExpr):
-            raw_axes = [a for d in expr.dims for a in _expand_dim_arg(d)]
+            raw_axes = [a for d in expr.dims for a in d.expand()]
             r_axes = self._subst_axes(raw_axes, dim_map)
-            if expr.op in self.an.funcs and expr.op not in ("sum", "max", "min", "prod"):
+            if expr.op in self.an.funcs and (expr.op == "mean" or expr.op not in PRIMITIVE_REDUCTIONS):
                 bv = self.trace_expr(expr.body, env, dim_map, path)
                 finfo = self.an.funcs[expr.op]
                 sub_map = {finfo.in_dims[0]: list(r_axes)} if finfo.in_dims else {}
                 return self.trace_func(finfo, [bv], sub_map)
             bv = self.trace_expr(expr.body, env, dim_map, path)
-            bs = self.shapes[bv]
-            r_set = set(r_axes)
-            out_axes = tuple(a for a in bs.axes if a not in r_set)
-            elem = "float" if expr.op == "mean" else bs.elem
-            rhs = f"{expr.op}{{{_fmt_axes_spec(r_axes)}}} {self._expr_ref(bv)}"
-            return self.emit(rhs, Shape(out_axes, elem), "reduce", (bv,), {"op": expr.op, "axes": r_axes}, hint=hint)
+            return self._trace_reduce(expr.op, bv, r_axes, hint)
 
         if isinstance(expr, A.TupleExpr):
             return self._tuple([self.trace_expr(item, env, dim_map, path) for item in expr.items], hint)
@@ -376,9 +392,10 @@ class _Tracer:
                 first_pos = min(ts.axes.index(a) for a in src)
                 rem = [a for a in ts.axes if a not in src]
                 new_axes = _dedup(rem[:first_pos] + list(dst) + rem[first_pos:])
-                source = "ravel(" + " ".join(src) + ")" if op.mode == "ravel" else _fmt_axes_spec(src)
-                rhs = f"{self._expr_ref(cur)}{{{_fmt_axes_spec(dst)}={source}}}"
-                cur = self.emit(rhs, Shape(new_axes, ts.elem), "axis_op", (cur,), {"src": src, "dst": dst}, hint=hint)
+                rhs = f"{self._expr_ref(cur)}{{{_axis_op(src, dst, op.mode)}}}"
+                inverse = {"ravel": "unravel", "unravel": "ravel"}.get(op.mode, op.mode)
+                cur = self.emit(rhs, Shape(new_axes, ts.elem), "axis_op", (cur,),
+                                {"inverse": _axis_op(dst, src, inverse)}, hint=hint)
             return cur
 
         if isinstance(expr, A.IndexExpr):
@@ -396,8 +413,6 @@ class _Tracer:
             tv = self.trace_expr(expr.tensor, env, dim_map, path)
             cur = tv
             for item in expr.items:
-                if item.target is None:
-                    raise ADError("predicate indexing inside AD not yet supported")
                 tgt = self._subst_axes(_expand_dim_arg(item.target), dim_map)
                 ax = tgt[0]
                 iv = self.trace_expr(item.expr, env, dim_map, path)
@@ -446,6 +461,10 @@ class _Tracer:
             fname = callee.id
             arg_vars = [self.trace_expr(a, env, dim_map, path) for a in expr.args]
 
+            if fname in PRIMITIVE_REDUCTIONS and fname not in self.an.funcs:
+                raw_axes = [a for d in (in_dims or []) for a in d.expand()]
+                axes = self._subst_axes(raw_axes, dim_map) if in_dims else self.shapes[arg_vars[0]].axes
+                return self._trace_reduce(fname, arg_vars[0], axes, hint)
             if fname == "rank" and len(arg_vars) == 1:
                 # Integer ranks are piecewise constant. Keep product axes intact.
                 bind = " ".join(_fmt_axes_spec(self._subst_axes(_expand_dim_arg(d), dim_map))
@@ -931,8 +950,7 @@ def _emit_backward_tensy(
 
         elif node.op == "axis_op":
             (a,) = node.deps
-            src, dst = node.meta["src"], node.meta["dst"]
-            add_cot(a, f"{dv}{{{_fmt_axes_spec(src)}={_fmt_axes_spec(dst)}}}")
+            add_cot(a, f"{dv}{{{node.meta['inverse']}}}")
 
         elif node.op == "index":
             (a,) = node.deps
@@ -970,7 +988,7 @@ def _emit_backward_tensy(
             coords = [fresh_cot("coord") for _ in axes]
             flat = fresh_cot("flat")
             offset = fresh_cot("offset")
-            bwd_lines.append(f"    ({', '.join(coords)}) = {ref(iv)}")
+            bwd_lines.append(f"    {', '.join(coords)} = {ref(iv)}")
             bwd_lines.append(f"    {flat} = " + " * ".join(axes))
             index = coords[0]
             for axis, coord in zip(axes[1:], coords[1:]):
@@ -1033,13 +1051,13 @@ def _emit_backward_tensy(
                 seed = ref(av) + (f"[{scan_ax}=0]" if per_step else "")
                 seeds.append(f"{fresh_cot('slot')} = {seed}")
                 add_cot(av, f"{grad}[{scan_ax}={rev}]" if per_step else f"(sum{{{scan_ax}}} {grad})")
-            lhs = outputs[0] if len(outputs) == 1 else "(" + ", ".join(outputs) + ")"
+            lhs = ", ".join(outputs)
             bwd_lines.append(f"    {lhs} = scan {scan_ax} with {', '.join(seeds)}")
             if extra and active_non_carry:
                 local = [fresh_cot("part") for _ in outputs]
-                bwd_lines.append(f"        ({', '.join(local)}) = {call}")
+                bwd_lines.append(f"        {', '.join(local)} = {call}")
                 terms = [local[0]] + [_reduce_to(v, extra, ()) for v in local[1:]]
-                call = "(" + ", ".join(terms) + ")"
+                call = ", ".join(terms)
             bwd_lines.append("        " + call)
             if init_var in active:
                 add_cot(init_var, f"{d_in_v}[{scan_ax}={scan_ax} - 1]")
@@ -1082,7 +1100,7 @@ def _emit_backward_tensy(
                     expr_s = f"({expr_s} + 0 * {wp})"
 
         any_ell_local = any(e for _, e, _ in info.param_shapes)
-        r_ax = list(w_axes) + (["..."] if (w_ell or (mode == "vjp" and any_ell_local and w_elem in analysis.types)) else [])
+        r_ax = list(info.signature_axes(w_axes)) + (["..."] if (w_ell or (mode == "vjp" and any_ell_local and w_elem in analysis.types)) else [])
         if w_elem in analysis.types:
             sh_p = ("[" + " ".join(r_ax) + "]") if r_ax else ""
             ann_s = f"{sh_p}{w_elem}"
@@ -1101,7 +1119,7 @@ def _emit_backward_tensy(
         w_idx0 = param_names.index(targets[0])
         w_axes0, w_ell0, w_elem0 = info.param_shapes[w_idx0]
         any_ell0 = any(e for _, e, _ in info.param_shapes)
-        r_ax0 = list(w_axes0) + (["..."] if (w_ell0 or (mode == "vjp" and any_ell0 and w_elem0 in analysis.types)) else [])
+        r_ax0 = list(info.signature_axes(w_axes0)) + (["..."] if (w_ell0 or (mode == "vjp" and any_ell0 and w_elem0 in analysis.types)) else [])
         if w_elem0 in analysis.types:
             ret_ann = f" -> {('[' + ' '.join(r_ax0) + ']') if r_ax0 else ''}{w_elem0}"
         elif r_ax0:
@@ -1109,7 +1127,7 @@ def _emit_backward_tensy(
         else:
             ret_ann = ""
     else:
-        final_expr = "(" + ", ".join(e for e, _ in built) + ")"
+        final_expr = ", ".join(e for e, _ in built)
         ret_ann = " -> (" + ", ".join(a for _, a in built) + ")"
 
     # A scan or extent binding also defines a name distinct from its tape variable.
@@ -1120,7 +1138,8 @@ def _emit_backward_tensy(
     for node in tracer.tape:
         if node.op == "scan":
             bindings[node.meta["prev_var"]] = node.var
-        elif node.op == "size":
+        elif node.op == "size" and not (mode == "vjp" and node.meta["ax"] in out_shape.axes):
+            # The incoming cotangent already binds every output index.
             bindings[node.meta["ax"]] = node.var
 
     def mark_refs(text: str) -> bool:
@@ -1154,16 +1173,16 @@ def _emit_backward_tensy(
     any_ell = any(e for _, e, _ in info.param_shapes)
     for p, (axes, has_ell, elem) in zip(info.node.params, info.param_shapes):
         if p.type_expr is not None:
-            ax_list = list(axes) + (["..."] if has_ell else [])
+            ax_list = list(info.signature_axes(axes)) + (["..."] if has_ell else [])
             sh_s = ("[" + " ".join(ax_list) + "]") if ax_list else ""
             param_strs.append(f"{p.name} : {sh_s}{elem}")
         elif p.shape is not None:
-            ax_list = list(axes) + (["..."] if has_ell else [])
+            ax_list = list(info.signature_axes(axes)) + (["..."] if has_ell else [])
             param_strs.append(f"{p.name}[{' '.join(ax_list)}]")
         else:
             param_strs.append(p.name)
     if mode == "vjp":
-        dy_axes = list(out_shape.axes) + (["..."] if any_ell else [])
+        dy_axes = list(info.signature_axes(out_shape.axes)) + (["..."] if any_ell else [])
         param_strs.append(f"{dy_name}[{' '.join(dy_axes)}]" if dy_axes else dy_name)
 
     header = f"{out_fn_name}({', '.join(param_strs)}){ret_ann}"

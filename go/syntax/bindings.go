@@ -36,8 +36,23 @@ func (p *parser) problem(s Span, msg string) {
 func (p *parser) resolve(prog *Program) {
 	bases := map[string]string{}
 	used := map[string]bool{}
+	var fn *FuncDef
 	var collect func(Expr) Expr
 	collect = func(e Expr) Expr {
+		if call, ok := e.(*CallExpr); ok && fn != nil {
+			target := call.Callee
+			switch callee := target.(type) {
+			case *DimBind:
+				target = callee.Callee
+			case *CallExpr: // grad{p}(loss)(...) depends on the loss function.
+				if len(callee.Args) > 0 {
+					target = callee.Args[0]
+				}
+			}
+			if name, ok := target.(*Name); ok {
+				fn.Callees = append(fn.Callees, name.ID)
+			}
+		}
 		if l, ok := e.(*LoopExpr); ok && l.Bound == nil {
 			used[l.AxisVar] = true
 		}
@@ -74,12 +89,17 @@ func (p *parser) resolve(prog *Program) {
 					shape := p.Shape
 					if p.TypeExpr != nil {
 						shape = p.TypeExpr.Shape
+						if target, ok := strings.CutPrefix(p.TypeExpr.Elem, "&"); ok {
+							used[target] = true
+						}
 					}
 					for _, a := range shape.FlatItems() {
 						used[a.Name] = true
 					}
 				}
+				fn = s
 				scan(s.Body)
+				fn = nil
 			case *TypeDef:
 				if s.Base != "" {
 					if !numeric(s.Base) || numeric(s.Name) || bases[s.Name] != "" {
@@ -96,7 +116,7 @@ func (p *parser) resolve(prog *Program) {
 	prog.Stmts = p.scope(prog.Stmts, nil, global, bases, used)
 	for _, st := range prog.Stmts {
 		if fn, ok := st.(*FuncDef); ok {
-			fn.Body = p.scope(fn.Body, fn.Params, maps.Clone(global), bases, nil)
+			fn.Body = p.scope(fn.Body, fn, maps.Clone(global), bases, nil)
 		}
 	}
 }
@@ -186,7 +206,7 @@ func (p *parser) typed(v *Typed, facts map[string]fact, bases map[string]string)
 	return f
 }
 
-func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bases map[string]string, used map[string]bool) []Stmt {
+func (p *parser) scope(stmts []Stmt, fn *FuncDef, facts map[string]fact, bases map[string]string, used map[string]bool) []Stmt {
 	axes := map[string]bool{}
 	defs := map[string]int{}
 	initialized := map[string]bool{}
@@ -194,7 +214,16 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 		for _, a := range spec.FlatItems() {
 			if a.Kind == "ident" {
 				axes[a.Name] = true
+			} else if a.Kind == "tuple" && len(a.Items) == 1 {
+				axes[a.Items[0].Name] = true
 			}
+		}
+	}
+	var params []*Param
+	if fn != nil {
+		params = fn.Params
+		if fn.ReturnType != nil {
+			shape(fn.ReturnType.Shape)
 		}
 	}
 	for _, arg := range params {
@@ -202,6 +231,9 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 		shape(arg.Shape)
 		if arg.TypeExpr != nil {
 			shape(arg.TypeExpr.Shape)
+			if target, ok := strings.CutPrefix(arg.TypeExpr.Elem, "&"); ok {
+				axes[target] = true
+			}
 		}
 	}
 	for _, st := range stmts {
@@ -215,7 +247,7 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 		case *AssignStmt:
 			if lhs, ok := s.Target.(*IndexExpr); ok {
 				nm, ok := lhs.Tensor.(*Name)
-				if !ok || lhs.Positional || len(lhs.Items) == 0 {
+				if !ok || len(lhs.Items) == 0 {
 					p.problem(lhs.Span, "expected a tensor name and bare indices on the left")
 					continue
 				}
@@ -236,6 +268,12 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 				if used[n.ID] {
 					axes[n.ID] = true
 				}
+			} else if tuple, ok := s.Target.(*TupleExpr); ok {
+				for _, item := range tuple.Items {
+					if n, ok := item.(*Name); ok {
+						defs[n.ID] = n.Span.Line
+					}
+				}
 			}
 			if v, ok := s.Value.(*Typed); ok {
 				shape(v.Type.Shape)
@@ -246,6 +284,30 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 		}
 		var collect func(Expr) Expr
 		collect = func(e Expr) Expr {
+			if call, ok := e.(*CallExpr); ok {
+				if target, ok := call.Callee.(*DimBind); ok {
+					if name, ok := target.Callee.(*Name); ok && name.ID != "grad" && name.ID != "value_and_grad" {
+						mark := func(d DimArg) {
+							for _, a := range d.Expand() {
+								axes[a] = true
+							}
+						}
+						for _, arg := range target.InDims {
+							mark(arg)
+						}
+						for _, named := range target.NamedDims {
+							mark(named.Arg)
+						}
+					}
+				}
+				if name, ok := call.Callee.(*Name); ok && name.ID == "ravel" {
+					for _, arg := range call.Args {
+						if id, ok := arg.(*Name); ok {
+							axes[id.ID] = true
+						}
+					}
+				}
+			}
 			if op, ok := e.(*Contract); ok {
 				for _, a := range op.Axes {
 					axes[a] = true
@@ -253,10 +315,12 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 			}
 			if ix, ok := e.(*IndexExpr); ok {
 				for _, item := range ix.Items {
-					if item.Target != nil {
-						for _, a := range item.Target.Expand() {
-							axes[a] = true
-						}
+					if item.Target == nil {
+						p.problem(item.Span, "name the index to select, as in x[i=0]. Use a conditional to mask entries")
+						continue
+					}
+					for _, a := range item.Target.Expand() {
+						axes[a] = true
 					}
 				}
 			}
@@ -289,6 +353,15 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 		}
 		rewriteStmt(st, collect)
 	}
+	// A scalar argument supplies its own length when used as an index.
+	lengths := map[string]bool{}
+	for _, arg := range params {
+		ty := arg.TypeExpr
+		if axes[arg.Name] && ty != nil && ty.Shape == nil && storage(ty.Elem, bases) == "int" {
+			arg.IsLength = true
+			lengths[arg.Name] = true
+		}
+	}
 	selections := map[string]bool{}
 	var result []Stmt
 	domain := func(t *TypeExpr) Expr {
@@ -319,6 +392,9 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 			n, ok := s.Target.(*Name)
 			if !ok {
 				break
+			}
+			if lengths[n.ID] {
+				p.problem(s.Span, "cannot rebind input index '"+n.ID+"'")
 			}
 			if v, ok := s.Value.(*Typed); ok {
 				f := p.typed(v, facts, bases)
@@ -371,6 +447,8 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 		result = append(result, st)
 	}
 	bound := map[string]string{}
+	loopVars := map[string]bool{}
+	visible := map[string]bool{}
 	var visit func(Expr) Expr
 	visit = func(e Expr) Expr {
 		switch v := e.(type) {
@@ -381,27 +459,47 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 				if a := bound[n.ID]; a != "" {
 					replacement = a
 				}
-				if p.sizeEdits != nil && v.Span.Line == v.Span.EndLine {
-					p.sizeEdits[v.Span] = replacement
+				if p.formatEdits != nil && v.Span.Line == v.Span.EndLine {
+					p.formatEdits[v.Span] = replacement
 				} else {
-					p.problem(v.Span, "use "+replacement+" for the length. |"+n.ID+"| requires a coordinate shadowing its length")
+					p.problem(v.Span, "|"+n.ID+"| needs a coordinate named "+n.ID+". Read "+replacement+" for the length outside its binder")
 				}
 			}
 			return v
 		case *Name:
 			if a := bound[v.ID]; a != "" {
-				if f, ok := facts[a]; ok && !f.size && f.data != nil {
-					return &Coordinate{Span: v.Span, ID: a}
+				if loopVars[a] {
+					return &Name{Span: v.Span, ID: a}
 				}
-				return &Name{Span: v.Span, ID: a}
+				return &Coordinate{Span: v.Span, ID: a}
+			}
+			if visible[v.ID] {
+				return v
 			}
 			line, defined := defs[v.ID]
+			if fn != nil && line >= v.Span.Line {
+				fn.ForwardReads = true
+			}
 			if len(bound) > 0 && line >= v.Span.Line && !axes[v.ID] {
 				p.problem(v.Span, "not yet defined. Use scan for a recurrence")
 			}
 			if (axes[v.ID] || facts[v.ID].size) && !initialized[v.ID] && (!defined || line != 0) {
 				return &SizeExpr{Span: v.Span, Expr: v}
 			}
+		case *Block:
+			old := visible
+			visible = maps.Clone(old)
+			for i := range v.Bindings {
+				b := &v.Bindings[i]
+				if bound[b.Name] != "" {
+					p.problem(b.Span, "cannot rebind coordinate '"+b.Name+"'")
+				}
+				b.Init = visit(b.Init)
+				visible[b.Name] = true
+			}
+			v.Result = visit(v.Result)
+			visible = old
+			return v
 		case *Broadcast:
 			old := bound
 			bound = maps.Clone(old)
@@ -439,6 +537,10 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 				v.Body = &Broadcast{Span: v.Span, Axes: dims, Names: dims, Body: v.Body}
 			}
 			return v
+		case *CallExpr:
+			if name, ok := v.Callee.(*Name); ok && name.ID == "ravel" {
+				return v // ravel takes index names, not their lengths.
+			}
 		case *LoopExpr:
 			v.Bound = visit(v.Bound)
 			for i := range v.Binds {
@@ -447,6 +549,9 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 			old := bound
 			bound = maps.Clone(old)
 			bound[v.AxisVar] = v.AxisVar
+			// Ordered loops supply their coordinate through the loop variable.
+			wasLoop := loopVars[v.AxisVar]
+			loopVars[v.AxisVar] = true
 			for i, st := range v.Body {
 				if a, ok := st.(*AssignStmt); ok {
 					if nm, ok := a.Target.(*Name); ok && axes[nm.ID] {
@@ -456,6 +561,7 @@ func (p *parser) scope(stmts []Stmt, params []*Param, facts map[string]fact, bas
 				}
 				rewriteStmt(st, visit)
 			}
+			loopVars[v.AxisVar] = wasLoop
 			bound = old
 			return v
 		}
@@ -494,6 +600,11 @@ func rewriteStmt(s Stmt, f func(Expr) Expr) {
 }
 func children(e Expr, f func(Expr) Expr) {
 	switch v := e.(type) {
+	case *Block:
+		for i := range v.Bindings {
+			v.Bindings[i].Init = f(v.Bindings[i].Init)
+		}
+		v.Result = f(v.Result)
 	case *Broadcast:
 		v.Body = f(v.Body)
 	case *ReduceExpr:
@@ -545,14 +656,32 @@ func children(e Expr, f func(Expr) Expr) {
 	}
 }
 
-// RedundantSizeBars uses the same lexical scopes as the diagnostic.
-func RedundantSizeBars(source string) map[Span]string {
+// Remove only delimiters enclosing a complete statement value. Keeping
+// the two edits separate lets size simplifications inside the tuple compose.
+func (p *parser) simplifyTuple(begin int, expr Expr) {
+	start := p.tokens[begin]
+	t, ok := expr.(*TupleExpr)
+	if !ok || len(t.Items) < 2 || t.Span != p.spanFrom(start) || t.Span.Line != t.Span.EndLine {
+		return
+	}
+	last := p.pos - 2
+	if p.tokens[last].Kind == "COMMA" {
+		last--
+	}
+	p.formatEdits[Span{start.Line, start.Col, start.Line, p.tokens[begin+1].Col}] = ""
+	p.formatEdits[Span{start.Line, p.tokens[last].EndCol, start.Line, t.Span.EndCol}] = ""
+}
+
+// FormatEdits identifies redundant tuple parentheses and size bars in context.
+func FormatEdits(source string) map[Span]string {
 	p := newParser(source, "")
+	p.formatEdits = map[Span]string{}
 	prog := p.parseProgram()
 	if len(p.errors) != 0 {
 		return nil
 	}
-	p.sizeEdits = map[Span]string{}
-	p.resolve(prog)
-	return p.sizeEdits
+	if strings.Contains(source, "|") {
+		p.resolve(prog)
+	}
+	return p.formatEdits
 }

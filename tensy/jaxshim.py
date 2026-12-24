@@ -162,7 +162,9 @@ def _module(name, **attrs):
 
 def _segment(op, identity):
     def reduce(data, segment_ids, num_segments, **kwargs):
-        if np.issubdtype(data.dtype, np.integer) and np.isinf(identity):
+        if data.dtype == np.bool_ and np.isinf(identity):
+            initial = identity > 0
+        elif np.issubdtype(data.dtype, np.integer) and np.isinf(identity):
             limits = np.iinfo(data.dtype)
             initial = limits.min if identity < 0 else limits.max
         else:
@@ -184,7 +186,12 @@ def build():
         reduce_window=reduce_window,
         max=np.maximum,
     )
-    tree_util = _module("jax.tree_util", tree_map=tree_map)
+    def tree_leaves(tree):
+        leaves = []
+        tree_map(leaves.append, tree)
+        return leaves
+
+    tree_util = _module("jax.tree_util", tree_map=tree_map, tree_leaves=tree_leaves)
     special = _module("jax.scipy.special", erf=_erf)
     scipy = _module("jax.scipy", special=special)
     jax = _module(
@@ -196,6 +203,7 @@ def build():
         tree_util=tree_util,
         scipy=scipy,
         jit=lambda f: f,
+        checkpoint=lambda f, **kwargs: f,
         device_put=lambda x: x,
         ensure_compile_time_eval=contextlib.nullcontext,
         enable_x64=lambda: lambda f: f,

@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -52,8 +53,7 @@ func (c *checker) declareExtents(body []syntax.Stmt, env map[string]*Shape, path
 		if sh == nil {
 			continue
 		}
-		nm, isName := b.expr.(*syntax.Name)
-		coord := isName && env[nm.ID] == nil && c.an.GlobalsByFile[path][nm.ID] == nil
+		_, coord := b.expr.(*syntax.Coordinate)
 		if sh.Elem != "int" || (coord && len(sh.Axes) > 0) {
 			if report {
 				c.addErr(path, b.expr.GetSpan(), "extent must be an int scalar or tensor of lengths, not a coordinate")
@@ -61,6 +61,15 @@ func (c *checker) declareExtents(body []syntax.Stmt, env map[string]*Shape, path
 			continue
 		}
 		for _, name := range b.names {
+			if fn := c.currentFunc; fn != nil && !slices.Contains(fn.InDims, name) && (sh.Pack != "" || fn.PackDims[name]) {
+				if sh.Pack == "" || len(sh.Axes) > 0 || sh.HasEllipsis {
+					if report {
+						c.addErr(path, b.expr.GetSpan(), fmt.Sprintf("expected one integer length per index in '(%s)'", name))
+					}
+					continue
+				}
+				fn.derivePack(name, sh.Pack)
+			}
 			if want, ok := c.parents[name]; report && ok && !sameParents(want, sh.Axes) {
 				c.addErr(path, b.expr.GetSpan(), fmt.Sprintf("bound for '%s' disagrees with its declared extent shape", name))
 			}
@@ -135,6 +144,16 @@ func sameParents(a, b []string) bool {
 	return true
 }
 
+func (c *checker) needsParentCheck(expr syntax.Expr, sh *Shape) bool {
+	switch expr.(type) {
+	case *syntax.ReduceExpr, *syntax.Contract, *syntax.AxisOp, *syntax.CallExpr, *syntax.Typed, *syntax.Broadcast:
+		return true
+	case *syntax.StructLit, *syntax.Binary, *syntax.IfExpr, *syntax.IndexExpr:
+		return c.an.Types[sh.Elem] != nil
+	}
+	return false
+}
+
 func (c *checker) checkParents(sh *Shape, path string, sp syntax.Span, report bool) {
 	c.checkLeaves(sh, path, sp, report, nil)
 }
@@ -177,7 +196,7 @@ func (c *checker) checkLeaves(sh *Shape, path string, sp syntax.Span, report boo
 				c.dependentData = true
 			}
 			if report && !containsStr(sh.Axes, p) && !containsStr(c.steps, p) {
-				c.addErr(path, sp, fmt.Sprintf("index '%s' requires parent '%s' in %s", axis, p, sh.Format()))
+				c.addErr(path, sp, fmt.Sprintf("index '%s' requires parent '%s' in %s. The length of '%s' depends on '%s'.", axis, p, sh.Format(), axis, p))
 			}
 		}
 	}
@@ -185,7 +204,7 @@ func (c *checker) checkLeaves(sh *Shape, path string, sp syntax.Span, report boo
 
 type selector struct {
 	axis, binding, literal string
-	version                int
+	assignment             *syntax.AssignStmt
 	expr                   syntax.Expr
 }
 
@@ -197,7 +216,7 @@ type selection struct {
 func (s *extentScope) selector(expr syntax.Expr) selector {
 	switch x := expr.(type) {
 	case *syntax.Name:
-		return selector{binding: x.ID, version: s.versions[x.ID]}
+		return selector{binding: x.ID, assignment: s.assignments[x.ID]}
 	case *syntax.Num:
 		return selector{literal: x.Text}
 	default:
@@ -218,15 +237,8 @@ func selectedParents(expr syntax.Expr) map[string]syntax.Expr {
 }
 
 func (c *checker) checkIx(axis, elem, path string, sp syntax.Span) {
-	target, ok := IxTarget(elem)
-	if !ok || target == axis {
-		return
-	}
-	for child, ps := range c.parents {
-		if child == target || child == axis || slices.Contains(ps, target) || slices.Contains(ps, axis) {
-			c.addErr(path, sp, fmt.Sprintf("expected &%s, got %s with a different extent binding", axis, elem))
-			return
-		}
+	if target, ok := IxTarget(elem); ok && target != axis {
+		c.addErr(path, sp, fmt.Sprintf("expected &%s, got %s. A reference selects only from the index it names", axis, elem))
 	}
 }
 
@@ -317,14 +329,14 @@ func (c *checker) checkSelection(ix *syntax.IndexExpr, sh *Shape, consumed []str
 // A reduction forbids every surviving axis from depending on a removed
 // axis. "..." denotes the broadcast axes supplied at a particular call.
 type reductionPair struct{ removed, kept string }
-type reductionCall struct {
+type indexCall struct {
 	caller, callee   *FuncInfo
 	mapping, parents map[string][]string
 	path             string
 	expr             *syntax.CallExpr
 }
 
-func (call reductionCall) mapped(yield func(string, string) bool) {
+func (call indexCall) mapped(yield func(string, string) bool) {
 	for pair := range call.callee.reductions {
 		for _, parent := range call.mapping[pair.removed] {
 			for _, child := range call.mapping[pair.kept] {
@@ -334,6 +346,24 @@ func (call reductionCall) mapped(yield func(string, string) bool) {
 			}
 		}
 	}
+}
+
+func (f *FuncInfo) derivePack(name, source string) {
+	if f.PackSources == nil {
+		f.PackSources = map[string]string{}
+	}
+	f.PackSources[name] = cmp.Or(f.PackSources[source], source)
+	f.PackDims[name] = true
+}
+
+func (f *FuncInfo) requireSingle(axis, reason string) {
+	if f == nil || f.PackDims[axis] || f.SingleDims[axis] != "" || !slices.Contains(f.InDims, axis) {
+		return
+	}
+	if f.SingleDims == nil {
+		f.SingleDims = map[string]string{}
+	}
+	f.SingleDims[axis] = reason
 }
 
 func (f *FuncInfo) requireReduction(removed, kept string) {
@@ -359,23 +389,44 @@ func (c *checker) reduction(removed []string, result *Shape, report bool) *Shape
 	return result
 }
 
+func (c *checker) checkIndexArg(callee *FuncInfo, slot string, axes []string, caller *FuncInfo, path string, span syntax.Span) {
+	reason := callee.SingleDims[slot]
+	if reason != "" && (len(axes) != 1 || caller != nil && caller.PackDims[axes[0]]) {
+		c.addErr(path, span, fmt.Sprintf("'%s': '%s' requires a single index for %s, got (%s). Use ravel for a linear sequence",
+			callee.Node.Name, slot, reason, strings.Join(axes, " ")))
+	}
+}
+
 // Compose through wrappers to a fixed point before checking concrete calls.
-// Each iteration can only add pairs of input axes.
-func (c *checker) checkReductionCalls() {
+// Each iteration can only add single indices and reduction pairs.
+func (c *checker) checkIndexCalls() {
 	for changed := true; changed; {
 		changed = false
-		for _, call := range c.reductionCalls {
+		for _, call := range c.indexCalls {
 			if call.caller == nil {
 				continue
 			}
-			before := len(call.caller.reductions)
+			before := len(call.caller.SingleDims) + len(call.caller.reductions)
+			for _, slot := range call.callee.InDims {
+				axes := call.mapping[slot]
+				if call.callee.PackDims[slot] {
+					for _, a := range axes {
+						call.caller.requireSingle(a, "an ordered tuple component")
+					}
+				} else if reason := call.callee.SingleDims[slot]; reason != "" && len(axes) == 1 {
+					call.caller.requireSingle(axes[0], reason)
+				}
+			}
 			for p, child := range call.mapped {
 				call.caller.requireReduction(p, child)
 			}
-			changed = changed || before != len(call.caller.reductions)
+			changed = changed || before != len(call.caller.SingleDims)+len(call.caller.reductions)
 		}
 	}
-	for _, call := range c.reductionCalls {
+	for _, call := range c.indexCalls {
+		for _, slot := range call.callee.InDims {
+			c.checkIndexArg(call.callee, slot, call.mapping[slot], call.caller, call.path, call.expr.Span)
+		}
 		if len(call.parents) == 0 {
 			continue
 		}

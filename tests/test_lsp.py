@@ -12,7 +12,7 @@ import unittest
 from tensy.complete import completions
 from tensy.hover import definition, document_symbols, highlights, hover
 from tensy.infer import analyze
-from tensy.inspection import inspection_hover
+from tensy.inspection import inspect_shapes, inspection_hover
 from tensy.lsp import analyze_doc, read_msg, send_msg, serve
 from tensy.rename import prepare_rename, rename_symbol
 
@@ -52,6 +52,30 @@ ramp(x[i]) = for k in i. x + k
             self.assertIn(label, hover(an, path, src, line, col))
             self.assertEqual(definition(an, path, src, line, col), (path, line, 7, 8))
 
+    def test_reference_target_binds_an_index(self):
+        src = "count(x : [c b]&a) = a\n"
+        an = analyze([("p", src)])
+        self.assertEqual(an.diags, [])
+        self.assertEqual(an.funcs["count"].in_dims, ["c", "b", "a"])
+        target, use = src.index("&a") + 1, src.rindex("a")
+        self.assertIn("Index parameter `a`", hover(an, "p", src, 0, use))
+        self.assertEqual(definition(an, "p", src, 0, use), ("p", 0, target, target + 1))
+
+    def test_comprehension_local(self):
+        src = """f(x[p])
+    q = 0
+    y = for p.
+        q = |p| - 1 - p
+        x[p=q]
+    y + q
+"""
+        an = analyze([("p", src)])
+        self.assertEqual(an.diags, [])
+        self.assertIn("q : int", hover(an, "p", src, 4, 12))
+        self.assertEqual(definition(an, "p", src, 4, 12), ("p", 3, 8, 9))
+        self.assertEqual(definition(an, "p", src, 5, 8), ("p", 1, 4, 5))
+        self.assertEqual(highlights(an, "p", src, 4, 12), [(3, 8, 9), (4, 12, 13)])
+
     def test_iteration_local_reads(self):
         src = """b c : [a]int
 d : [a b c]int
@@ -68,6 +92,17 @@ full(x[a b c d]) = for d. x + |d|
             self.assertEqual(definition(an, "p", src, row, x)[2], line.index("x["))
         self.assertEqual(an.funcs["full"].return_shape.axes, ("a", "b", "c", "d"))
 
+    def test_index_parameter_arity(self):
+        for file, snippet, offset, expected in [
+            ("stdlib", "softmax(x[i ...]", 10, "one index or a group"),
+            ("patches", "windows(x : [p", 13, "single index for a scalar coordinate"),
+            ("patches", "patch(x[(s)]", 2, "patch(x[(s)], fill : float) -> [(s) (k)]"),
+            ("patches", "→ [(s) (k)]", 8, "patch{k=k}"),
+            ("patches", "s' = (s - k)", 0, "One length per index in `s`"),
+        ]:
+            path, line, col = self._pos(f"examples/{file}.tensy", snippet, offset)
+            self.assertIn(expected, hover(self.analysis, path, self.texts[path], line, col))
+
     def test_graph_extent_navigation(self):
         path, line, col = self._pos("examples/graph_rows.tensy", "softmax{e}", 8)
         text = self.texts[path]
@@ -76,9 +111,16 @@ full(x[a b c d]) = for d. x + |d|
         generic_index = self.analysis.symbols.at(path, line, col)[1]
         self.assertEqual(generic_index.kind, "index parameter")
         self.assertIn("Reducing `e` keeps `v`", generic)
+        self.assertIn("sr : [v e ...]&v", generic)
         self.assertNotIn("e : [v]int", generic)
         _, header, index = self._pos("examples/graph_rows.tensy", "[v e ...]", 3)
         self.assertEqual(definition(self.analysis, path, text, line, col), (path, header, index, index + 1))
+        _, line, col = self._pos("examples/graph_rows.tensy", "src[v=sr]", 6)
+        self.assertIn("index `v` of `x : [v m ...]float`", hover(self.analysis, path, text, line, col))
+        signature = text.splitlines()[header]
+        vertex = signature.index("x[v") + 2
+        self.assertEqual(definition(self.analysis, path, text, header, signature.index("&v") + 1),
+                         (path, header, vertex, vertex + 1))
         _, line, col = self._pos("examples/graph_rows.tensy", "ag = sum{e}", 9)
         self.assertIn("e : [v]int", hover(self.analysis, path, text, line, col))
         packed = self.analysis.symbols.at(path, line, col)[1]
@@ -97,7 +139,7 @@ full(x[a b c d]) = for d. x + |d|
 
     def test_decoder_skip_navigation(self):
         for model in ("decoder", "unet_levels"):
-            path, row, col = self._pos(f"examples/{model}.tensy", "(skips,", 1)
+            path, row, col = self._pos(f"examples/{model}.tensy", "skips, bottom = scan")
             _, line, use = self._pos(path, "state, skips", 7)
             text = self.texts[path]
             history = hover(self.analysis, path, text, row, col)
@@ -106,13 +148,35 @@ full(x[a b c d]) = for d. x + |d|
             self.assertIn("c : [l]int", history)
             md = hover(self.analysis, path, text, line, use)
             self.assertIn("skips : [b p c]float", md)
+            self.assertIn("before each step of `l`", history)
+            self.assertIn("last to first", md)
             self.assertIn("p : int", md)
             self.assertNotIn("p : [l]int", md)
             self.assertEqual(definition(self.analysis, path, text, line, use), (path, row, col, col + 5))
+            items = {i["label"]: i["detail"] for i in completions(self.analysis, path, text, line, use)}
+            self.assertEqual(items["skips"], "[b p c]float")
+            self.assertEqual(items["state"], "[b p1 c1]float")
+            encoder = {i["label"]: i["detail"] for i in completions(self.analysis, path, text, row + 1, 8)}
+            self.assertEqual(encoder["state"], "[b p c]float")
+            self.assertNotIn("skips", encoder)
         path, line, col = self._pos("examples/decoder.tensy", "decoder_step(state")
         call = hover(self.analysis, path, self.texts[path], line, col)
         self.assertIn("final p from scan", call)
         self.assertNotIn("$", call)
+
+    def test_local_result_length(self):
+        src = """trim(x[p]) → [p']
+    p' = p - 1
+    for p'. x[p=p']
+size(x[p])
+    y = trim(x)
+    p'
+"""
+        an = analyze([("local", src)])
+        self.assertIn("p' : int", hover(an, "local", src, 5, 4))
+        self.assertEqual(definition(an, "local", src, 5, 4), ("local", 4, 8, 15))
+        self.assertIsNone(prepare_rename(an, "local", src, 5, 4))
+        self.assertIn("p'", {item["label"] for item in completions(an, "local", src, 5, 5)})
 
     def test_inferred_field_index(self):
         path, row, start = self._pos("examples/graph_rows.tensy", "h = g[v=pick]", 4)
@@ -375,6 +439,33 @@ class TestStdioLSP(unittest.TestCase):
         reports = [m["params"] for m in messages if "method" in m]
         self.assertEqual([bool(r["diagnostics"]) for r in reports if r["uri"] == main],
                          [True, False, True, True])
+
+    def test_jax_skip_history_and_reverse_read(self):
+        try:
+            import jax
+        except ImportError:
+            self.skipTest("JAX required for shape tracing")
+        with TemporaryDirectory() as root:
+            paths = [Path(root) / f"{name}.tensy" for name in ("stdlib", "encoder", "decoder")]
+            for path in paths:
+                path.write_bytes((Path("examples") / path.name).read_bytes())
+            path = paths[-1]
+            def tensor(*shape):
+                return jax.ShapeDtypeStruct(shape, "float32")
+
+            report = inspect_shapes(paths, "mini_unet", tensor(2, 8, 2),
+                                    (tensor(2, 4), tensor(4, 8)), (tensor(6, 2), tensor(12, 4)))
+            (path.parent / ".tensy-inspect.json").write_text(json.dumps(report))
+            src = path.read_text()
+            uri = path.as_uri()
+            analysis = analyze_doc(uri, {uri: src})
+            saved, read = [(i, line.index("skips")) for i, line in enumerate(src.splitlines()) if "skips" in line]
+            history = inspection_hover(analysis, str(path), *saved)
+            selected = inspection_hover(analysis, str(path), *read)
+            self.assertLess(history.index("p=8"), history.index("p=4"))
+            self.assertLess(selected.index("p=4"), selected.index("p=8"))
+            edited = analyze_doc(uri, {uri: src + "# edited\n"})
+            self.assertEqual(inspection_hover(edited, str(path), *read), "")
 
     def test_compiled_hover_expires_on_source_or_policy_change(self):
         with TemporaryDirectory() as root:

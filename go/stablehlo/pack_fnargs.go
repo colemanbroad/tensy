@@ -10,6 +10,9 @@ import (
 // resolvePack resolves a DimArg (pack variable like `s` or literal tuple `(z h w)`)
 // into its concrete list of constituent axes.
 func (e *emitter) resolvePack(d syntax.DimArg) []string {
+	if d.Kind == "star" {
+		return d.Expand()
+	}
 	if d.Kind == "ident" {
 		if axes, ok := e.packMap[d.Name]; ok && len(axes) > 0 {
 			return axes
@@ -26,32 +29,25 @@ func (e *emitter) resolvePack(d syntax.DimArg) []string {
 	return out
 }
 
-// emitRaveledPackCoord emits the linear raveled integer coordinate
-// `((a_0 * |a_1| + a_1) * |a_2| + a_2) ...` for an axis tuple `s = (z h w)`.
+func (e *emitter) resolveAxes(names []string) []string {
+	var axes []string
+	for _, name := range names {
+		axes = append(axes, e.resolvePack(syntax.DimArg{Kind: "ident", Name: name})...)
+	}
+	return axes
+}
+
+// Reshape a flat sequence in the declared order, last index varying fastest.
 func (e *emitter) emitRaveledPackCoord(axes []string) (*Val, error) {
-	if len(axes) == 0 {
-		return e.constInt(0), nil
-	}
-	sz0, err := e.sizeOf(axes[0])
-	if err != nil {
-		return nil, err
-	}
-	cur := e.iota(axes[0], sz0)
-	for i := 1; i < len(axes); i++ {
-		szi, err := e.sizeOf(axes[i])
+	dims := make([]int64, len(axes))
+	for i, axis := range axes {
+		size, err := e.sizeOf(axis)
 		if err != nil {
 			return nil, err
 		}
-		cur, err = e.emitBinaryOp("*", cur, e.constInt(szi))
-		if err != nil {
-			return nil, err
-		}
-		cur, err = e.emitBinaryOp("+", cur, e.iota(axes[i], szi))
-		if err != nil {
-			return nil, err
-		}
+		dims[i] = size
 	}
-	return cur, nil
+	return e.reshape(e.iota("_flat", prodInt64(dims)), axes, dims), nil
 }
 
 // emitLoop dispatches ordered folds (`for`) and scans (`scan`).
@@ -64,6 +60,12 @@ func (e *emitter) emitLoop(ex *syntax.LoopExpr, env map[string]*Val) (*Val, erro
 
 func (e *emitter) emitLoopBodyStmts(stmts []syntax.Stmt, stepEnv map[string]*Val) (*Val, error) {
 	var stepOut *Val
+	bind := func(name string, v *Val) {
+		stepEnv[name] = v
+		for i, axis := range v.Axes {
+			e.localSizes[axis] = v.Dims[i]
+		}
+	}
 	for _, st := range stmts {
 		switch s := st.(type) {
 		case *syntax.AssertStmt, *syntax.LogStmt:
@@ -86,12 +88,12 @@ func (e *emitter) emitLoopBodyStmts(stmts []syntax.Stmt, stepEnv map[string]*Val
 			if tup, ok := s.Target.(*syntax.TupleExpr); ok && val.Kind == "tuple" {
 				for i := 0; i < len(tup.Items) && i < len(val.TupleVals); i++ {
 					if nm := exprLHSName(tup.Items[i]); nm != "" {
-						stepEnv[nm] = val.TupleVals[i]
+						bind(nm, val.TupleVals[i])
 					}
 				}
 				stepOut = val
 			} else if nm, ok := s.Target.(*syntax.Name); ok {
-				stepEnv[nm.ID] = val
+				bind(nm.ID, val)
 				stepOut = val
 			} else {
 				return nil, fmt.Errorf("unsupported assignment target in loop body")
@@ -269,6 +271,7 @@ func (e *emitter) emitDomainLoop(ex *syntax.LoopExpr, env map[string]*Val) (*Val
 		dryEnv[ex.AxisVar] = dry.constInt(0)
 		for i, b := range ex.Binds {
 			dryEnv[b.Name] = initVals[i]
+			dry.registerSizesFromVal(initVals[i])
 		}
 		if dryOut, derr := dry.emitLoopBodyStmts(ex.Body, dryEnv); derr == nil {
 			if dryNext, uerr := unpackLoopStepResult(dryOut, nBinds); uerr == nil {
@@ -378,11 +381,12 @@ func (e *emitter) emitDomainLoop(ex *syntax.LoopExpr, env map[string]*Val) (*Val
 	for i, b := range ex.Binds {
 		v, _ := initVals[i].CloneWithSSAs(bodyArgs[carryLeafStarts[i] : carryLeafStarts[i]+carryLeafCounts[i]])
 		bodyEnv[b.Name] = v
+		bodyEmitter.registerSizesFromVal(v)
 	}
-    var before *Val
-    if ex.Exclusive {
-        before = bodyEnv[ex.Binds[0].Name]
-    }
+	var before *Val
+	if ex.Exclusive {
+		before = bodyEnv[ex.Binds[0].Name]
+	}
 	var curScans []*Val
 	if ex.Kind == "scan" {
 		curScans = make([]*Val, nBinds)
@@ -520,6 +524,10 @@ func (e *emitter) combineElementwise(op string, a, b *Val) (*Val, error) {
 	switch op {
 	case "sum", "mean":
 		return e.emitBinaryOp("+", a, b)
+	case "any":
+		return e.emitBinaryOp("or", a, b)
+	case "all":
+		return e.emitBinaryOp("and", a, b)
 	case "prod":
 		return e.emitBinaryOp("*", a, b)
 	case "min", "max":

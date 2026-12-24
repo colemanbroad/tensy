@@ -2,7 +2,9 @@ package check
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"tensy/syntax"
 )
@@ -15,7 +17,8 @@ type extentScope struct {
 	reportedCycles map[string]bool
 	bounds         map[string]bool
 	selections     map[string]selection
-	versions       map[string]int
+	assignments    map[string]*syntax.AssignStmt
+	earlyReads     map[string]*Shape // Shape seen before assignment in this scope.
 	derived        map[string][]string
 	result         syntax.Expr
 }
@@ -23,8 +26,9 @@ type extentScope struct {
 func (c *checker) newExtentScope(body []syntax.Stmt, path string, report bool) *extentScope {
 	scope := &extentScope{
 		indexValues: map[indexSelection]string{},
+		earlyReads:  map[string]*Shape{},
 		references:  map[string][]string{}, reportedCycles: map[string]bool{}, bounds: map[string]bool{},
-		derived: map[string][]string{}, selections: map[string]selection{}, versions: map[string]int{},
+		derived: map[string][]string{}, selections: map[string]selection{}, assignments: map[string]*syntax.AssignStmt{},
 	}
 	if len(body) > 0 {
 		if last, ok := body[len(body)-1].(*syntax.ExprStmt); ok {
@@ -85,6 +89,14 @@ func sizeRefs(expr syntax.Expr, values map[string][]string) []string {
 			visit(x.Operand)
 		case *syntax.ReduceExpr:
 			visit(x.Body)
+		case *syntax.Broadcast:
+			visit(x.Body)
+		case *syntax.Block:
+			local := maps.Clone(values)
+			for _, b := range x.Bindings {
+				local[b.Name] = sizeRefs(b.Init, local)
+			}
+			refs = append(refs, sizeRefs(x.Result, local)...)
 		case *syntax.AxisOp:
 			visit(x.Tensor)
 		case *syntax.MemberExpr:
@@ -108,6 +120,29 @@ func sizeRefs(expr syntax.Expr, values map[string][]string) []string {
 	return dedup(refs)
 }
 
+// unrelated lists the origins of an earlier length called name if it shares
+// none with these sources.
+func (s *extentScope) unrelated(name string, sources []string) string {
+	related := slices.Clone(sources)
+	for _, source := range sources {
+		related = append(related, s.derived[source]...)
+	}
+	var old []string
+	for _, origin := range s.derived[name] {
+		if slices.Contains(related, origin) || slices.Contains(related, name) {
+			return ""
+		}
+		if origin != name {
+			old = append(old, origin)
+		}
+	}
+	if len(sources) == 0 {
+		return ""
+	}
+	slices.Sort(old)
+	return strings.Join(old, " and ")
+}
+
 func (s *extentScope) record(name, source string) {
 	// Returning to a skip tensor's existing resolution is a constraint.
 	origins := append(s.derived[name], source)
@@ -124,131 +159,4 @@ func (c *checker) recordExtent(expr syntax.Expr, name, source, path string, repo
 	if report && name == source && expr != c.extents.result {
 		c.addErr(path, expr.GetSpan(), fmt.Sprintf("cannot change the extent of '%s' in this scope; use a fresh output index", name))
 	}
-}
-
-// Only a direct call with a declared, fixed-rank result can supply carry names.
-func (c *checker) stepSignature(loop *syntax.LoopExpr) (*FuncInfo, []string) {
-	if loop.Mode != "index" || len(loop.Binds) != 1 || len(loop.Body) != 1 {
-		return nil, nil
-	}
-	stmt, ok := loop.Body[0].(*syntax.ExprStmt)
-	if !ok {
-		return nil, nil
-	}
-	call, ok := stmt.Expr.(*syntax.CallExpr)
-	if !ok {
-		return nil, nil
-	}
-	name, ok := call.Callee.(*syntax.Name)
-	if !ok {
-		return nil, nil
-	}
-	fn := c.an.Funcs[name.ID]
-	if fn == nil || len(fn.PackDims) > 0 || fn.Node.ReturnType == nil || fn.ReturnShape == nil || fn.ReturnShape.HasEllipsis || len(fn.ReturnShape.SubShapes) > 0 || len(fn.ParamShapes) != len(call.Args) {
-		return nil, nil
-	}
-	var slots []string
-	for i, arg := range call.Args {
-		n, ok := arg.(*syntax.Name)
-		if !ok || n.ID != loop.Binds[0].Name {
-			continue
-		}
-		p := fn.ParamShapes[i]
-		if slots != nil || p.HasEllipsis || len(p.Axes) == 0 || len(p.Axes) != len(fn.ReturnShape.Axes) {
-			return nil, nil
-		}
-		slots = p.Axes
-	}
-	if slots == nil {
-		return nil, nil
-	}
-	return fn, slots
-}
-
-// The order of operands in a computed seed must not decide carry order.
-func (c *checker) declaredSeed(name string, rank int) bool {
-	line, local := c.extents.versions[name]
-	if !local {
-		for _, p := range c.currentFunc.Node.Params {
-			if p.Name == name {
-				return true
-			}
-		}
-		return false
-	}
-	for _, stmt := range c.currentFunc.Node.Body {
-		s, ok := stmt.(*syntax.AssignStmt)
-		if !ok || s.Span.Line != line {
-			continue
-		}
-		target, ok := s.Target.(*syntax.Name)
-		if !ok || target.ID != name {
-			continue
-		}
-		call, ok := s.Value.(*syntax.CallExpr)
-		if !ok {
-			return false
-		}
-		callee := call.Callee
-		if b, ok := callee.(*syntax.DimBind); ok {
-			callee = b.Callee
-		}
-		n, ok := callee.(*syntax.Name)
-		if !ok {
-			return false
-		}
-		fn := c.an.Funcs[n.ID]
-		return fn != nil && fn.Node.ReturnType != nil && fn.ReturnShape != nil && len(fn.PackDims) == 0 &&
-			!fn.ReturnShape.HasEllipsis && len(fn.ReturnShape.Axes) == rank
-	}
-	return false
-}
-
-// Shared names must stay in one position across all three patterns.
-func scanSlots(seed *Shape, slots, result []string, fresh func(string) bool) bool {
-	if seed == nil || seed.HasEllipsis || hasAnonymous(seed) || len(seed.SubShapes) > 0 || len(seed.Axes) != len(slots) || slices.Equal(seed.Axes, slots) {
-		return false
-	}
-	positions := map[string]int{}
-	for i, slot := range slots {
-		source, target := seed.Axes[i], result[i]
-		for _, axis := range []string{source, slot, target} {
-			if j, ok := positions[axis]; ok && j != i {
-				return false
-			}
-			positions[axis] = i
-		}
-		if source == slot && slot == target {
-			continue
-		}
-		if source == slot || target == slot || !fresh(slot) {
-			return false
-		}
-	}
-	return true
-}
-
-// A seed rename alone can initialize a fixed-shape scan. A step that
-// explicitly rebinds the fresh name supplies a length at each iteration.
-func scanOutputs(loop *syntax.LoopExpr) map[string]bool {
-	if len(loop.Body) == 0 {
-		return nil
-	}
-	last, ok := loop.Body[len(loop.Body)-1].(*syntax.ExprStmt)
-	if !ok {
-		return nil
-	}
-	call, ok := last.Expr.(*syntax.CallExpr)
-	if !ok {
-		return nil
-	}
-	bind, ok := call.Callee.(*syntax.DimBind)
-	if !ok {
-		return nil
-	}
-	var axes []string
-	for _, d := range bind.OutDims {
-		axes = append(axes, d.Expand()...)
-	}
-	return strSet(axes)
 }

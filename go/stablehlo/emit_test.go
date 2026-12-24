@@ -2,6 +2,7 @@ package stablehlo
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,6 +27,54 @@ func loadExamples(t *testing.T, names ...string) *check.Analysis {
 		t.Fatalf("check errors: %v", an.Diags)
 	}
 	return an
+}
+
+func TestGroupReductionKeepsAxes(t *testing.T) {
+	an := check.Analyze([]check.SourceFile{{Path: "group.tensy", Src: `
+normalize(x[i]) = x / (sum{i} x)
+image(x[h w]) = x - normalize{(w h)}(x)
+`}})
+	if len(an.Diags) != 0 {
+		t.Fatal(an.Diags)
+	}
+	mod, err := Compile(an, "image", Options{Dims: map[string]int64{"h": 2, "w": 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mod.Outputs[0].Dims, []int64{2, 3}) || strings.Contains(mod.MLIR, "stablehlo.reshape") {
+		t.Fatalf("expected a reduction over both independent axes:\n%s", mod.MLIR)
+	}
+}
+
+func TestProbeNamedPatches(t *testing.T) {
+	an := loadExamples(t, "patches.tensy")
+	mod, err := Compile(an, "correlate2d", Options{
+		Dims:   map[string]int64{"h": 2, "w": 4, "h'": 3, "w'": 5},
+		Probes: []string{"**/samples"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mod.Probes) != 1 || !slices.Equal(mod.Probes[0].Dims, []int64{2, 4, 3, 5}) {
+		t.Fatalf("expected full patch for probe, got %v", mod.Probes)
+	}
+}
+
+func TestStridedGrid(t *testing.T) {
+	an := loadExamples(t, "patches.tensy")
+	opts := Options{Dims: map[string]int64{"h": 8, "w": 11, "u": 3, "v": 4}, StaticArgs: map[string]int64{"step": 2}}
+	mod, err := Compile(an, "stride2d", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mod.Outputs[0].Dims, []int64{3, 4}) || !strings.Contains(mod.MLIR, "stablehlo.while") ||
+		strings.Contains(mod.MLIR, "tensor<3x4x3x4x") {
+		t.Fatalf("expected a streamed 3×4 output grid:\n%s", mod.MLIR)
+	}
+	opts.StaticArgs["step"] = 0
+	if _, err := Compile(an, "stride2d", opts); err == nil {
+		t.Fatal("expected zero stride to fail")
+	}
 }
 
 func TestEmitGPT2LossAndMoE(t *testing.T) {
@@ -70,6 +119,24 @@ func TestEmitGPT2LossAndMoE(t *testing.T) {
 	t.Logf("moe_capacity MLIR: %d bytes, %d inputs, %d outputs", len(modMoe.MLIR), len(modMoe.Inputs), len(modMoe.Outputs))
 }
 
+func TestLengthArgumentScope(t *testing.T) {
+	an := check.Analyze([]check.SourceFile{{Path: "ramp.tensy", Src: `ramp(k : int) = for k. k
+forward(k : int, width : int) = ramp(width)
+`}})
+	opts := Options{StaticArgs: map[string]int64{"k": 7}}
+	if _, err := Compile(an, "forward", opts); err == nil || !strings.Contains(err.Error(), "static length") {
+		t.Fatalf("unexpected result for dynamic width: %v", err)
+	}
+	opts.StaticArgs["width"] = 3
+	mod, err := Compile(an, "forward", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mod.Outputs[0].Dims[0]; got != 3 {
+		t.Fatalf("expected width 3, got %d", got)
+	}
+}
+
 func TestScheduleLayoutAndDefaultDump(t *testing.T) {
 	an := loadExamples(t, "components.tensy")
 	sc, err := schedule.Parse("out: layout z h w\n")
@@ -77,14 +144,15 @@ func TestScheduleLayoutAndDefaultDump(t *testing.T) {
 		t.Fatalf("parse schedule: %v", err)
 	}
 	mod, err := Compile(an, "components", Options{
-		Dims:     map[string]int64{"z": 4, "h": 6, "w": 8, "i": 6},
-		Schedule: sc, FloatDType: "f64",
+		Dims:       map[string]int64{"z": 4, "h": 6, "w": 8},
+		StaticArgs: map[string]int64{"steps": 6},
+		Schedule:   sc, FloatDType: "f64",
 	})
 	if err != nil {
 		t.Fatalf("compile components with schedule: %v", err)
 	}
-	if mod.Outputs[0].DType != "f64" {
-		t.Fatalf("expected host dtype f64, got %s", mod.Outputs[0].DType)
+	if mod.Outputs[0].DType != "i64" {
+		t.Fatalf("expected host dtype i64, got %s", mod.Outputs[0].DType)
 	}
 	if got := strings.Join(mod.Outputs[0].Axes, " "); got != "z h w" {
 		t.Fatalf("expected schedule layout 'z h w', got %q", got)
@@ -139,6 +207,8 @@ func TestExtentConstraintsAtSpecialization(t *testing.T) {
 	an := check.Analyze([]check.SourceFile{{Path: "extent.tensy", Src: `use(x[p], y[q])
     z = y{p=q}
     p + z
+inline(x[p], y[q]) = x + y{p=q}
+dot(x[p], y[q]) = x *p y{p=q}
 `}})
 	if len(an.Diags) != 0 {
 		t.Fatal(an.Diags)
@@ -150,6 +220,12 @@ func TestExtentConstraintsAtSpecialization(t *testing.T) {
 	opts.Dims["q"] = 5
 	if _, err := Compile(an, "use", opts); err == nil || !strings.Contains(err.Error(), "conflicting extents for index 'p'") {
 		t.Fatalf("expected an extent conflict, got %v", err)
+	}
+	opts.Dims["q"] = 1
+	for _, name := range []string{"inline", "dot"} {
+		if _, err := Compile(an, name, opts); err == nil || !strings.Contains(err.Error(), "conflicting extents for index 'p'") {
+			t.Fatalf("%s should reject singleton expansion, got %v", name, err)
+		}
 	}
 }
 

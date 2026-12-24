@@ -1,22 +1,36 @@
-# Connected components of an N-D binary mask via iterative label propagation.
+# Label face-connected regions. Zero stays background. After enough steps
+# each region has the smallest one-based row-major position in that region.
 #
-# Written once for any dimensionality via an ordered axis-tuple parameter `[(s) ...]`,
-# explicit linearization `ravel(s)`, and sequential fold `for p of s with x = lp`
-# (works for 1D, 2D, 3D, or batched `[b z h w]`).
+# mask      seeds     one step   two steps
+# 1 0 1     1 0 3     1 0 3      1 0 3
+# 1 1 0     4 5 0     1 4 0      1 1 0
 
-bg = 1e9
+# Along p, accept only smaller positive labels. A zero center stays zero.
+spread_ids(labels : [p ...]int)
+    for p.
+        prev = labels[p=p-1] if p > 0 else 0
+        next = labels[p=p+1] if p + 1 < |p| else 0
+        best = prev if 0 < prev < labels else labels
+        next if 0 < next < best else best
 
-lmin(a[...], b[...]) = a if a < b else b
+# Four neighbors form a cross. Both directions read the same labels.
+components2d(mask : [h w]bool, steps : int) → [h w]int
+    seed = ravel(h, w) + 1 if mask else 0
+    for i to steps with labels = seed
+        horizontal = spread_ids{w}(labels)
+        vertical   = spread_ids{h}(labels)
+        horizontal if horizontal < vertical else vertical
 
-ccstep1(lb[p ...], fg[p ...])
-    lm[p] = lb[p = p - 1] if p > 0 else bg
-    lp[p] = lb[p = p + 1] if p < |p| - 1 else bg
-    lmin(lb, lmin(lm, lp)) if fg else bg
+# In any dimension, take the minimum over the axes of s at each site.
+# Each axis adds two neighbors. Extra axes are independent.
+# A label travels one edge per step, so N - 1 steps suffice for N sites.
+components_nd(mask : [(s) ...]bool, steps : int) → [(s) ...]int
+    seed = ravel(s) + 1 if mask else 0
+    for i to steps with labels = seed
+        min{p of s} spread_ids{p}(labels)
 
-components_nd(fg : [(s) ...]bool)
-    init = ravel(s) if fg else bg
-    for i with lb = init
-        for p of s with x = lb
-            ccstep1{p}(x, fg)
+# The same stack can be a batch of independent images or one 3D volume.
+components_slices(mask : [z h w]bool, steps : int) → [z h w]int
+    components_nd{(h w)}(mask, steps)
 
-components(fg : [z h w]bool) = components_nd{(z h w)}(fg)
+components(mask : [z h w]bool, steps : int) = components_nd{(z h w)}(mask, steps)

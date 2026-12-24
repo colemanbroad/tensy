@@ -17,6 +17,11 @@ def _size_refs(expr: A.Expr, values: Dict[str, Set[str]]) -> Set[str]:
         return _size_refs(expr.left, values) | _size_refs(expr.right, values)
     if isinstance(expr, A.Unary):
         return _size_refs(expr.operand, values)
+    if isinstance(expr, A.Block):
+        local = dict(values)
+        for b in expr.bindings:
+            local[b.name] = _size_refs(b.init, local)
+        return _size_refs(expr.result, local)
     if isinstance(expr, (A.ReduceExpr, A.Broadcast)):
         return _size_refs(expr.body, values)
     if isinstance(expr, A.AxisOp):
@@ -42,7 +47,8 @@ class ExtentScope:
         self.selections: Dict[str, tuple] = {}
         self.references: Dict[str, List[str]] = {}
         self.reported_cycles: Set[str] = set()
-        self.versions: Dict[str, int] = {}
+        self.assignments: Dict[str, A.AssignStmt] = {}
+        self.early_reads = {}  # Name -> shape seen before its assignment in this scope.
         self.derived: Dict[str, Set[str]] = {}
         self.bounds: Set[str] = set()
         self.conflicts: List[tuple[str, A.Span]] = []
@@ -78,7 +84,7 @@ class ExtentScope:
 
     def selector(self, expr: A.Expr) -> tuple:
         if isinstance(expr, A.Name):
-            return ("binding", expr.id, self.versions.get(expr.id, 0))
+            return ("binding", expr.id, id(self.assignments.get(expr.id)))
         if isinstance(expr, A.Num):
             return ("literal", expr.text)
         # Never assume separately computed selectors agree.
@@ -94,6 +100,12 @@ class ExtentScope:
         if not isinstance(bound, A.SizeExpr):
             for source in refs:
                 self.record(name, source)
+
+    def unrelated(self, name: str, sources: List[str]) -> str:
+        """Origins of an earlier length called `name` that shares none with these sources."""
+        old = self.derived.get(name, set()) - {name}
+        new = set(sources).union(*(self.derived.get(s, ()) for s in sources))
+        return " and ".join(sorted(old)) if sources and name not in new and not old & new else ""
 
     def record(self, name: str, source: str) -> bool:
         # A path back through a different index can be a constraint

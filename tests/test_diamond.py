@@ -194,6 +194,33 @@ row(x[b i]) = for b. sum{i} adjust(x, i, |i|)
         np.testing.assert_array_equal(ns["step"](x, _rows=rows), [2, 2, 5, 5, 5])
         np.testing.assert_array_equal(ns["row"](x, _rows=rows), [4, 0, 15])
 
+    def test_row_gather_grid(self):
+        ns = compile_module("""pick(x[a b c], q : [p a]int) → [p a c]
+    b : [a]int
+    x[b=q]
+""")
+        x = np.arange(10.).reshape(5, 2)
+        q = np.array([[0, 2], [1, 0], [2**35, -1]])
+        picked = ns["pick"](x, q, _rows=ns["pack_rows"]([2, 3]))
+        np.testing.assert_array_equal(picked, x[[[0, 4], [1, 2], [1, 2]]])
+        with self.assertRaisesRegex(ValueError, "empty row"):
+            ns["pick"](x, q, _rows=ns["pack_rows"]([0, 5]))
+
+    def test_exclusive_row_scan(self):
+        ns = compile_module("""walk(x[p t], seed[p]) → [p]
+    t : [p]int
+    before, left = scan t exclusive with s = seed
+        s * x + t + |t|
+    sum{t} before + left
+""")
+        seed = np.array([5., 8., 1.])
+        x = np.array([2., 3., 4.])
+        # Row states are (5, 12, 39), (8), and (1, 5).
+        result = ns["walk"](x, seed, _rows=ns["pack_rows"]([2, 0, 1]))
+        np.testing.assert_array_equal(result, [56, 8, 6])
+        empty = ns["walk"](x[:0], seed, _rows=ns["pack_rows"]([0, 0, 0]))
+        np.testing.assert_array_equal(empty, seed)
+
     def test_feature_axes_lengths_and_coordinates(self):
         ns = compile_module(SOURCE + """
 features(x[f a b c d]) = sum{(b d)} x

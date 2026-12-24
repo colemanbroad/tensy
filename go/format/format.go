@@ -274,12 +274,12 @@ func alignGroup(lines []string, indices []int, op byte) {
 	}
 }
 
-func simplifySizes(lines []string) {
+func simplifySyntax(lines []string) {
 	src := strings.Join(lines, "\n")
-	if !strings.Contains(src, "|") {
+	if !strings.ContainsAny(src, "|,") {
 		return
 	}
-	edits := syntax.RedundantSizeBars(src)
+	edits := syntax.FormatEdits(src)
 	// Edit in reverse source order to keep the original rune offsets valid.
 	for _, sp := range slices.SortedFunc(maps.Keys(edits), func(a, b syntax.Span) int {
 		if a.Line != b.Line {
@@ -292,10 +292,10 @@ func simplifySizes(lines []string) {
 		name := edits[sp]
 		// Keep adjacent tokens separate, especially multiplication (* i)
 		// and contraction (*i).
-		if sp.Col > 0 && (row[sp.Col-1] == '*' || unicode.IsLetter(row[sp.Col-1])) {
+		if name != "" && sp.Col > 0 && (row[sp.Col-1] == '*' || unicode.IsLetter(row[sp.Col-1])) {
 			name = " " + name
 		}
-		if sp.EndCol < len(row) && unicode.IsLetter(row[sp.EndCol]) {
+		if name != "" && sp.EndCol < len(row) && unicode.IsLetter(row[sp.EndCol]) {
 			name += " "
 		}
 		lines[i] = string(row[:sp.Col]) + name + string(row[sp.EndCol:])
@@ -328,7 +328,7 @@ func formatSource(src string, asciiOnly bool) string {
 		}
 		lines = append(lines, ln)
 	}
-	simplifySizes(lines)
+	simplifySyntax(lines)
 	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
 		lines = lines[1:]
 	}

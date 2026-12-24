@@ -26,7 +26,7 @@ unet_levels(x[b p0 c0], w : PyramidW) → [b p' k]float
     assert p0 > 0
     assert p0 % (2^l) == 0
     first = dconv{b p0 c0}(x, w.inc)
-    (skips, bottom) = scan l exclusive with state = first
+    skips, bottom = scan l exclusive with state = first
         unet_pool(state, w.stages.down)
     out = for l in reverse with state = bottom
         unet_expand(state, skips, w.stages.up)

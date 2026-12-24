@@ -66,6 +66,7 @@ type Param struct {
 	TypeExpr  *TypeExpr
 	IsFnParam bool
 	FnParams  []*Param
+	IsLength  bool // scalar argument used as an index length
 }
 
 // ---- Statements ----
@@ -143,11 +144,13 @@ func (*AssignStmt) stmtNode()       {}
 func (s *AssignStmt) GetSpan() Span { return s.Span }
 
 type FuncDef struct {
-	Span       Span
-	Name       string
-	Params     []*Param
-	ReturnType *TypeExpr
-	Body       []Stmt
+	Span         Span
+	Name         string
+	Params       []*Param
+	ReturnType   *TypeExpr
+	Body         []Stmt
+	Callees      []string
+	ForwardReads bool
 }
 
 func (*FuncDef) stmtNode()       {}
@@ -181,6 +184,7 @@ func (e *Typed) GetSpan() Span { return e.Span }
 
 type Broadcast struct {
 	Span  Span
+	Packs []string
 	Axes  []string
 	Names []string
 	Body  Expr
@@ -339,15 +343,14 @@ func (e *AxisOp) GetSpan() Span { return e.Span }
 
 type IndexItem struct {
 	Span   Span
-	Target *DimArg // nil for bare expr/predicate
+	Target *DimArg // nil on the left of an assignment
 	Expr   Expr
 }
 
 type IndexExpr struct {
-	Span       Span
-	Tensor     Expr
-	Items      []IndexItem
-	Positional bool
+	Span   Span
+	Tensor Expr
+	Items  []IndexItem
 }
 
 func (*IndexExpr) exprNode()       {}
@@ -363,10 +366,9 @@ func (*MemberExpr) exprNode()       {}
 func (e *MemberExpr) GetSpan() Span { return e.Span }
 
 type CallExpr struct {
-	Span       Span
-	Callee     Expr
-	Args       []Expr
-	Positional bool
+	Span   Span
+	Callee Expr
+	Args   []Expr
 }
 
 func (*CallExpr) exprNode()       {}
@@ -396,11 +398,20 @@ type ReduceExpr struct {
 func (*ReduceExpr) exprNode()       {}
 func (e *ReduceExpr) GetSpan() Span { return e.Span }
 
-type LoopBind struct {
+type Binding struct {
 	Span Span
 	Name string
 	Init Expr
 }
+
+type Block struct {
+	Span     Span
+	Bindings []Binding
+	Result   Expr
+}
+
+func (*Block) exprNode()       {}
+func (e *Block) GetSpan() Span { return e.Span }
 
 // LoopExpr is an ordered fold (`for`) or scan (`scan`):
 //
@@ -417,7 +428,7 @@ type LoopExpr struct {
 	AxisVar   string
 	Pack      DimArg // when Mode == "of"
 	Bound     Expr   // optional `to <int>` when Mode == "index"
-	Binds     []LoopBind
+	Binds     []Binding
 	Body      []Stmt
 }
 

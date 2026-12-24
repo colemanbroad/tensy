@@ -1,6 +1,8 @@
 package check
 
 import (
+	"fmt"
+	"maps"
 	"math/big"
 
 	"tensy/syntax"
@@ -100,19 +102,28 @@ func (c *checker) inferInterval(expr syntax.Expr, ivEnv map[string]*Interval, pa
 	switch e := expr.(type) {
 	case *syntax.Broadcast:
 		return c.inferInterval(e.Body, ivEnv, path)
+	case *syntax.Block:
+		local := maps.Clone(ivEnv)
+		for _, b := range e.Bindings {
+			local[b.Name] = c.inferInterval(b.Init, local, path)
+		}
+		return c.inferInterval(e.Result, local, path)
 	case *syntax.Num:
 		if n, ok := evalIntLit(e); ok {
 			p := ConstInt(int64(n))
 			return &Interval{Lo: p, Hi: p}
 		}
 		return nil
+	case *syntax.Coordinate:
+		return &Interval{Lo: ConstInt(0), Hi: c.extentPoly(e.ID, path).Sub(ConstInt(1))}
 	case *syntax.Name:
 		if iv, ok := ivEnv[e.ID]; ok {
 			return iv
 		}
 		_, declared := c.an.DomainsByFile[path][e.ID]
 		if declared || c.curLocalDims[e.ID] || c.curLocalDomains[e.ID] != "" {
-			return &Interval{Lo: ConstInt(0), Hi: c.extentPoly(e.ID, path).Sub(ConstInt(1))}
+			p := c.extentPoly(e.ID, path)
+			return &Interval{Lo: p, Hi: p}
 		}
 		return nil
 	case *syntax.SizeExpr:
@@ -174,6 +185,13 @@ func (c *checker) inferInterval(expr syntax.Expr, ivEnv map[string]*Interval, pa
 		return nil
 	}
 	return nil
+}
+
+// checkInside rejects a position that misses the axis for every length.
+func (c *checker) checkInside(expr syntax.Expr, axis, path string, sp syntax.Span) {
+	if c.proveInDomain(expr, axis, c.curIntervals, path) == BoundsProvenOut {
+		c.addErr(path, sp, fmt.Sprintf("index for '%s' is always out of bounds", axis))
+	}
 }
 
 // proveInDomain checks whether `expr` is statically proven to lie in [0, |dom|-1].

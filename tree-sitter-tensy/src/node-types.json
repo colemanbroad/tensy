@@ -766,6 +766,10 @@
           "named": true
         },
         {
+          "type": "comprehension",
+          "named": true
+        },
+        {
           "type": "expression_statement",
           "named": true
         },
@@ -921,6 +925,10 @@
         "types": [
           {
             "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "block",
             "named": true
           },
           {
@@ -2197,6 +2205,10 @@
         "required": true,
         "types": [
           {
+            "type": "comprehension",
+            "named": true
+          },
+          {
             "type": "loop_expression",
             "named": true
           }
@@ -2951,6 +2963,10 @@
           "named": true
         },
         {
+          "type": "comprehension",
+          "named": true
+        },
+        {
           "type": "expression_statement",
           "named": true
         },
@@ -3455,10 +3471,6 @@
   },
   {
     "type": ">=",
-    "named": false
-  },
-  {
-    "type": "@",
     "named": false
   },
   {

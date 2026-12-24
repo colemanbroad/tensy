@@ -209,6 +209,10 @@ func (e *emitter) combineScalar(op string, a, b *Val) (*Val, error) {
 	switch op {
 	case "sum":
 		return e.emitBinaryOp("+", a, b)
+	case "any":
+		return e.emitBinaryOp("or", a, b)
+	case "all":
+		return e.emitBinaryOp("and", a, b)
 	case "prod":
 		return e.emitBinaryOp("*", a, b)
 	case "max":

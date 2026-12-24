@@ -20,7 +20,7 @@ def _renameable(analysis, path, line, col):
     match = analysis.symbols.at(path, line, col)
     if match:
         (_, _, start, end), symbol = match
-        # The definition of an inferred index is a gather, with no name to edit.
+        # An inferred index points to an expression with no index name to edit.
         if symbol.kind == "index" and (binding := extent_at(analysis, path, symbol.name, line + 1)) and binding.inferred:
             return None
         if symbol.name not in NON_RENAMEABLE and symbol.name == next(

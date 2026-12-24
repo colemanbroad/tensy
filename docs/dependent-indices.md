@@ -182,18 +182,18 @@ mean(x[i ...])
     (sum{i} x) / i
 
 t : [b]int
-sequence_mean(x[b t d]) = mean{t}(x)
+sequence_mean(x[b t d]) = mean{t} x
 ```
 
 Compile both files together. With the library loaded, the packed JAX
-backend inlines the same function for `mean{t}(x)` and `mean{t} x`.
+backend inlines this function for `mean{t} x`.
 The sum becomes a segmented sum. The division broadcasts the row
 lengths over `d`. The assertion checks all lengths, so `[2, 0, 3]`
 fails at row 1 and an empty batch succeeds. Under JIT a failed check
 reports the assertion through a JAX callback. Run `bench/packed_rows.py`
 to compare values, gradients and timings with handwritten JAX.
 
-In `mean{t}(x)`, the extra indices `b` and `d` are fixed for each call.
+In `mean{t} x`, the extra indices `b` and `d` are fixed for each call.
 The callee sees one vector with a scalar length. The precondition must
 hold for every such vector. For a mean over all tokens, the denominator
 is `sum{b} t`. Averaging the per-sequence means gives each sequence
@@ -890,7 +890,7 @@ unet_levels(x[b p0 c0], w : PyramidW) → [b p' k]float
     assert p0 > 0
     assert p0 % (2^l) == 0
     first = dconv{b p0 c0}(x, w.inc)
-    (skips, bottom) = scan l exclusive with state = first
+    skips, bottom = scan l exclusive with state = first
         unet_pool(state, w.stages.down)
     out = for l in reverse with state = bottom
         unet_expand(state, skips, w.stages.up)
@@ -945,7 +945,7 @@ decoder_step(x[b p1 c1], skip[b p c], w[join proj]) → [b p proj]
 mini_unet(x[b p0 c0], down[l cin cout], up[l join proj]) → [b p' out]
     cin cout join proj : [l]int
     assert l > 0
-    (skips, bottom) = scan l exclusive with state = x
+    skips, bottom = scan l exclusive with state = x
         pool_project(state, down{c=cin c'=cout})
     for l in reverse with state = bottom
         decoder_step(state, skips, up)

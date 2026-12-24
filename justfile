@@ -25,6 +25,11 @@ test-all: test check go-check ts-test go-test
 test:
     {{python}} -m unittest discover -s tests -v
 
+# Check generated programs against logical loops, JAX and Go/StableHLO
+[group('test')]
+composition *args:
+    uv run --python 3.12 --with jax python -B -m tests.composition {{args}}
+
 # Run Go compiler, AD, StableHLO, and OpenXLA PJRT tests
 [group('test')]
 go-test:
@@ -119,6 +124,11 @@ go-bench-suite:
 [group('bench')]
 loc:
     {{python}} bench/loc.py
+
+# Check label propagation, window reductions and gradients with real JAX
+[group('bench')]
+bench-stencils:
+    uv run --python 3.12 --with jax python bench/stencils.py
 
 # ---- Editor & grammar ----
 

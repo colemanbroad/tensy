@@ -6,6 +6,7 @@ from .parser import ParseError
 
 
 NUMERIC = {"float", "int"}
+UNNAMED_INDEX = "name the index to select, as in x[i=0]. Use a conditional to mask entries"
 
 
 def literal(value):
@@ -27,6 +28,10 @@ def nodes(n):
 
 
 def resolve(program, errors):
+    def ref_target(ty):
+        if ty and isinstance(ty.elem, str) and ty.elem.startswith("&"):
+            return ty.elem[1:]
+
     def reduced(n):
         return tuple(a for d in n.dims if d.kind in ("tuple", "ident") for a in d.expand())
 
@@ -82,22 +87,34 @@ def resolve(program, errors):
         return ty.elem, tuple(d.name for d in dims), data
 
     # Each fact records the declared element, named axes and literal values if known.
-    def scope(stmts, outer, params=()):
+    def scope(stmts, outer, fn=None):
+        params = fn.params if fn else ()
         facts = outer.copy()
         axes = set()
-        for p in params:
-            shape = p.shape or (p.type_expr and p.type_expr.shape)
+        def collect_shape(shape):
             if shape:
-                axes.update(a.name for a in shape.flat_items if a.kind == "ident")
+                for a in shape.flat_items:
+                    if a.kind == "ident":
+                        axes.add(a.name)
+                    elif a.kind == "tuple" and len(a.items) == 1:
+                        axes.add(a.items[0].name)
+        for p in params:
+            collect_shape(p.shape or (p.type_expr and p.type_expr.shape))
+            if target := ref_target(p.type_expr):
+                axes.add(target)
+        if fn and fn.return_type:
+            collect_shape(fn.return_type.shape)
         definitions = {p.name: 0 for p in params}
 
         selections = set()
         if stmts is program.stmts:
             # A global length may be used only by a nested function.
             globals_ = {s.target.id for s in stmts if isinstance(s, A.AssignStmt) and isinstance(s.target, A.Name)}
-            for item in nodes(stmts):
+            for item in nodes(stmts) if globals_ else ():
                 if isinstance(item, A.AxisItem) and item.name in globals_:
                     axes.add(item.name)
+                if isinstance(item, A.TypeExpr) and (target := ref_target(item)) in globals_:
+                    axes.add(target)
                 if isinstance(item, A.LoopExpr) and item.axis_var in globals_:
                     axes.add(item.axis_var)
                 if isinstance(item, A.AssignStmt) and isinstance(item.target, A.IndexExpr):
@@ -117,13 +134,30 @@ def resolve(program, errors):
                 return
             if isinstance(n, A.AxisItem) and n.kind == "ident":
                 axes.add(n.name)
-            if isinstance(n, A.TypeExpr) and isinstance(n.elem, str) and n.elem.startswith("&"):
-                axes.add(n.elem[1:])
+            if isinstance(n, A.TypeExpr) and (target := ref_target(n)):
+                axes.add(target)
 
+            if isinstance(n, A.CallExpr) and fn:
+                target = n.callee
+                if isinstance(target, A.Name) and target.id == "ravel":
+                    axes.update(a.id for a in n.args if isinstance(a, A.Name))
+                if isinstance(target, A.DimBind):
+                    if isinstance(target.callee, A.Name) and target.callee.id not in ("grad", "value_and_grad"):
+                        for arg in target.in_dims + [d for _, d in target.named_dims]:
+                            axes.update(arg.expand())
+                    target = target.callee
+                elif isinstance(target, A.CallExpr) and target.args:
+                    # grad{p}(loss)(...) depends on the loss function.
+                    target = target.args[0]
+                if isinstance(target, A.Name):
+                    fn.callees.append(target.id)
             if isinstance(n, A.Contract):
                 axes.update(n.axes)
-            if isinstance(n, A.IndexItem) and n.target:
-                axes.update(n.target.expand())
+            if isinstance(n, A.IndexItem):
+                if n.target:
+                    axes.update(n.target.expand())
+                else:
+                    error(n, UNNAMED_INDEX)
             if isinstance(n, A.AxisOp):
                 for op in n.ops:
                     axes.update(op.target.expand())
@@ -136,9 +170,13 @@ def resolve(program, errors):
             if isinstance(n, A.AssignStmt):
                 if isinstance(n.target, A.Name):
                     definitions.setdefault(n.target.id, n.span.line)
+                elif isinstance(n.target, A.TupleExpr):
+                    for item in n.target.items:
+                        if isinstance(item, A.Name):
+                            definitions.setdefault(item.id, n.span.line)
                 elif isinstance(n.target, A.IndexExpr):
                     lhs = n.target
-                    if (lhs.positional or not isinstance(lhs.tensor, A.Name) or not lhs.items
+                    if (not isinstance(lhs.tensor, A.Name) or not lhs.items
                             or any(i.target or not isinstance(i.expr, A.Name) for i in lhs.items)):
                         error(lhs, "expected a tensor name and bare indices on the left")
                         return
@@ -154,8 +192,15 @@ def resolve(program, errors):
                     collect(child)
         collect(stmts)
         axes.update(global_sizes - definitions.keys())
+        # A scalar argument supplies its own length when used as an index.
+        # Keep ordinary integers as values, including under JIT.
+        for p in params:
+            ty = p.type_expr
+            if p.name in axes and ty and not ty.shape and isinstance(ty.elem, str):
+                p.is_length = bases.get(ty.elem, ty.elem) == "int"
+        lengths = {p.name for p in params if p.is_length}
         result = []
-        initialized = set()
+        initialized = lengths.copy()
         for s in stmts:
             if isinstance(s, A.TypeDecl) and isinstance(s.type_expr.elem, str):
                 ty = s.type_expr
@@ -170,6 +215,8 @@ def resolve(program, errors):
                     s = A.DomainDecl(s.span, s.names, dom, numeric_type=ty.elem, extent_type=replace(ty, elem="int"))
             if isinstance(s, A.AssignStmt) and isinstance(s.target, A.Name):
                 name, v = s.target.id, s.value
+                if name in lengths:
+                    error(s, f"cannot rebind input index '{name}'")
                 if isinstance(v, A.Typed):
                     ty = v.ty
                     fact = typed(v, facts)
@@ -202,11 +249,24 @@ def resolve(program, errors):
             result.append(s)
 
         loop_vars = set()
+        visible = set()
         def visit(n, bound):
+            nonlocal visible
+            if isinstance(n, A.Block):
+                saved = visible
+                visible = saved.copy()
+                for b in n.bindings:
+                    if b.name in bound:
+                        error(b, f"cannot rebind coordinate '{b.name}'")
+                    b.init = visit(b.init, bound)
+                    visible.add(b.name)
+                n.result = visit(n.result, bound)
+                visible = saved
+                return n
             if isinstance(n, A.SizeExpr):
                 name = n.expr.id
                 if bound.get(name) != name:
-                    error(n, f"use {bound.get(name, name)} for the length. |{name}| requires a coordinate shadowing its length")
+                    error(n, f"|{name}| needs a coordinate named {name}. Read {bound.get(name, name)} for the length outside its binder")
                 return n
             if isinstance(n, (A.FuncDef, A.DomainDecl, A.TypeExpr, A.AxisItem, A.Span)):
                 return n
@@ -214,11 +274,15 @@ def resolve(program, errors):
                 if n.id in bound:
                     axis = bound[n.id]
                     program.axis_reads[n.span.line, n.span.col] = (axis, True)
-                    if axis not in loop_vars and (axis in initialized or (axis in outer and outer[axis][2] is not None and axis not in global_sizes)):
-                        return A.Coordinate(n.span, axis)
-                    return replace(n, id=axis)
-                if bound and definitions.get(n.id, 0) >= n.span.line and n.id not in axes:
-                    error(n, f"'{n.id}' is not yet defined. Use scan for a recurrence")
+                    # Ordered loops provide a scalar through their environment.
+                    return replace(n, id=axis) if axis in loop_vars else A.Coordinate(n.span, axis)
+                if n.id in visible:
+                    return n
+                if definitions.get(n.id, 0) >= n.span.line:
+                    if fn:
+                        fn.forward_reads = True
+                    if bound and n.id not in axes:
+                        error(n, f"'{n.id}' is not yet defined. Use scan for a recurrence")
                 if ((n.id in global_sizes and n.id not in definitions)
                         or (n.id in axes - initialized and definitions.get(n.id) != 0)):
                     program.axis_reads[n.span.line, n.span.col] = (n.id, False)
@@ -234,7 +298,7 @@ def resolve(program, errors):
                     error(n, "coordinate alias hides an existing name")
                 body = visit(n.body, bound | local)
                 if comp:
-                    return A.Broadcast(n.span, dims, body)
+                    return A.Broadcast(n.span, dims, body, n.packs)
                 if dims and isinstance(body, A.Num):
                     body = A.Broadcast(n.span, dims, body)
                 return replace(n, body=body)
@@ -252,6 +316,8 @@ def resolve(program, errors):
                     return A.DomainDecl(n.span, [n.target.id], None, size_expr=rhs)
                 return replace(n, value=rhs)
             if isinstance(n, A.CallExpr):
+                if isinstance(n.callee, A.Name) and n.callee.id == "ravel":
+                    return n  # ravel takes index names, not their lengths.
                 return replace(n, args=visit(n.args, bound))
             if isinstance(n, tuple):
                 return tuple(visit(child, bound) for child in n)
@@ -269,4 +335,4 @@ def resolve(program, errors):
                         for name in s.names if not s.numeric_type or facts[name][2] is None)
     for fn in program.stmts:
         if isinstance(fn, A.FuncDef):
-            scope(fn.body, facts, fn.params)
+            scope(fn.body, facts, fn)

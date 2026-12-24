@@ -2,7 +2,9 @@ package stablehlo
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -89,7 +91,7 @@ func Compile(an *check.Analysis, entryFn string, opts Options) (*CompiledModule,
 	for i, p := range finfo.Node.Params {
 		ps := finfo.ParamShapes[i]
 		// Check if this is a static int parameter (like `k : int`, `cap : int`).
-		if len(ps.Axes) == 0 && (ps.Elem == "int" || (p.TypeExpr == nil && p.Shape == nil)) {
+		if len(ps.Axes) == 0 && (p.IsLength || ps.Elem == "int" || (p.TypeExpr == nil && p.Shape == nil)) {
 			if sv, ok := e.staticArgs[p.Name]; ok {
 				env[p.Name] = e.constInt(sv)
 				continue
@@ -122,6 +124,19 @@ func Compile(an *check.Analysis, entryFn string, opts Options) (*CompiledModule,
 	outLeaves, outSpecs := outVal.FlattenLeaves("out")
 	if len(outLeaves) == 0 {
 		return nil, fmt.Errorf("entry function %q produced no outputs", entryFn)
+	}
+	// A declared result fixes the order of its axes. The schedule can still override it.
+	if finfo.Node.ReturnType != nil {
+		for i, lv := range outLeaves {
+			var want []string
+			for _, a := range append(slices.Clone(finfo.ReturnShape.Axes), lv.Axes...) {
+				if slices.Contains(lv.Axes, a) && !slices.Contains(want, a) {
+					want = append(want, a)
+				}
+			}
+			outLeaves[i] = e.transpose(lv, want)
+			outSpecs[i].Axes, outSpecs[i].Dims = outLeaves[i].Axes, outLeaves[i].Dims
+		}
 	}
 	// Apply any explicit output layout directives from the external schedule.
 	if opts.Schedule != nil {
@@ -231,6 +246,7 @@ type emitter struct {
 	nextSSA       int
 	curPath       string
 	localSizes    map[string]int64
+	refInputs     map[string]int
 	callStack     []string
 	probes        []*probeSpec
 	probeSeen     map[string]bool
@@ -317,7 +333,10 @@ func (e *emitter) sizeOf(ax string) (int64, error) {
 			return v, nil
 		}
 	}
-	if v, ok := e.dims[ax]; ok {
+	// An unbound reference target in a callee cannot borrow an unrelated
+	// entry dimension with the same spelling, or a primed name's base.
+	_, refOnly := e.refInputs[ax]
+	if v, ok := e.dims[ax]; ok && !refOnly {
 		return v, nil
 	}
 	if fsizes := e.an.DomainSizesByFile[e.curPath]; fsizes != nil {
@@ -327,7 +346,7 @@ func (e *emitter) sizeOf(ax string) (int64, error) {
 	}
 	// Try base name without trailing quotes (`pos'` -> `pos`).
 	base := strings.TrimRight(ax, "'\"")
-	if base != ax {
+	if base != ax && !refOnly {
 		if e.localSizes != nil {
 			if v, ok := e.localSizes[base]; ok {
 				return v, nil
@@ -595,10 +614,10 @@ func mergeAxesPreserveLayout(vals ...*Val) ([]string, []int64) {
 func (e *emitter) alignPair(a, b *Val, op string) (*Val, *Val, []string, []int64) {
 	axes, dims := mergeAxesPreserveLayout(a, b)
 	dt := promoteDType(a.DType, b.DType, e.mode.Compute)
-	if op == "/" || op == "^" {
+	if op == "/" {
 		dt = e.mode.Compute
-	} else if (op == "+" || op == "-") && a.DType == "i1" && b.DType == "i1" {
-		dt = "i64"
+	} else if dt == "i1" && slices.Contains([]string{"+", "-", "*", "//", "%", "^"}, op) {
+		dt = "i64" // arithmetic counts booleans
 	}
 	ab := e.broadcastTo(e.convert(a, dt), axes, dims)
 	bb := e.broadcastTo(e.convert(b, dt), axes, dims)
@@ -606,6 +625,9 @@ func (e *emitter) alignPair(a, b *Val, op string) (*Val, *Val, []string, []int64
 }
 
 func (e *emitter) emitUnaryOp(op string, v *Val) (*Val, error) {
+	if v.Kind == "components" {
+		return mapComponents(len(v.TupleVals), func(i int) (*Val, error) { return e.emitUnaryOp(op, v.TupleVals[i]) })
+	}
 	if v.Kind == "struct" {
 		out := &Val{
 			Kind: "struct", Axes: append([]string{}, v.Axes...), Dims: append([]int64{}, v.Dims...),
@@ -623,13 +645,13 @@ func (e *emitter) emitUnaryOp(op string, v *Val) (*Val, error) {
 	if floating(v.DType) {
 		v = e.convert(v, e.mode.Compute)
 	}
+	if op != "not" && v.DType == "i1" {
+		v = e.convert(v, "i64")
+	}
 	if op == "+" {
 		return v, nil
 	}
 	if op == "-" {
-		if v.DType == "i1" {
-			v = e.convert(v, "i64")
-		}
 		ssa := e.fresh()
 		e.emit(fmt.Sprintf("%s = stablehlo.negate %s : %s", ssa, v.SSA, v.MLIRType()))
 		return &Val{Kind: "tensor", SSA: ssa, Axes: v.Axes, Dims: v.Dims, DType: v.DType}, nil
@@ -668,7 +690,85 @@ func (e *emitter) projectPair(l, r *Val, axes []string, dims []int64, apply func
 	return e.transpose(out, axes), nil
 }
 
+func mapComponents(n int, f func(int) (*Val, error)) (*Val, error) {
+	out := &Val{Kind: "components", TupleVals: make([]*Val, n)}
+	for i := range n {
+		v, err := f(i)
+		if err != nil {
+			return nil, err
+		}
+		out.TupleVals[i] = v
+	}
+	return out, nil
+}
+
+// Only absent axes broadcast. Inline renames and projections can introduce
+// shared names without passing through a local assignment.
+func checkShared(vals ...*Val) error {
+	for i, v := range vals {
+		for _, prev := range vals[:i] {
+			for j, axis := range v.Axes {
+				if k := idxStr(prev.Axes, axis); k >= 0 && prev.Dims[k] != v.Dims[j] {
+					return fmt.Errorf("conflicting extents for index '%s': %d and %d", axis, prev.Dims[k], v.Dims[j])
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// pointwise applies an op whose operands and result share one type.
+func (e *emitter) pointwise(op string, args ...*Val) *Val {
+	names := make([]string, len(args))
+	for i, a := range args {
+		names[i] = a.SSA
+	}
+	out := *args[0]
+	out.SSA = e.fresh()
+	e.emit(fmt.Sprintf("%s = %s %s : %s", out.SSA, op, strings.Join(names, ", "), out.MLIRType()))
+	return &out
+}
+
+func (e *emitter) floorMod(l, r *Val) *Val {
+	kind := "SIGNED"
+	if floating(l.DType) {
+		kind = "FLOAT"
+	}
+	zero := e.broadcastTo(e.convert(e.constInt(0), l.DType), l.Axes, l.Dims)
+	compare := func(dir string, a *Val) *Val {
+		out := &Val{Kind: "tensor", SSA: e.fresh(), Axes: l.Axes, Dims: l.Dims, DType: "i1"}
+		e.emit(fmt.Sprintf("%s = stablehlo.compare %s, %s, %s, %s : (%s, %s) -> %s",
+			out.SSA, dir, a.SSA, zero.SSA, kind, l.MLIRType(), l.MLIRType(), out.MLIRType()))
+		return out
+	}
+	m := e.pointwise("stablehlo.remainder", l, r)
+	wrong := e.pointwise("stablehlo.and", compare("NE", m), e.pointwise("stablehlo.xor", compare("LT", m), compare("LT", r)))
+	fixed := e.pointwise("stablehlo.add", m, r)
+	out := *m
+	out.SSA = e.fresh()
+	e.emit(fmt.Sprintf("%s = stablehlo.select %s, %s, %s : %s, %s", out.SSA, wrong.SSA, fixed.SSA, m.SSA, wrong.MLIRType(), m.MLIRType()))
+	return &out
+}
+
 func (e *emitter) emitBinaryOp(op string, l, r *Val) (*Val, error) {
+	if err := checkShared(l, r); err != nil {
+		return nil, err
+	}
+	if l.Kind == "components" || r.Kind == "components" {
+		if l.Kind == r.Kind && len(l.TupleVals) != len(r.TupleVals) {
+			return nil, fmt.Errorf("index tuples require equal arity")
+		}
+		return mapComponents(max(len(l.TupleVals), len(r.TupleVals)), func(i int) (*Val, error) {
+			a, b := l, r
+			if l.Kind == "components" {
+				a = l.TupleVals[i]
+			}
+			if r.Kind == "components" {
+				b = r.TupleVals[i]
+			}
+			return e.emitBinaryOp(op, a, b)
+		})
+	}
 	if l.Kind == "struct" || r.Kind == "struct" {
 		axes, dims := mergeAxesPreserveLayout(l, r)
 		return e.projectPair(l, r, axes, dims, func(a, b *Val) (*Val, error) { return e.emitBinaryOp(op, a, b) })
@@ -704,47 +804,17 @@ func (e *emitter) emitBinaryOp(op string, l, r *Val) (*Val, error) {
 	}
 
 	lb, rb, axes, dims := e.alignPair(l, r, op)
-	if op == "//" {
-		// Exact floor division for i64 (matches Python // even for negative operands).
-		if lb.DType != "i64" {
-			lb = e.convert(lb, "i64")
-			rb = e.convert(rb, "i64")
+	if op == "//" || op == "%" {
+		// l = q * r + m, where m is zero or has the sign of r.
+		m := e.floorMod(lb, rb)
+		if op == "%" {
+			return m, nil
 		}
-		q := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.divide %s, %s : %s", q, lb.SSA, rb.SSA, lb.MLIRType()))
-		rem := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.remainder %s, %s : %s", rem, lb.SSA, rb.SSA, lb.MLIRType()))
-		zero := e.broadcastTo(e.constInt(0), axes, dims)
-		one := e.broadcastTo(e.constInt(1), axes, dims)
-		remNz := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.compare NE, %s, %s, SIGNED : (%s, %s) -> %s", remNz, rem, zero.SSA, lb.MLIRType(), zero.MLIRType(), mlirType(dims, "i1")))
-		lNeg := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.compare LT, %s, %s, SIGNED : (%s, %s) -> %s", lNeg, lb.SSA, zero.SSA, lb.MLIRType(), zero.MLIRType(), mlirType(dims, "i1")))
-		rNeg := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.compare LT, %s, %s, SIGNED : (%s, %s) -> %s", rNeg, rb.SSA, zero.SSA, rb.MLIRType(), zero.MLIRType(), mlirType(dims, "i1")))
-		diffSign := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.xor %s, %s : %s", diffSign, lNeg, rNeg, mlirType(dims, "i1")))
-		adj := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.and %s, %s : %s", adj, remNz, diffSign, mlirType(dims, "i1")))
-		qm1 := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.subtract %s, %s : %s", qm1, q, one.SSA, lb.MLIRType()))
-		out := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.select %s, %s, %s : %s, %s", out, adj, qm1, q, mlirType(dims, "i1"), lb.MLIRType()))
-		return &Val{Kind: "tensor", SSA: out, Axes: axes, Dims: dims, DType: "i64"}, nil
-	}
-
-	if op == "%" && lb.DType == "i64" {
-		// Python non-negative modulo for positive divisors.
-		rem := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.remainder %s, %s : %s", rem, lb.SSA, rb.SSA, lb.MLIRType()))
-		zero := e.broadcastTo(e.constInt(0), axes, dims)
-		isNeg := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.compare LT, %s, %s, SIGNED : (%s, %s) -> %s", isNeg, rem, zero.SSA, lb.MLIRType(), zero.MLIRType(), mlirType(dims, "i1")))
-		plus := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.add %s, %s : %s", plus, rem, rb.SSA, lb.MLIRType()))
-		out := e.fresh()
-		e.emit(fmt.Sprintf("%s = stablehlo.select %s, %s, %s : %s, %s", out, isNeg, plus, rem, mlirType(dims, "i1"), lb.MLIRType()))
-		return &Val{Kind: "tensor", SSA: out, Axes: axes, Dims: dims, DType: "i64"}, nil
+		q := e.pointwise("stablehlo.divide", e.pointwise("stablehlo.subtract", lb, m), rb)
+		if floating(q.DType) {
+			q = e.pointwise("stablehlo.round_nearest_even", q)
+		}
+		return q, nil
 	}
 
 	opMap := map[string]string{
@@ -752,15 +822,11 @@ func (e *emitter) emitBinaryOp(op string, l, r *Val) (*Val, error) {
 		"-": "stablehlo.subtract",
 		"*": "stablehlo.multiply",
 		"/": "stablehlo.divide",
-		"%": "stablehlo.remainder",
 		"^": "stablehlo.power",
 	}
 	sop, ok := opMap[op]
 	if !ok {
 		return nil, fmt.Errorf("unsupported binary op %q", op)
-	}
-	if op == "*" && lb.DType == "i1" {
-		sop = "stablehlo.and"
 	}
 	ssa := e.fresh()
 	e.emit(fmt.Sprintf("%s = %s %s, %s : %s", ssa, sop, lb.SSA, rb.SSA, lb.MLIRType()))
@@ -768,6 +834,23 @@ func (e *emitter) emitBinaryOp(op string, l, r *Val) (*Val, error) {
 }
 
 func (e *emitter) emitSelect(cond, tv, ev *Val) (*Val, error) {
+	for _, v := range []*Val{cond, tv, ev} {
+		if v.Kind == "components" {
+			n := len(v.TupleVals)
+			part := func(x *Val, i int) *Val {
+				if x.Kind == "components" {
+					return x.TupleVals[i]
+				}
+				return x
+			}
+			return mapComponents(n, func(i int) (*Val, error) {
+				return e.emitSelect(part(cond, i), part(tv, i), part(ev, i))
+			})
+		}
+	}
+	if err := checkShared(cond, tv, ev); err != nil {
+		return nil, err
+	}
 	if tv.Kind == "tuple" || ev.Kind == "tuple" {
 		if len(tv.TupleVals) != len(ev.TupleVals) {
 			return nil, fmt.Errorf("conditional tuple arity mismatch")
@@ -795,6 +878,48 @@ func (e *emitter) emitSelect(cond, tv, ev *Val) (*Val, error) {
 	e.emit(fmt.Sprintf("%s = stablehlo.select %s, %s, %s : %s, %s",
 		ssa, cb.SSA, tb.SSA, eb.SSA, cb.MLIRType(), tb.MLIRType()))
 	return &Val{Kind: "tensor", SSA: ssa, Axes: axes, Dims: dims, DType: dt}, nil
+}
+
+func (e *emitter) reductionInit(op, dt string) (*Val, string, error) {
+	var initVal *Val
+	var redOp string
+	switch op {
+	case "sum", "mean":
+		redOp = "stablehlo.add"
+		if dt == "i64" {
+			initVal = e.constInt(0)
+		} else {
+			initVal = e.constFloat(0, dt)
+		}
+	case "prod":
+		redOp = "stablehlo.multiply"
+		if dt == "i64" {
+			initVal = e.constInt(1)
+		} else {
+			initVal = e.constFloat(1, dt)
+		}
+	case "max", "argmax":
+		redOp = "stablehlo.maximum"
+		if dt == "i64" {
+			initVal = e.constInt(math.MinInt64)
+		} else {
+			initVal = e.constFloat(math.Inf(-1), dt)
+		}
+	case "min", "argmin":
+		redOp = "stablehlo.minimum"
+		if dt == "i64" {
+			initVal = e.constInt(math.MaxInt64)
+		} else {
+			initVal = e.constFloat(math.Inf(1), dt)
+		}
+	case "any":
+		redOp, initVal = "stablehlo.or", e.constBool(false)
+	case "all":
+		redOp, initVal = "stablehlo.and", e.constBool(true)
+	default:
+		return nil, "", fmt.Errorf("unsupported reduce op %q", op)
+	}
+	return initVal, redOp, nil
 }
 
 func (e *emitter) emitReduce(op string, v *Val, redAxes []string) (*Val, error) {
@@ -834,6 +959,11 @@ func (e *emitter) emitReduce(op string, v *Val, redAxes []string) (*Val, error) 
 			outDims = append(outDims, v.Dims[i])
 		}
 	}
+	if syntax.IsIndexReduction(op) {
+		if len(redDims) != 1 || len(redAxes) != 1 || redCount == 0 {
+			return nil, fmt.Errorf("%s requires one nonempty index", op)
+		}
+	}
 	if len(redDims) == 0 {
 		return v, nil
 	}
@@ -841,7 +971,7 @@ func (e *emitter) emitReduce(op string, v *Val, redAxes []string) (*Val, error) 
 	dt := v.DType
 	if op == "mean" {
 		dt = e.mode.Compute
-	} else if (op == "sum" || op == "prod") && dt == "i1" {
+	} else if dt == "i1" && !syntax.IsPredicateReduction(op) {
 		dt = "i64"
 	}
 	if floating(dt) {
@@ -850,41 +980,14 @@ func (e *emitter) emitReduce(op string, v *Val, redAxes []string) (*Val, error) 
 	}
 	v = e.convert(v, dt)
 
-	var initVal *Val
-	var redOp string
-	switch op {
-	case "sum", "mean":
-		redOp = "stablehlo.add"
-		if dt == "i64" {
-			initVal = e.constInt(0)
-		} else {
-			initVal = e.constFloat(0, dt)
-		}
-	case "prod":
-		redOp = "stablehlo.multiply"
-		if dt == "i64" {
-			initVal = e.constInt(1)
-		} else {
-			initVal = e.constFloat(1, dt)
-		}
-	case "max":
-		redOp = "stablehlo.maximum"
-		if dt == "i64" {
-			initVal = e.constInt(math.MinInt64)
-		} else {
-			initVal = e.constFloat(math.Inf(-1), dt)
-		}
-	case "min":
-		redOp = "stablehlo.minimum"
-		if dt == "i64" {
-			initVal = e.constInt(math.MaxInt64)
-		} else {
-			initVal = e.constFloat(math.Inf(1), dt)
-		}
-	default:
-		return nil, fmt.Errorf("unsupported reduce op %q", op)
+	initVal, redOp, err := e.reductionInit(op, dt)
+	if err != nil {
+		return nil, err
 	}
 
+	if syntax.IsIndexReduction(op) {
+		return e.emitArgReduce(op, v, initVal, redDims[0], outAxes, outDims), nil
+	}
 	ssa := e.fresh()
 	e.emit(fmt.Sprintf("%s = stablehlo.reduce(%s init: %s) applies %s across dimensions = [%s] : (%s, %s) -> %s",
 		ssa, v.SSA, initVal.SSA, redOp, formatIntSlice(redDims),
@@ -899,7 +1002,55 @@ func (e *emitter) emitReduce(op string, v *Val, redAxes []string) (*Val, error) 
 	return res, nil
 }
 
+// Reduce (value, coordinate) in one pass. Equal values, including two NaNs,
+// choose the lower coordinate independently of the reduction tree.
+func (e *emitter) emitArgReduce(op string, v, init *Val, dim int, axes []string, dims []int64) *Val {
+	dir, kind := "GT", "SIGNED"
+	if op == "argmin" {
+		dir = "LT"
+	}
+	if floating(v.DType) {
+		kind = "FLOAT"
+	}
+	t := init.MLIRType()
+	ix := e.fresh()
+	ixType := mlirType(v.Dims, "i64")
+	e.emit(fmt.Sprintf("%s = stablehlo.iota dim = %d : %s", ix, dim, ixType))
+	zero := e.constInt(0)
+	pair := e.fresh()
+	e.emit(fmt.Sprintf("%s:2 = stablehlo.reduce(%s init: %s), (%s init: %s) across dimensions = [%d] : (%s, %s, %s, tensor<i64>) -> (%s, %s)",
+		pair, v.SSA, init.SSA, ix, zero.SSA, dim, v.MLIRType(), ixType, t, mlirType(dims, v.DType), mlirType(dims, "i64")))
+	e.emit(fmt.Sprintf(" reducer(%%a: %s, %%b: %s) (%%i: tensor<i64>, %%j: tensor<i64>) {", t, t))
+	compare := func(name, dir, x, y string) {
+		e.emit(fmt.Sprintf("  %s = stablehlo.compare %s, %s, %s, %s : (%s, %s) -> tensor<i1>", name, dir, x, y, kind, t, t))
+	}
+	compare("%better", dir, "%a", "%b")
+	compare("%equal", "EQ", "%a", "%b")
+	better, equal := "%better", "%equal"
+	if kind == "FLOAT" {
+		compare("%nanA", "NE", "%a", "%a")
+		compare("%nanB", "NE", "%b", "%b")
+		e.emit("  %finiteB = stablehlo.not %nanB : tensor<i1>")
+		e.emit("  %onlyA = stablehlo.and %nanA, %finiteB : tensor<i1>")
+		e.emit("  %both = stablehlo.and %nanA, %nanB : tensor<i1>")
+		e.emit("  %wins = stablehlo.or %better, %onlyA : tensor<i1>")
+		e.emit("  %ties = stablehlo.or %equal, %both : tensor<i1>")
+		better, equal = "%wins", "%ties"
+	}
+	e.emit("  %first = stablehlo.compare LT, %i, %j, SIGNED : (tensor<i64>, tensor<i64>) -> tensor<i1>")
+	e.emit("  %tieBreak = stablehlo.and " + equal + ", %first : tensor<i1>")
+	e.emit("  %pick = stablehlo.or " + better + ", %tieBreak : tensor<i1>")
+	e.emit("  %value = stablehlo.select %pick, %a, %b : tensor<i1>, " + t)
+	e.emit("  %index = stablehlo.select %pick, %i, %j : tensor<i1>, tensor<i64>")
+	e.emit("  stablehlo.return %value, %index : " + t + ", tensor<i64>")
+	e.emit("}")
+	return &Val{Kind: "tensor", SSA: pair + "#1", Axes: axes, Dims: dims, DType: "i64"}
+}
+
 func (e *emitter) emitDotGeneral(l, r *Val, contractAxes []string) (*Val, error) {
+	if err := checkShared(l, r); err != nil {
+		return nil, err
+	}
 	if l.Kind == "struct" || r.Kind == "struct" {
 		axes, dims := mergeAxesPreserveLayout(l, r)
 		var keep []string
@@ -1095,6 +1246,11 @@ func (e *emitter) gatherCoordinates(op *Val, targets []string, coords []*Val) (*
 	}
 	outAxes := append(append([]string{}, axes...), keptAxes...)
 	outDims := append(append([]int64{}, dims...), keptDims...)
+	// An empty grid reads no elements. Even a gather with zero starts
+	// cannot request a unit slice along an empty input axis in StableHLO.
+	if slices.Contains(outDims, 0) {
+		return e.broadcastTo(e.convert(e.constInt(0), op.DType), outAxes, outDims), nil
+	}
 
 	ssa := e.fresh()
 	e.emit(fmt.Sprintf("%s = \"stablehlo.gather\"(%s, %s) {dimension_numbers = #stablehlo.gather<offset_dims = [%s], collapsed_slice_dims = [%s], start_index_map = [%s], index_vector_dim = %d>, indices_are_sorted = false, slice_sizes = array<i64: %s>} : (%s, %s) -> %s",
@@ -1162,19 +1318,28 @@ func (e *emitter) emitFuncBody(finfo *check.FuncInfo, env map[string]*Val, outpu
 	}
 	savedPath := e.curPath
 	savedSizes := e.localSizes
+	savedRefs := e.refInputs
 	savedScalars := e.staticScalars
 	e.staticScalars = map[string]int64{}
 	defer func() { e.staticScalars = savedScalars }()
 	e.curPath = finfo.Path
+	e.refInputs = finfo.RefInputs
 	e.localSizes = outputSizes
 	if outputSizes == nil {
 		e.localSizes = map[string]int64{}
+	}
+	if len(e.callStack) == 1 {
+		for target := range finfo.RefInputs {
+			if n, ok := e.dims[target]; ok {
+				e.localSizes[target] = n
+			}
+		}
 	}
 
 	defer func() {
 		e.curPath = savedPath
 		e.localSizes = savedSizes
-
+		e.refInputs = savedRefs
 	}()
 
 	// Register axis sizes from bound parameter values.
@@ -1262,6 +1427,15 @@ func (e *emitter) emitStmts(finfo *check.FuncInfo, stmts []syntax.Stmt, env map[
 		return nil
 	}
 	for _, param := range finfo.Node.Params {
+		if param.IsLength {
+			size, ok := e.staticArgs[param.Name]
+			if !ok || size < 0 {
+				return nil, fmt.Errorf("%s requires a nonnegative static length for '%s'", finfo.Node.Name, param.Name)
+			}
+			if err := bindSize(param.Name, size); err != nil {
+				return nil, err
+			}
+		}
 		if v := env[param.Name]; v != nil {
 			if err := bind(v); err != nil {
 				return nil, err
@@ -1270,6 +1444,21 @@ func (e *emitter) emitStmts(finfo *check.FuncInfo, stmts []syntax.Stmt, env map[
 	}
 	var last *Val
 	bindExtent := func(axis string, expr syntax.Expr) error {
+		if finfo.PackSources[axis] != "" {
+			for i, a := range e.resolveAxes([]string{axis}) {
+				n, err := e.evalStaticComponent(expr, env, i)
+				if err != nil {
+					return fmt.Errorf("length of %s: %w", axis, err)
+				}
+				if n < 0 {
+					return fmt.Errorf("negative length for %s component %d", axis, i)
+				}
+				if err := bindSize(a, n); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		if len(finfo.ExtentAxes[axis]) > 0 {
 			v, err := e.emitExpr(expr, env)
 			if err != nil {
@@ -1284,11 +1473,16 @@ func (e *emitter) emitStmts(finfo *check.FuncInfo, stmts []syntax.Stmt, env map[
 		}
 		return bindSize(axis, iv)
 	}
-	for i := 0; i < len(stmts); {
-		st := stmts[i]
+	consumers := e.productConsumers(finfo)
+	reduced := map[syntax.Expr]*Val{}
+	for _, st := range stmts {
 		switch s := st.(type) {
-		case *syntax.AssertStmt, *syntax.LogStmt:
-			i++
+		case *syntax.AssertStmt:
+			if n, err := e.evalStaticInt(s.Expr, env); err == nil && n == 0 {
+				return nil, fmt.Errorf("shape assertion failed in %s at line %d", finfo.Node.Name, s.Span.Line)
+			}
+			continue
+		case *syntax.LogStmt:
 			continue
 		case *syntax.DomainDecl:
 			if s.SizeExpr != nil {
@@ -1298,12 +1492,27 @@ func (e *emitter) emitStmts(finfo *check.FuncInfo, stmts []syntax.Stmt, env map[
 					}
 				}
 			}
-			i++
 			continue
 		case *syntax.AssignStmt:
-			v, err := e.assignment(s, env)
-			if err != nil {
-				return nil, err
+			// Capture operands here, before any intervening rebinding.
+			if call, ok := s.Value.(*syntax.CallExpr); ok && consumers[s] != nil {
+				r := consumers[s]
+				v, err := e.reduceProduct(r, call, env, bind)
+				if err != nil {
+					return nil, err
+				}
+				if v != nil {
+					reduced[r] = v
+					continue
+				}
+			}
+			v := reduced[s.Value]
+			if v == nil {
+				var err error
+				v, err = e.assignment(s, env)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if tup, ok := s.Target.(*syntax.TupleExpr); ok && v.Kind == "tuple" {
 				for k := 0; k < len(tup.Items) && k < len(v.TupleVals); k++ {
@@ -1315,7 +1524,6 @@ func (e *emitter) emitStmts(finfo *check.FuncInfo, stmts []syntax.Stmt, env map[
 						e.maybeRecordProbe(nm, v.TupleVals[k])
 					}
 				}
-				i++
 				continue
 			}
 			if nm := exprLHSName(s.Target); nm != "" {
@@ -1323,24 +1531,19 @@ func (e *emitter) emitStmts(finfo *check.FuncInfo, stmts []syntax.Stmt, env map[
 				if err := bind(v); err != nil {
 					return nil, err
 				}
-				if iv, err := e.evalStaticInt(s.Value, env); err == nil {
-					if e.staticScalars == nil {
-						e.staticScalars = map[string]int64{}
-					}
-					e.staticScalars[nm] = iv
-				} else {
-					delete(e.staticScalars, nm)
-				}
+				e.bindStaticInt(nm, s.Value, env)
 				e.maybeRecordProbe(nm, v)
 			}
 		case *syntax.ExprStmt:
-			v, err := e.emitExpr(s.Expr, env)
-			if err != nil {
-				return nil, err
+			last = reduced[s.Expr]
+			if last == nil {
+				var err error
+				last, err = e.emitExpr(s.Expr, env)
+				if err != nil {
+					return nil, err
+				}
 			}
-			last = v
 		}
-		i++
 	}
 	return last, nil
 }
@@ -1383,14 +1586,46 @@ func evalConstFloat(expr syntax.Expr) (float64, bool) {
 	return 0, false
 }
 
+func (e *emitter) bindStaticInt(name string, expr syntax.Expr, env map[string]*Val) {
+	if n, err := e.evalStaticInt(expr, env); err == nil {
+		if e.staticScalars == nil {
+			e.staticScalars = map[string]int64{}
+		}
+		e.staticScalars[name] = n
+	} else {
+		delete(e.staticScalars, name)
+	}
+}
+
 func (e *emitter) evalStaticInt(expr syntax.Expr, env map[string]*Val) (int64, error) {
+	return e.evalStaticComponent(expr, env, -1)
+}
+
+// Evaluate one tuple position using the same integer rules as scalar lengths.
+func (e *emitter) evalStaticComponent(expr syntax.Expr, env map[string]*Val, index int) (int64, error) {
+	eval := func(x syntax.Expr) (int64, error) { return e.evalStaticComponent(x, env, index) }
 	switch v := expr.(type) {
 	case *syntax.Num:
 		return strconv.ParseInt(v.Text, 10, 64)
 	case *syntax.SizeExpr:
 		if nm, ok := v.Expr.(*syntax.Name); ok {
+			if axes := e.packMap[nm.ID]; len(axes) > 0 {
+				if index < 0 || index >= len(axes) {
+					return 0, fmt.Errorf("expected a component of (%s)", nm.ID)
+				}
+				return e.sizeOf(axes[index])
+			}
 			return e.sizeOf(nm.ID)
 		}
+	case *syntax.IfExpr:
+		c, err := eval(v.Cond)
+		if err != nil {
+			return 0, err
+		}
+		if c != 0 {
+			return eval(v.ThenExpr)
+		}
+		return eval(v.ElseExpr)
 	case *syntax.Name:
 		if n, ok := e.staticScalars[v.ID]; ok {
 			return n, nil
@@ -1402,9 +1637,12 @@ func (e *emitter) evalStaticInt(expr syntax.Expr, env map[string]*Val) (int64, e
 			if n, ok := e.an.Initializers[e.curPath][v.ID].(*syntax.Num); ok {
 				return strconv.ParseInt(n.Text, 10, 64)
 			}
+			if n, ok := e.localSizes[v.ID]; ok {
+				return n, nil
+			}
 		}
 	case *syntax.Unary:
-		x, err := e.evalStaticInt(v.Operand, env)
+		x, err := eval(v.Operand)
 		if err != nil {
 			return 0, err
 		}
@@ -1413,11 +1651,11 @@ func (e *emitter) evalStaticInt(expr syntax.Expr, env map[string]*Val) (int64, e
 		}
 		return x, nil
 	case *syntax.Binary:
-		l, err := e.evalStaticInt(v.Left, env)
+		l, err := eval(v.Left)
 		if err != nil {
 			return 0, err
 		}
-		r, err := e.evalStaticInt(v.Right, env)
+		r, err := eval(v.Right)
 		if err != nil {
 			return 0, err
 		}
@@ -1429,7 +1667,20 @@ func (e *emitter) evalStaticInt(expr syntax.Expr, env map[string]*Val) (int64, e
 		case "*":
 			return l * r, nil
 		case "//", "/":
-			return l / r, nil
+			if r == 0 {
+				return 0, fmt.Errorf("division by zero")
+			}
+			q := l / r
+			if v.Op == "//" && l%r != 0 && (l < 0) != (r < 0) {
+				q--
+			}
+			return q, nil
+		case "<", "<=", ">", ">=", "==", "!=":
+			if v.Op == "<" && l < r || v.Op == "<=" && l <= r || v.Op == ">" && l > r ||
+				v.Op == ">=" && l >= r || v.Op == "==" && l == r || v.Op == "!=" && l != r {
+				return 1, nil
+			}
+			return 0, nil
 		case "..":
 			return r - l, nil
 		case "..=":
@@ -1488,6 +1739,19 @@ func (e *emitter) emitExpr(expr syntax.Expr, env map[string]*Val) (*Val, error) 
 func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error) {
 	switch ex := expr.(type) {
 	case *syntax.Coordinate:
+		if sh := e.an.VectorShape(ex); sh != nil && sh.Pack != "" {
+			if fixed := env["$"+ex.ID]; fixed != nil {
+				return fixed, nil
+			}
+			axes := e.resolvePack(syntax.DimArg{Kind: "ident", Name: ex.ID})
+			return mapComponents(len(axes), func(i int) (*Val, error) {
+				sz, err := e.sizeOf(axes[i])
+				if err != nil {
+					return nil, err
+				}
+				return e.iota(axes[i], sz), nil
+			})
+		}
 		sz, err := e.sizeOf(ex.ID)
 		if err != nil {
 			return nil, err
@@ -1513,12 +1777,27 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 		}
 		e.emit(fmt.Sprintf("%s = stablehlo.constant dense<%s> : %s", v.SSA, data, v.MLIRType()))
 		return e.convert(v, dt), nil
+	case *syntax.Block:
+		local := maps.Clone(env)
+		scalars, args := e.staticScalars, e.staticArgs
+		e.staticScalars, e.staticArgs = maps.Clone(scalars), maps.Clone(args)
+		defer func() { e.staticScalars, e.staticArgs = scalars, args }()
+		for _, b := range ex.Bindings {
+			v, err := e.emitExpr(b.Init, local)
+			if err != nil {
+				return nil, err
+			}
+			e.bindStaticInt(b.Name, b.Init, local)
+			delete(e.staticArgs, b.Name)
+			local[b.Name] = v
+		}
+		return e.emitExpr(ex.Result, local)
 	case *syntax.Broadcast:
 		v, err := e.emitExpr(ex.Body, env)
 		if err != nil {
 			return nil, err
 		}
-		return e.lead(v, ex.Axes)
+		return e.lead(v, e.resolveAxes(ex.Axes))
 	case *syntax.Num:
 		if iv, err := strconv.ParseInt(ex.Text, 10, 64); err == nil {
 			return e.constInt(iv), nil
@@ -1561,9 +1840,22 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 		if err != nil {
 			return nil, fmt.Errorf("unresolved name %q: %w", axName, err)
 		}
-		return e.iota(axName, sz), nil
+		if _, alias := e.axisAlias[ex.ID]; alias {
+			return e.iota(axName, sz), nil
+		}
+		return e.constInt(sz), nil
 	case *syntax.SizeExpr:
 		if nm, ok := ex.Expr.(*syntax.Name); ok {
+			if sh := e.an.VectorShape(ex); sh != nil && sh.Pack != "" {
+				axes := e.resolvePack(syntax.DimArg{Kind: "ident", Name: nm.ID})
+				return mapComponents(len(axes), func(i int) (*Val, error) {
+					sz, err := e.sizeOf(axes[i])
+					if err != nil {
+						return nil, err
+					}
+					return e.constInt(sz), nil
+				})
+			}
 			if sh := e.an.VectorShape(ex); sh != nil && (len(sh.Axes) > 0 || len(e.an.StepAxes[ex]) > 0) {
 				v := env["|"+nm.ID+"|"]
 				if v == nil && (env[nm.ID] != nil || e.an.Initializers[e.curPath][nm.ID] != nil) {
@@ -1613,10 +1905,7 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 			if pVal, ok := evalConstFloat(ex.Right); ok {
 				switch pVal {
 				case 1:
-					if lv.Kind == "tensor" {
-						return e.convert(lv, e.mode.Compute), nil
-					}
-					return lv, nil
+					return e.emitUnaryOp("+", lv)
 				case 2:
 					return e.emitBinaryOp("*", lv, lv)
 				case 3:
@@ -1658,6 +1947,11 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 		}
 		return e.emitSelect(cv, tv, ev)
 	case *syntax.Contract:
+		if call, ok := ex.Left.(*syntax.CallExpr); ok {
+			if v, err := e.reduceProduct(ex, call, env, nil); v != nil || err != nil {
+				return v, err
+			}
+		}
 		lv, err := e.emitExpr(ex.Left, env)
 		if err != nil {
 			return nil, err
@@ -1666,7 +1960,7 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 		if err != nil {
 			return nil, err
 		}
-		return e.emitDotGeneral(lv, rv, ex.Axes)
+		return e.emitDotGeneral(lv, rv, e.resolveAxes(ex.Axes))
 	case *syntax.LoopExpr:
 		return e.emitLoop(ex, env)
 	case *syntax.ReduceExpr:
@@ -1674,23 +1968,16 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 		if len(ex.Dims) == 1 && ex.Dims[0].Kind == "pack_of" {
 			return e.emitPackReduce(ex, env)
 		}
-		var redAxes []string
-		hasStar := false
-		for _, d := range ex.Dims {
-			for _, ax := range d.Expand() {
-				if ax == "*" {
-					hasStar = true
-					redAxes = append(redAxes, ax)
-				} else if packAxes, ok := e.packMap[ax]; ok && len(packAxes) > 0 {
-					redAxes = append(redAxes, packAxes...)
-				} else if al, ok := e.axisAlias[ax]; ok {
-					redAxes = append(redAxes, al)
-				} else {
-					redAxes = append(redAxes, ax)
-				}
+		if call, ok := ex.Body.(*syntax.CallExpr); ok {
+			if v, err := e.reduceProduct(ex, call, env, nil); v != nil || err != nil {
+				return v, err
 			}
 		}
-		if hasStar {
+		var redAxes []string
+		for _, d := range ex.Dims {
+			redAxes = append(redAxes, e.resolvePack(d)...)
+		}
+		if slices.Contains(redAxes, "*") {
 			return e.emitWildcardReduce(ex, redAxes, env)
 		}
 		// Pattern 0: Automatic separable-filter contraction splitting (design/separable-filters.md Option B)!
@@ -1728,7 +2015,7 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 		if err != nil {
 			return nil, err
 		}
-		if ex.Op == "sum" || ex.Op == "mean" || ex.Op == "max" || ex.Op == "min" || ex.Op == "prod" {
+		if syntax.IsPrimitiveReduction(ex.Op) {
 			return e.emitReduce(ex.Op, bv, redAxes)
 		}
 		if fn, ok := e.an.Funcs[ex.Op]; ok {
@@ -1737,7 +2024,7 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 		return nil, fmt.Errorf("unsupported reduction %q", ex.Op)
 	case *syntax.AxisOp:
 		// Bound function value passed as argument (e.g. `blur1{k=kz}` in `blocked(blur1{k=kz}, ...)`)
-		if nm, ok := ex.Tensor.(*syntax.Name); ok {
+		if nm, ok := ex.Tensor.(*syntax.Name); ok && env[nm.ID] == nil {
 			if fi, isFn := e.an.Funcs[nm.ID]; isFn {
 				var named []syntax.NamedDim
 				for _, op := range ex.Ops {
@@ -1753,8 +2040,8 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 			return nil, err
 		}
 		for _, op := range ex.Ops {
-			src := op.Source.Expand()
-			dst := op.Target.Expand()
+			src := e.resolvePack(op.Source)
+			dst := e.resolvePack(op.Target)
 			if len(src) == 1 && len(dst) == 1 {
 				// Pure rename (zero-copy!)
 				ax := append([]string{}, cur.Axes...)
@@ -1829,16 +2116,9 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 			return nil, err
 		}
 		for _, item := range ex.Items {
-			if item.Target == nil {
-				continue
-			}
-			tgtAxes := item.Target.Expand()
-			for i, a := range tgtAxes {
-				if al, ok := e.axisAlias[a]; ok {
-					tgtAxes[i] = al
-				}
-			}
-			if len(tgtAxes) != 1 {
+			tgtAxes := e.resolvePack(*item.Target)
+			sh := e.an.VectorShape(item.Expr)
+			if len(tgtAxes) != 1 || (sh != nil && sh.Pack != "") {
 				iv, err := e.emitExpr(item.Expr, env)
 				if err != nil {
 					return nil, err
@@ -1859,8 +2139,8 @@ func (e *emitter) emitValue(expr syntax.Expr, env map[string]*Val) (*Val, error)
 				continue
 			}
 			// Fast zero-copy slice+rename for `xl[a = tok]` where `tok` is a fresh index `0..|tok|` (|tok| <= |a|).
-			if rnm, ok := item.Expr.(*syntax.Name); ok {
-				if _, inEnv := env[rnm.ID]; !inEnv && idxStr(cur.Axes, rnm.ID) < 0 {
+			if rnm, ok := item.Expr.(*syntax.Coordinate); ok {
+				if idxStr(cur.Axes, rnm.ID) < 0 {
 					if pos := idxStr(cur.Axes, ax); pos >= 0 {
 						if rsz, err := e.sizeOf(rnm.ID); err == nil && rsz <= cur.Dims[pos] {
 							cur = e.sliceRange(cur, pos, 0, rsz)
@@ -2028,18 +2308,11 @@ func (e *emitter) tryScatterAdd(factors []syntax.Expr, redAxes []string, env map
 				}
 				axis, body = b.Axes[0], b.Body
 			}
-			var name string
-			switch n := body.(type) {
-			case *syntax.Coordinate:
-				name = n.ID
-			case *syntax.Name:
-				if env[n.ID] != nil {
-					return ""
-				}
-				name = n.ID
-			default:
+			n, ok := body.(*syntax.Coordinate)
+			if !ok {
 				return ""
 			}
+			name := n.ID
 			// A numeric extent alone is a scalar, not the coordinate it bounds.
 			sh := e.an.VectorShape(expr)
 			if (axis != "" && axis != name) || sh == nil || !equalStrSlice(sh.Axes, []string{name}) || rset[name] {
@@ -2131,11 +2404,33 @@ func (e *emitter) emitCall(ex *syntax.CallExpr, env map[string]*Val) (*Val, erro
 	if check.BuiltinScalarFns[fname] {
 		return e.emitScalarBuiltin(fname, argVals)
 	}
-	if check.BuiltinReduceFns[fname] && e.an.Funcs[fname] == nil {
+	if syntax.IsReduction(fname) && e.an.Funcs[fname] == nil {
+		if argVals[0].Kind == "components" && syntax.IsPredicateReduction(fname) {
+			op := "and"
+			if fname == "any" {
+				op = "or"
+			}
+			parts := argVals[0].TupleVals
+			result := parts[0]
+			for _, v := range parts[1:] {
+				var err error
+				result, err = e.emitBinaryOp(op, result, v)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return result, nil
+		}
 		if len(inDims) > 0 {
 			var red []string
 			for _, d := range inDims {
-				red = append(red, d.Expand()...)
+				red = append(red, e.resolvePack(d)...)
+			}
+			if len(red) == 1 && red[0] == "*" {
+				if argVals[0].Kind == "struct" {
+					return e.reduceStructLeaves(fname, argVals[0])
+				}
+				red = argVals[0].Axes
 			}
 			return e.emitReduce(fname, argVals[0], red)
 		}
@@ -2192,43 +2487,28 @@ func (e *emitter) emitCall(ex *syntax.CallExpr, env map[string]*Val) (*Val, erro
 		return nil, fmt.Errorf("unknown function %q", fname)
 	}
 
-	// Resolve both sides of {p -> p} without modifying the shared AST.
-	if len(e.axisAlias) > 0 || len(e.packMap) > 0 {
-		resolve := func(d syntax.DimArg) syntax.DimArg {
-			axes := e.resolvePack(d)
-			if len(axes) == 1 {
-				return syntax.DimArg{Span: d.Span, Kind: "ident", Name: axes[0]}
+	// A reference-only parameter takes its target identity from the argument.
+	if len(finfo.RefInputs) != 0 {
+		namedDims = slices.Clone(namedDims)
+		for slot, i := range finfo.RefInputs {
+			if sh := e.an.VectorShape(ex.Args[i]); sh != nil {
+				if target, ok := check.IxTarget(sh.Elem); ok {
+					namedDims = append(namedDims, syntax.NamedDim{Slot: slot, Arg: syntax.DimArg{Kind: "ident", Name: target}})
+				}
 			}
-			tuple := syntax.DimArg{Span: d.Span, Kind: "tuple"}
-			for _, a := range axes {
-				tuple.Items = append(tuple.Items, syntax.DimArg{Span: d.Span, Kind: "ident", Name: a})
-			}
-			return tuple
-		}
-		inDims = append([]syntax.DimArg(nil), inDims...)
-		outDims = append([]syntax.DimArg(nil), outDims...)
-		namedDims = append([]syntax.NamedDim(nil), namedDims...)
-		for i, d := range inDims {
-			inDims[i] = resolve(d)
-		}
-		for i, d := range outDims {
-			outDims[i] = resolve(d)
-		}
-		for i, nd := range namedDims {
-			namedDims[i].Arg = resolve(nd.Arg)
 		}
 	}
 
-	// Capture static int args if any (`topk(z, k)`, `moe_capacity(..., k, cap)`).
-	savedStatic := map[string]int64{}
-	for k, v := range e.staticArgs {
-		savedStatic[k] = v
-	}
+	// Evaluate every argument in the caller's scope before installing the
+	// callee's bindings. A dynamic argument must not inherit a caller's size.
+	calleeStatic := map[string]int64{}
 	for i, p := range finfo.Node.Params {
 		if stv, err := e.evalStaticInt(ex.Args[i], env); err == nil {
-			e.staticArgs[p.Name] = stv
+			calleeStatic[p.Name] = stv
 		}
 	}
+	savedStatic := e.staticArgs
+	e.staticArgs = calleeStatic
 	defer func() { e.staticArgs = savedStatic }()
 
 	return e.emitUserCall(ex.Span, finfo, inDims, namedDims, outDims, hasArrow, argVals)
@@ -2290,6 +2570,9 @@ func (e *emitter) emitUserCall(
 	hasArrow bool,
 	argVals []*Val,
 ) (*Val, error) {
+	if err := checkShared(argVals...); err != nil {
+		return nil, err
+	}
 	defer e.enter(finfo.Node.Name, site)()
 	if e.precision != nil || e.inspection != nil {
 		argVals = append([]*Val(nil), argVals...)
@@ -2308,56 +2591,77 @@ func (e *emitter) emitUserCall(
 	return result, err
 }
 
-func (e *emitter) lowerCall(finfo *check.FuncInfo, inDims []syntax.DimArg, namedDims []syntax.NamedDim, outDims []syntax.DimArg, hasArrow bool, argVals []*Val) (*Val, error) {
-	fname := finfo.Node.Name
-
-	// Build dimMap: callee local dim -> caller axes (may have len > 1 for product dims!).
+// Resolve implicit and explicit bindings in the same caller scope.
+// A default name may itself denote a tuple, as in f(x[(s)]) calling g(x).
+func (e *emitter) callAxes(slots []string, inDims []syntax.DimArg, namedDims []syntax.NamedDim) map[string][]string {
 	dimMap := map[string][]string{}
-	for _, local := range finfo.InDims {
-		dimMap[local] = []string{local}
-	}
-	if len(inDims) > 0 {
-		for i := 0; i < len(finfo.InDims) && i < len(inDims); i++ {
-			dimMap[finfo.InDims[i]] = inDims[i].Expand()
+	for i, slot := range slots {
+		d := syntax.DimArg{Kind: "ident", Name: slot}
+		if i < len(inDims) {
+			d = inDims[i]
 		}
+		dimMap[slot] = e.resolvePack(d)
 	}
 	for _, nd := range namedDims {
-		dimMap[nd.Slot] = nd.Arg.Expand()
+		dimMap[nd.Slot] = e.resolvePack(nd.Arg)
+	}
+	return dimMap
+}
+
+func (e *emitter) lowerCall(finfo *check.FuncInfo, inDims []syntax.DimArg, namedDims []syntax.NamedDim, outputs []syntax.DimArg, hasArrow bool, argVals []*Val) (*Val, error) {
+	fname := finfo.Node.Name
+	dimMap := e.callAxes(finfo.InDims, inDims, namedDims)
+	outDims := make([][]string, len(outputs))
+	for i, d := range outputs {
+		outDims[i] = e.resolvePack(d)
 	}
 
+	// The native kernels have fixed ranks. Other ranks use the Tensy body.
+	packSlots := map[string][]string{}
+	for slot, axes := range dimMap {
+		if len(axes) > 1 || finfo.PackDims[slot] {
+			packSlots[slot] = axes
+		}
+	}
 	// Spatial kernels use the signature's axis order. Formal names may
 	// change without affecting the kernel or its default result axes.
 	axes := func(i int) []string { return dimMap[finfo.InDims[i]] }
 	hasOutput := finfo.ReturnShape != nil && len(finfo.ReturnShape.Axes) > 0
-	if fname == "conv" && len(finfo.InDims) == 4 && len(argVals) == 2 {
-		return e.emitNativeConv(argVals[0], argVals[1], axes(0)[0], axes(1)[0], axes(2)[0], axes(3)[0], outDims, hasArrow)
-	}
-	if fname == "blur1" && len(argVals) == 2 {
-		return e.emitNativeBlur1(argVals[0], argVals[1], dimMap)
-	}
-	if fname == "maxpool" && hasOutput && len(finfo.InDims) == 1 && len(argVals) == 1 {
-		return e.emitNativeMaxpool(argVals[0], axes(0)[0], finfo.ReturnShape.Axes[0], outDims, hasArrow)
-	}
-	if fname == "concat" && hasOutput && len(finfo.InDims) == 2 && len(argVals) == 2 {
-		return e.emitNativeConcat(argVals[0], argVals[1], axes(0)[0], axes(1)[0], finfo.ReturnShape.Axes[0], outDims, hasArrow)
-	}
-	if (fname == "upconv" && len(argVals) == 3) || (fname == "upconv_nb" && len(argVals) == 2) {
-		var bias *Val
-		if len(argVals) == 3 {
-			bias = argVals[2]
+	if len(packSlots) == 0 {
+		if fname == "conv" && len(finfo.InDims) == 4 && len(argVals) == 2 {
+			return e.emitNativeConv(argVals[0], argVals[1], axes(0)[0], axes(1)[0], axes(2)[0], axes(3)[0], outDims, hasArrow)
 		}
-		if res, ok, err := e.emitNativeUpconv(argVals[0], argVals[1], bias, axes(0), axes(1), axes(2), axes(3), finfo.ReturnShape.Axes[0], outDims, hasArrow); err != nil {
-			return nil, err
-		} else if ok {
-			return res, nil
+		if fname == "blur1" && len(argVals) == 2 {
+			return e.emitNativeBlur1(argVals[0], argVals[1], dimMap)
 		}
-	}
+		if fname == "maxpool" && hasOutput && len(finfo.InDims) == 1 && len(argVals) == 1 {
+			return e.emitNativeMaxpool(argVals[0], axes(0)[0], finfo.ReturnShape.Axes[0], outDims, hasArrow)
+		}
+		if fname == "concat" && hasOutput && len(finfo.InDims) == 2 && len(argVals) == 2 {
+			return e.emitNativeConcat(argVals[0], argVals[1], axes(0)[0], axes(1)[0], finfo.ReturnShape.Axes[0], outDims, hasArrow)
+		}
+		if (fname == "upconv" && len(argVals) == 3) || (fname == "upconv_nb" && len(argVals) == 2) {
+			var bias *Val
+			if len(argVals) == 3 {
+				bias = argVals[2]
+			}
+			if res, ok, err := e.emitNativeUpconv(argVals[0], argVals[1], bias, axes(0), axes(1), axes(2), axes(3), finfo.ReturnShape.Axes[0], outDims, hasArrow); err != nil {
+				return nil, err
+			} else if ok {
+				return res, nil
+			}
+		}
 
-	// Bind ordered axis-tuple slots declared with `[(s) ...]` in the callee signature.
-	packSlots := map[string][]string{}
-	for slot, axes := range dimMap {
-		if finfo.PackDims[slot] {
-			packSlots[slot] = axes
+	}
+	// Resolve shape-only arguments while the caller's axes are still in scope.
+	outputSizes := map[string]int64{}
+	for _, slot := range finfo.ShapeInputs {
+		for i, axis := range dimMap[slot] {
+			n, err := e.sizeOf(axis)
+			if err != nil {
+				return nil, err
+			}
+			outputSizes[fmt.Sprintf("$%s_%d", slot, i)] = n
 		}
 	}
 	savedAxisAlias := e.axisAlias
@@ -2372,7 +2676,6 @@ func (e *emitter) lowerCall(finfo *check.FuncInfo, inDims []syntax.DimArg, named
 	// Map caller axes -> callee local names (avoiding collisions with extra caller axes!).
 	// Any extra caller axis `a` gets a unique temp tag `__ext_a` inside the callee if it collides with a local dim!
 	var extraAxes []string
-	extraDims := map[string]int64{}
 	for i, ps := range finfo.ParamShapes {
 		av := argVals[i]
 		if av.Kind == "func" {
@@ -2384,12 +2687,9 @@ func (e *emitter) lowerCall(finfo *check.FuncInfo, inDims []syntax.DimArg, named
 				expSet[ca] = true
 			}
 		}
-		for j, a := range av.Axes {
-			if !expSet[a] {
-				if idxStr(extraAxes, a) < 0 {
-					extraAxes = append(extraAxes, a)
-					extraDims[a] = av.Dims[j]
-				}
+		for _, a := range av.Axes {
+			if !expSet[a] && !slices.Contains(extraAxes, a) {
+				extraAxes = append(extraAxes, a)
 			}
 		}
 	}
@@ -2423,38 +2723,49 @@ func (e *emitter) lowerCall(finfo *check.FuncInfo, inDims []syntax.DimArg, named
 			internalToExt[tag] = a
 		}
 	}
+	for slot, source := range finfo.PackSources {
+		for i := range dimMap[source] {
+			e.packMap[slot] = append(e.packMap[slot], fmt.Sprintf("$%s_%d", slot, i))
+		}
+		if !slices.Contains(finfo.ReturnShape.Axes, slot) {
+			continue
+		}
+		dimMap[slot] = savedPackMap[slot]
+		if dimMap[slot] == nil {
+			dimMap[slot] = []string{slot}
+		}
+	}
 
-	// Prepare callee argument environment: rename caller axes -> local pattern axes,
-	// flattening product dims `(a b)` -> single local dim `pa` (except pack slots which stay unflattened!).
-	prodShapes := map[string][]string{}
-	prodSizes := map[string][]int64{}
+	// Bind component names without transposing or reshaping the data.
 	subEnv := map[string]*Val{}
 	for i, p := range finfo.Node.Params {
-		ps := finfo.ParamShapes[i]
 		av := argVals[i]
 		if p.IsFnParam || av.Kind == "func" {
 			subEnv[p.Name] = av
 			continue
 		}
-		// Filter out packSlots from ps.Axes so pack constituent axes stay unflattened in `subEnv`!
-		var nonPackAxes []string
-		for _, pa := range ps.Axes {
-			if _, isPack := packSlots[pa]; !isPack {
-				nonPackAxes = append(nonPackAxes, pa)
+		names := maps.Clone(extToInternal)
+		for _, local := range finfo.ParamShapes[i].Axes {
+			if packSlots[local] == nil {
+				names[dimMap[local][0]] = local
 			}
 		}
-		subEnv[p.Name] = e.bindCalleeArg(av, nonPackAxes, dimMap, extToInternal, prodShapes, prodSizes)
+		subEnv[p.Name] = renameOuterAxes(av, names)
 	}
 
-	// Explicit output bindings may supply a fresh axis used by a comprehension.
-	outputSizes := map[string]int64{}
+	// Capture lengths supplied by the caller, never by reference values.
+	for slot := range finfo.RefInputs {
+		if n, err := e.sizeOf(dimMap[slot][0]); err == nil {
+			outputSizes[slot] = n
+		}
+	}
 	if hasArrow && finfo.ReturnShape != nil {
 		for i, axis := range finfo.ReturnShape.Axes {
 			if i >= len(outDims) || dimMap[axis] != nil {
 				continue
 			}
 			size := int64(1)
-			for _, a := range outDims[i].Expand() {
+			for _, a := range outDims[i] {
 				n, err := e.sizeOf(a)
 				if err != nil {
 					size = -1
@@ -2472,30 +2783,50 @@ func (e *emitter) lowerCall(finfo *check.FuncInfo, inDims []syntax.DimArg, named
 		return nil, err
 	}
 
-	// Map output axes back from callee local names -> caller names (using `outDims` if `->`, else `dimMap`),
-	// and unflatten any product dims!
-	ret := finfo.ReturnShape
-	outRename := map[string][]string{}
-	for local, caxes := range dimMap {
-		outRename[local] = caxes
-	}
-	if hasArrow && ret != nil {
-		for i, ra := range ret.Axes {
+	// Translate results back to the caller’s names, component by component.
+	if hasArrow && finfo.ReturnShape != nil {
+		for i, slot := range finfo.ReturnShape.Axes {
 			if i < len(outDims) {
-				outRename[ra] = outDims[i].Expand()
+				dimMap[slot] = outDims[i]
 			}
 		}
 	}
-	for slot, axes := range e.packMap {
-		targets := outRename[slot]
+	for slot, targets := range dimMap {
+		axes := e.packMap[slot]
+		if axes == nil {
+			axes = []string{slot}
+		}
 		if len(targets) != len(axes) {
-			return nil, fmt.Errorf("ordered tuple %s has %d indices, got %d output names", slot, len(axes), len(targets))
+			return nil, fmt.Errorf("index '%s' needs %d output names", slot, len(axes))
 		}
 		for i, a := range axes {
 			internalToExt[a] = targets[i]
 		}
 	}
-	return e.unbindCalleeResult(outVal, outRename, internalToExt, prodShapes, prodSizes), nil
+	return renameOuterAxes(outVal, internalToExt), nil
+}
+
+// Only outer axes cross the call boundary. Record fields may have private
+// indices with the same spelling as a function parameter.
+func renameOuterAxes(v *Val, names map[string]string) *Val {
+	if v.Kind == "tuple" {
+		out := *v
+		out.TupleVals = make([]*Val, len(v.TupleVals))
+		for i, part := range v.TupleVals {
+			out.TupleVals[i] = renameOuterAxes(part, names)
+		}
+		return &out
+	}
+	if v.Kind == "struct" {
+		outer := map[string]string{}
+		for _, a := range v.Axes {
+			if target, ok := names[a]; ok && a != target {
+				outer[a] = target
+			}
+		}
+		names = outer
+	}
+	return renameRecordAxes(v, names)
 }
 
 // Record indices form the outer part of every field's shape. Only those
@@ -2520,177 +2851,16 @@ func renameRecordAxes(v *Val, names map[string]string) *Val {
 	return &out
 }
 
-func (e *emitter) bindCalleeArg(
-	av *Val,
-	pAxes []string,
-	dimMap map[string][]string,
-	extToInternal map[string]string,
-	prodShapes map[string][]string,
-	prodSizes map[string][]int64,
-) *Val {
-	if av.Kind == "struct" {
-		names := map[string]string{}
-		for _, a := range av.Axes {
-			if tag, ok := extToInternal[a]; ok && tag != a {
-				names[a] = tag
-			}
-		}
-		for _, local := range pAxes {
-			if axes := dimMap[local]; len(axes) == 1 && axes[0] != local {
-				names[axes[0]] = local
-			}
-		}
-		return renameRecordAxes(av, names)
-	}
-
-	// Build target axis order: extra axes first, then each pattern axis (expanding product dims).
-	expSet := map[string]bool{}
-	for _, pa := range pAxes {
-		for _, ca := range dimMap[pa] {
-			expSet[ca] = true
-		}
-	}
-	var ordered []string
-	var extTags []string
-	for _, a := range av.Axes {
-		if !expSet[a] {
-			ordered = append(ordered, a)
-			if tag, ok := extToInternal[a]; ok {
-				extTags = append(extTags, tag)
-			} else {
-				extTags = append(extTags, a)
-			}
-		}
-	}
-	hasProd := false
-	for _, pa := range pAxes {
-		caxes := dimMap[pa]
-		ordered = append(ordered, caxes...)
-		if len(caxes) > 1 {
-			hasProd = true
-		}
-	}
-	if !hasProd {
-		// Layout-preserving rename: Tensy logical axes are unordered, so NEVER emit a
-		// runtime transpose just to match the callee's textual parameter axis order!
-		callerToLocal := map[string]string{}
-		for _, pa := range pAxes {
-			if caxes := dimMap[pa]; len(caxes) == 1 {
-				callerToLocal[caxes[0]] = pa
-			}
-		}
-		newAxes := make([]string, len(av.Axes))
-		for i, a := range av.Axes {
-			if pa, ok := callerToLocal[a]; ok {
-				newAxes[i] = pa
-			} else if tag, ok := extToInternal[a]; ok {
-				newAxes[i] = tag
-			} else {
-				newAxes[i] = a
-			}
-		}
-		cp := *av
-		cp.Axes = newAxes
-		return &cp
-	}
-
-	if len(ordered) == len(av.Axes) {
-		av = e.transpose(av, ordered)
-	}
-
-	// Flatten product dims into 1 axis per pattern dim.
-	newAxes := append([]string{}, extTags...)
-	newDims := make([]int64, 0, len(extTags)+len(pAxes))
-	cursor := len(extTags)
-	newDims = append(newDims, av.Dims[:cursor]...)
-	for _, pa := range pAxes {
-		caxes := dimMap[pa]
-		newAxes = append(newAxes, pa)
-		if len(caxes) == 1 {
-			newDims = append(newDims, av.Dims[cursor])
-			cursor++
-		} else {
-			pdims := append([]int64{}, av.Dims[cursor:cursor+len(caxes)]...)
-			prodShapes[pa] = append([]string{}, caxes...)
-			prodSizes[pa] = pdims
-			newDims = append(newDims, prodInt64(pdims))
-			cursor += len(caxes)
-		}
-	}
-	return e.reshape(av, newAxes, newDims)
-}
-
-func (e *emitter) unbindCalleeResult(
-	v *Val,
-	outRename map[string][]string,
-	internalToExt map[string]string,
-	prodShapes map[string][]string,
-	prodSizes map[string][]int64,
-) *Val {
-	if v.Kind == "tuple" {
-		items := make([]*Val, len(v.TupleVals))
-		for i, it := range v.TupleVals {
-			items[i] = e.unbindCalleeResult(it, outRename, internalToExt, prodShapes, prodSizes)
-		}
-		return &Val{Kind: "tuple", TupleVals: items}
-	}
-	if v.Kind == "struct" {
-		names := map[string]string{}
-		for _, a := range v.Axes {
-			if orig, ok := internalToExt[a]; ok {
-				names[a] = orig
-			} else if mapped, ok := outRename[a]; ok && len(mapped) == 1 && mapped[0] != a {
-				names[a] = mapped[0]
-			}
-		}
-		return renameRecordAxes(v, names)
-	}
-
-	var newAxes []string
-	var newDims []int64
-	needsReshape := false
-	for i, a := range v.Axes {
-		if orig, ok := internalToExt[a]; ok {
-			newAxes = append(newAxes, orig)
-			newDims = append(newDims, v.Dims[i])
-		} else if pdims, ok := prodSizes[a]; ok {
-			newAxes = append(newAxes, prodShapes[a]...)
-			newDims = append(newDims, pdims...)
-			needsReshape = true
-		} else if mapped, ok := outRename[a]; ok {
-			newAxes = append(newAxes, mapped...)
-			if len(mapped) == 1 {
-				newDims = append(newDims, v.Dims[i])
-			} else {
-				needsReshape = true
-				for _, ma := range mapped {
-					sz, _ := e.sizeOf(ma)
-					newDims = append(newDims, sz)
-				}
-			}
-		} else {
-			newAxes = append(newAxes, a)
-			newDims = append(newDims, v.Dims[i])
-		}
-	}
-	if needsReshape {
-		return e.reshape(v, newAxes, newDims)
-	}
-	cp := *v
-	cp.Axes = newAxes
-	return &cp
-}
-
 // ---- Native spatial kernels ----
 
-func (e *emitter) emitNativeConv(x, w *Val, pAx, cAx, uAx, dAx string, outDims []syntax.DimArg, hasArrow bool) (*Val, error) {
+func (e *emitter) emitNativeConv(x, w *Val, pAx, cAx, uAx, dAx string, outDims [][]string, hasArrow bool) (*Val, error) {
 	outP, outD := pAx, dAx
 	if hasArrow {
 		if len(outDims) >= 1 {
-			outP = outDims[0].Expand()[0]
+			outP = outDims[0][0]
 		}
 		if len(outDims) >= 2 {
-			outD = outDims[1].Expand()[0]
+			outD = outDims[1][0]
 		}
 	}
 	var batchAxes []string
@@ -2916,9 +3086,9 @@ func (e *emitter) emitScalarIf(cond *Val, thenExpr, elseExpr syntax.Expr, env ma
 	return rebuild(tv, &cur), nil
 }
 
-func (e *emitter) emitNativeMaxpool(y *Val, iAx, oAx string, outDims []syntax.DimArg, hasArrow bool) (*Val, error) {
+func (e *emitter) emitNativeMaxpool(y *Val, iAx, oAx string, outDims [][]string, hasArrow bool) (*Val, error) {
 	if hasArrow && len(outDims) >= 1 {
-		oAx = outDims[0].Expand()[0]
+		oAx = outDims[0][0]
 	}
 	var batchAxes []string
 	var batchDims []int64
@@ -2949,9 +3119,9 @@ func (e *emitter) emitNativeMaxpool(y *Val, iAx, oAx string, outDims []syntax.Di
 	return e.reshape(out2, append(append([]string{}, batchAxes...), oAx), append(append([]int64{}, batchDims...), oSz)), nil
 }
 
-func (e *emitter) emitNativeConcat(x, y *Val, pAx, qAx, rAx string, outDims []syntax.DimArg, hasArrow bool) (*Val, error) {
+func (e *emitter) emitNativeConcat(x, y *Val, pAx, qAx, rAx string, outDims [][]string, hasArrow bool) (*Val, error) {
 	if hasArrow && len(outDims) >= 1 {
-		rAx = outDims[0].Expand()[0]
+		rAx = outDims[0][0]
 	}
 	var otherAxes []string
 	var otherDims []int64
@@ -2984,7 +3154,7 @@ func (e *emitter) emitNativeConcat(x, y *Val, pAx, qAx, rAx string, outDims []sy
 
 // emitNativeUpconv lowers `upconv(x[p c ...], w[r c c'], b[c']) -> [p' c' ...]` and `upconv_nb`
 // to a single `dot_general` contracting `c` followed by a zero-copy `reshape` fusing `(o, r) -> q`.
-func (e *emitter) emitNativeUpconv(x, w, b *Val, oAxes, cAxes, rAxes, dAxes []string, qAx string, outDims []syntax.DimArg, hasArrow bool) (*Val, bool, error) {
+func (e *emitter) emitNativeUpconv(x, w, b *Val, oAxes, cAxes, rAxes, dAxes []string, qAx string, outDims [][]string, hasArrow bool) (*Val, bool, error) {
 	if len(oAxes) != 1 || len(cAxes) != 1 || len(rAxes) != 1 || len(dAxes) != 1 {
 		return nil, false, nil
 	}
@@ -2993,14 +3163,14 @@ func (e *emitter) emitNativeUpconv(x, w, b *Val, oAxes, cAxes, rAxes, dAxes []st
 		return nil, false, nil
 	}
 	if hasArrow && len(outDims) >= 1 {
-		exp := outDims[0].Expand()
+		exp := outDims[0]
 		if len(exp) != 1 {
 			return nil, false, nil
 		}
 		qAx = exp[0]
 	}
 	if hasArrow && len(outDims) >= 2 {
-		exp := outDims[1].Expand()
+		exp := outDims[1]
 		if len(exp) == 1 {
 			dAx = exp[0]
 		}

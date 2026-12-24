@@ -2,6 +2,7 @@ package pjrt
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"tensy/check"
@@ -237,5 +238,54 @@ func checkMix(t *testing.T, src, fn string) {
 		if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 			t.Errorf("field %d got %v want %v", i, got, want)
 		}
+	}
+}
+
+func TestIndexAndPredicateReductions(t *testing.T) {
+	an := check.Analyze([]check.SourceFile{{Path: "reduce.tensy", Src: `stats(x[b i])
+    lo = argmin{i} x
+    hi = argmax{i} x
+    some = any{i} (x > 0)
+    every = all{i} (x > 0)
+    lo, hi, x[i=hi], 2 if every else (1 if some else 0)
+`}})
+	if len(an.Diags) > 0 {
+		t.Fatal(an.Diags)
+	}
+	mod, err := stablehlo.Compile(an, "stats", stablehlo.Options{Dims: map[string]int64{"b": 3, "i": 3}, FloatDType: "f64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient("cpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Destroy()
+	exe, err := CompileStableHLO(client, mod.MLIR)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, mod.MLIR)
+	}
+	defer exe.Destroy()
+	input, err := ArrayToBufferF64(client, []float64{-1, 3, 3, 4, 2, 2, -2, -4, 0}, 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Destroy()
+	out, err := exe.Execute(input).Done()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range out {
+		defer b.Destroy()
+	}
+	for i, want := range map[int][]int64{0: {0, 1, 1}, 1: {1, 0, 2}, 3: {1, 2, 0}} {
+		got, _, err := BufferToArrayI64(out[i])
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("output %d: %v %v, want %v", i, got, err, want)
+		}
+	}
+	got, _, err := BufferToArrayF64(out[2])
+	if err != nil || !slices.Equal(got, []float64{3, 4, 0}) {
+		t.Fatalf("gather: %v %v", got, err)
 	}
 }

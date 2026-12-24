@@ -95,6 +95,24 @@ func TestLintNaming(t *testing.T) {
 	}
 }
 
+func TestStatementTuples(t *testing.T) {
+	in := `pair(x, y) = (x, y)
+f(x[i], y)
+    (a, b) = pair(x, y)
+    (a, b) = (b, a)
+    (|i|, g((a, b)), (a, b) if y else (b, a),)  # result
+`
+	want := `pair(x, y) = x, y
+f(x[i], y)
+    a, b = pair(x, y)
+    a, b = b, a
+    i, g((a, b)), (a, b) if y else (b, a)  # result
+`
+	if got := Source(in); got != want || Source(got) != got {
+		t.Fatalf("unexpected tuple formatting:\n%s", got)
+	}
+}
+
 func TestLexicalSizeBars(t *testing.T) {
 	in := `f(x[i j], k)
     assert |i| ≥ 0  # |i|

@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from functools import cached_property
+from functools import cached_property, partial
 from dataclasses import dataclass, field, replace
 from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import ast as A
 from .extents import ExtentScope
-from .parser import ParseError, parse
+from .parser import INDEX_REDUCTIONS, PREDICATE_REDUCTIONS, REDUCTION_OPS, ParseError, parse
+from .ranges import ONE, add, always_outside, value_range
 
 BUILTIN_SCALAR_FNS = {
     "exp", "log", "sqrt", "sin", "cos", "tan", "tanh", "abs", "erf",
     "floor", "ceil", "round", "sign", "stopgrad",
 }
-BUILTIN_REDUCE_FNS = {"sum", "prod", "mean", "max", "min", "lse", "var"}
+BUILTIN_REDUCE_FNS = REDUCTION_OPS
 PRIMITIVE_TYPES = {
     "float",
     "int", "bool",
@@ -31,6 +32,13 @@ class Shape:
 
     # Substitutions belong to this value, never to the shared declaration.
     field_renames: Tuple[Tuple[str, str], ...] = ()
+    pack: str = ""  # one value per member of this ordered index tuple
+
+    def at_step(self, steps):
+        """A bare read in an ordered loop selects the current step."""
+        if not steps or not any(a in steps for a in self.axes):
+            return self
+        return replace(self, axes=tuple(a for a in self.axes if a not in steps))
 
     def as_field(self, renames, types):
         if not renames:
@@ -64,9 +72,10 @@ class Shape:
         if self.sub_shapes is not None:
             return "(" + ", ".join(s.format() for s in self.sub_shapes) + ")"
         ax_list = ["_" if a.startswith("$") else a for a in self.axes] + (["..."] if self.has_ellipsis else [])
+        elem = f"({self.elem} for each index in {self.pack})" if self.pack else self.elem
         if not ax_list:
-            return self.elem
-        return "[" + " ".join(ax_list) + "]" + self.elem
+            return elem
+        return "[" + " ".join(ax_list) + "]" + elem
 
 
 @dataclass(frozen=True)
@@ -83,12 +92,19 @@ class Diag:
 class FuncInfo:
     path: str
     node: A.FuncDef
-    in_dims: List[str]                  # ordered local dim params (first appearance)
+    in_dims: List[str]                  # parameter axes, reference targets, then caller-supplied tuples
     param_shapes: List[Tuple[Tuple[str, ...], bool, str]]  # (axes, has_ellipsis, elem)
+    ref_inputs: Dict[str, int] = field(default_factory=dict)  # reference-only index -> first argument
     pack_dims: Set[str] = field(default_factory=set)
+    shape_inputs: Tuple[str, ...] = ()  # ordered tuples supplied by the caller without a value argument
+    pack_sources: Dict[str, str] = field(default_factory=dict)  # computed tuple -> input supplying its arity
+    single_dims: Dict[str, str] = field(default_factory=dict)  # slot -> first scalar use
+    equal_arities: Set[Tuple[Tuple[str, ...], Tuple[str, ...]]] = field(default_factory=set)
     param_domains: Dict[str, str] = field(default_factory=dict)
     return_shape: Optional[Shape] = None
     local_shapes: Dict[str, Shape] = field(default_factory=dict)
+    # At a unique read, retain the definition visible there, even across rebinding.
+    single_use_defs: Dict[str, Optional[A.AssignStmt]] = field(default_factory=dict)
     extent_axes: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
     index_bindings: Dict[str, A.IndexExpr] = field(default_factory=dict)
     slice_names: Dict[int, Dict[str, str]] = field(default_factory=dict)
@@ -99,9 +115,16 @@ class FuncInfo:
     scan_axes: Dict[A.Span, Tuple[str, ...]] = field(default_factory=dict)
     resized_from: Dict[str, Set[str]] = field(default_factory=dict)
 
+    def signature_axes(self, axes):
+        return tuple(f"({a})" if a in self.pack_dims else a for a in axes)
+
+    def require_single(self, axis, reason):
+        if axis in self.in_dims and axis not in self.pack_dims:
+            self.single_dims.setdefault(axis, reason)
+
 
 @dataclass
-class ReductionCall:
+class IndexCall:
     caller: Optional[FuncInfo]
     callee: FuncInfo
     mapping: Dict[str, List[str]]
@@ -159,7 +182,7 @@ class Analysis:
     globals_: Dict[str, Shape]          # merged top-level tensor/constant shapes (convenience)
     globals_by_file: Dict[str, Dict[str, Shape]]  # path -> top-level tensor/constant shapes
     defs_by_file: Dict[str, Dict[str, Tuple[A.Stmt, str]]]  # path -> name -> (stmt, kind)
-    expr_shapes: Dict[int, Shape]       # id(expr) -> inferred Shape
+    expr_shapes: Dict[int, Shape]       # id(expression or carry binding) -> inferred Shape
     step_axes: Dict[int, Tuple[str, ...]] = field(default_factory=dict)
     vector_shapes: Dict[int, Shape] = field(default_factory=dict)
     numeric: Dict[str, str] = field(default_factory=dict)
@@ -191,8 +214,8 @@ class Analysis:
         check._file_parents[info.path].update(dependencies)
         # Inference may insert broadcasts. Only the new entry owns these edits.
         check._register_func(info.path, deepcopy(info.node))
-        check._check_func(check.funcs[name], True)
-        check._check_reduction_calls()
+        check._check_func(check.funcs[name])
+        check._check_index_calls()
         return replace(self, funcs=check.funcs, diags=check.diags,
                        expr_shapes=self.expr_shapes | check.expr_shapes | check._local,
                        vector_shapes=self.vector_shapes | {k: check.expr_shapes[k] for k in check._local},
@@ -220,6 +243,22 @@ def _ix_target(elem: str) -> Optional[str]:
     if elem.startswith("&") and len(elem) > 1:
         return elem[1:]
     return None
+
+
+## Arithmetic reads a boolean as 0 or 1 and a reference as its position.
+def number_elem(elem: str) -> str:
+    return "int" if elem == "bool" or elem.startswith("&") else elem
+
+
+## The element type of a value that can come from either operand.
+def join_elem(types, a: str, b: str) -> str:
+    if a == b or a in types:
+        return a
+    if b in types:
+        return b
+    if "float" in (a, b):
+        return "float"
+    return "int" if "int" in (number_elem(a), number_elem(b)) else a
 
 
 def _collect_inline_domains(spec: Optional[A.AxisSpec]) -> Dict[str, str]:
@@ -337,24 +376,32 @@ class Checker:
         self.defs_by_file: Dict[str, Dict[str, Tuple[A.Stmt, str]]] = {}
         self.expr_shapes: Dict[int, Shape] = {}
         self._cur_local_dims: Set[str] = set()
+        self._cur_local_domains: Dict[str, str] = {}
+        self._cur_nested_locals: Dict[str, Shape] = {}
         self._cur_local_sizes: Dict[str, int] = {}
+        self._ranges: Dict[str, Optional[tuple]] = {}   # local integer -> its symbolic range
         self._cur_local_vars: Set[str] = set()
         self._extents = ExtentScope([])
         self._parents: Dict[str, Tuple[str, ...]] = {}
         self.extent_defs: Dict[Tuple[str, str], List[ExtentBinding]] = {}
         self._file_parents: Dict[str, Dict[str, Tuple[str, ...]]] = {}
         self._bound = frozenset()
+        self._implied: Dict[str, str] = {}   # unbound parent -> bound child
         self._local = {}
         self._steps = ()
         self.step_axes = {}
         self._dependent_data = False
         self._current_func: Optional[FuncInfo] = None
-        self._reduction_calls: List[ReductionCall] = []
+        self._cur_pack_dims = set()
+        self._index_calls: List[IndexCall] = []
         self.implicit_calls = {}
         self.slice_origins = {}
 
     def error(self, path: str, span: A.Span, msg: str) -> None:
-        self.diags.append(Diag(path, span.line, span.col, span.end_col, "error", msg))
+        diag = Diag(path, span.line, span.col, span.end_col, "error", msg)
+        # Inserting a missing broadcast infers a reduction body twice.
+        if diag not in self.diags:
+            self.diags.append(diag)
 
     def warning(self, path: str, span: A.Span, msg: str) -> None:
         self.diags.append(Diag(path, span.line, span.col, span.end_col, "warning", msg))
@@ -379,19 +426,35 @@ class Checker:
             self._declare_extents(prog.stmts, self.globals_by_file[prog.path], prog.path, True)
             self._file_parents[prog.path] = self._parents
 
-        # Pass 2: infer function bodies (2 passes so forward-referenced helpers resolve).
-        for _ in range(2):
-            for info in self.funcs.values():
-                self._check_func(info, emit_errors=False)
-        for alias in self.func_aliases.values():
-            self._validate_func_alias(alias)
-        for info in self.funcs.values():
-            self._check_func(info, emit_errors=True)
+        # Check helpers before callers, leaving declaration order intact for tooling.
+        done, active = set(), set()
 
+        def visit(info):
+            key = info.node.name
+            if key in done:
+                return
+            if key in active:
+                # A recursive edge needs a provisional result before the caller runs.
+                self._check_func(info, emit_errors=False)
+                return
+            active.add(key)
+            for name in info.node.callees:
+                alias = self._resolve_func_alias(name) if name in self.func_aliases else None
+                callee = alias[0] if alias else self.funcs.get(name)
+                if callee:
+                    visit(callee)
+            active.remove(key)
+            self._check_func(info)
+            done.add(key)
+
+        for info in self.funcs.values():
+            visit(info)
         # Pass 3: infer remaining top-level assignments & expressions.
         for prog in self.programs:
             self._check_top_stmts(prog)
-        self._check_reduction_calls()
+        self._check_index_calls()
+        for alias in self.func_aliases.values():
+            self._validate_func_alias(alias)
 
         # Dependency checks need the full axes through the last pass. Publish
         # the local view and retain only the differences for vectorized lowering.
@@ -552,7 +615,7 @@ class Checker:
     def _domain_of(self, ax: str, path: str) -> str:
         if ax.startswith("$"):
             ax = ax[1:].split("@")[0]
-        loc = getattr(self, "_cur_local_domains", {})
+        loc = self._cur_local_domains
         if ax in loc and loc[ax]:
             return loc[ax]
         fdoms = self.domains_by_file.get(path, {})
@@ -573,6 +636,21 @@ class Checker:
             return self._cur_local_sizes[axis]
         fsizes = self.domain_sizes_by_file.get(path, {})
         return fsizes.get(axis)
+
+    def _range(self, expr, path):
+        return value_range(expr, partial(self._length_bound, path=path), self._ranges)
+
+    def _length_bound(self, name, path):
+        known = self._size_of_axis(name, path)
+        if known is not None:
+            return {"": known}
+        return {name: 1} if name in self._cur_local_dims or name in self.domains_by_file[path] else None
+
+    def _check_inside(self, expr, axis, path, span):
+        """Reject a position that misses `axis` for every length."""
+        size = self._size_of_axis(axis, path)
+        if always_outside(self._range(expr, path), {axis: 1} if size is None else {"": size}):
+            self.error(path, span, f"index for '{axis}' is always out of bounds")
 
     def _resolve_func_alias(
         self, name: str
@@ -604,6 +682,10 @@ class Checker:
             self.error(alias.path, alias.node.span, f"alias '{alias.name}' targets unknown function '{alias.target_fn}'")
             return
         finfo, in_dims, named_dims, out_dims = resolved
+        bound = dict(zip(finfo.in_dims, in_dims))
+        bound.update(named_dims)
+        for slot, arg in bound.items():
+            self._check_index_arg(finfo, slot, _expand_dim_arg(arg), None, alias.path, arg.span)
         if in_dims and len(in_dims) != len(finfo.in_dims) and not named_dims:
             self.error(
                 alias.path,
@@ -649,20 +731,40 @@ class Checker:
                 if a not in seen:
                     seen.add(a)
                     in_dims.append(a)
+        # Shape indices supply their own lengths. An &a without an [a] still
+        # binds a, but its identity comes from the reference at the call site.
+        ref_inputs = {}
+        for i, (_, _, elem) in enumerate(param_shapes):
+            target = _ix_target(elem)
+            if target and target not in seen:
+                ref_inputs.setdefault(target, i)
+        in_dims.extend(ref_inputs)
         ret_shape: Optional[Shape] = None
+        shape_inputs = ()
         if stmt.return_type is not None:
             ret_shape, _ = _type_to_shape(stmt.return_type)
+            # A result tuple can compute its own lengths or request them explicitly.
+            declared = _collect_pack_dims(stmt.return_type.shape) - set(in_dims)
+            local = {a for st in stmt.body if isinstance(st, A.DomainDecl) and st.size_expr for a in st.names}
+            shape_inputs = tuple(a for a in ret_shape.axes if a in declared and a not in local)
+            pack_dims.update(declared)
+            in_dims.extend(shape_inputs)
         self.funcs[stmt.name] = FuncInfo(
             path=path,
             node=stmt,
             in_dims=in_dims,
             param_shapes=param_shapes,
+            ref_inputs=ref_inputs,
             pack_dims=pack_dims,
+            shape_inputs=shape_inputs,
             param_domains=param_domains,
             return_shape=ret_shape,
         )
+        for _, _, elem in param_shapes:
+            if target := _ix_target(elem):
+                self.funcs[stmt.name].require_single(target, "a reference target")
 
-    def _check_func(self, info: FuncInfo, emit_errors: bool) -> None:
+    def _check_func(self, info: FuncInfo, emit_errors=True) -> None:
         self._current_func = info
         env: Dict[str, Shape] = {}
         for p, (axes, has_ell, elem) in zip(info.node.params, info.param_shapes):
@@ -671,26 +773,26 @@ class Checker:
             else:
                 env[p.name] = Shape(axes, elem, has_ellipsis=has_ell)
         local_dims: Set[str] = set(info.in_dims)
-        for _axes, _has_ell, elem in info.param_shapes:
-            ix_ax = _ix_target(elem)
-            if ix_ax is not None:
-                local_dims.add(ix_ax)
+        local_dims.update(p.name for p in info.node.params if p.is_length)
         local_domains: Dict[str, str] = dict(info.param_domains)
         local_sizes: Dict[str, int] = {}
+        needs_discovery = info.node.forward_reads
         if info.node.return_type is not None:
             rsh, _ = _type_to_shape(info.node.return_type)
             local_dims.update(rsh.axes)
         for stmt in info.node.body:
             if isinstance(stmt, A.DomainDecl):
+                needs_discovery |= stmt.size_expr is not None
                 dom_name = stmt.domain.id if isinstance(stmt.domain, A.Name) else ""
                 lit = _eval_const_domain_size(stmt.size_expr) if stmt.size_expr is not None else None
                 for ax in stmt.names:
+                    if emit_errors and stmt.size_expr is not None and ax in info.in_dims:
+                        self.error(info.path, stmt.span, f"cannot rebind input index '{ax}'")
                     local_dims.add(ax)
                     if dom_name:
                         local_domains[ax] = dom_name
                     if lit is not None:
                         local_sizes[ax] = lit
-        self._cur_local_dims = local_dims
         self._cur_local_domains = local_domains
         self._cur_pack_dims = set(info.pack_dims)
         self._cur_local_sizes = local_sizes
@@ -701,13 +803,17 @@ class Checker:
         }
         self._cur_nested_locals: Dict[str, Shape] = {}
 
-        # Fixed-point pass over body statements (handles recurrences like xp/xl, pp/p).
-        last_shape: Optional[Shape] = None
-        for pass_idx in range(3):
-            report = emit_errors and (pass_idx == 2)
+        # Length expressions run before the body, so even an earlier assignment
+        # can be a forward read there. Ordinary straight-line code needs one pass.
+        remaining = len(self._cur_local_vars)
+        report = emit_errors and not (remaining and needs_discovery)
+        while True:
+            info.single_use_defs.clear()
             info.index_bindings.clear()
             info.slice_names.clear()
             info.scan_axes.clear()
+            self._cur_local_dims = local_dims.copy()
+            self._ranges = {}
             self._extents = self._extent_scope(info.node.body, info.path, report)
             self._parents = dict(self._file_parents[info.path])
             self._dependent_data = False
@@ -719,9 +825,7 @@ class Checker:
                 if isinstance(stmt, A.AssignStmt):
                     if self._bind_index_value(stmt, env, info, report):
                         continue
-                    val_sh = self._infer_expr(stmt.value, env, info.path, report)
-                    for binding in _lhs_names(stmt.target):
-                        self._extents.versions[binding] = stmt.span.line
+                    val_sh = self._infer_assignment(stmt, env, info.path, report)
                     if isinstance(stmt.target, A.TupleExpr) and val_sh and (parts := val_sh.tuple_parts()):
                         if report and len(parts) != len(stmt.target.items):
                             self.error(info.path, stmt.span, "tuple assignment arity mismatch")
@@ -729,13 +833,14 @@ class Checker:
                             nm = _lhs_name(t_item)
                             if nm:
                                 env[nm] = sub_sh
+                                self._ranges[nm] = None
                         continue
                     name = _lhs_name(stmt.target)
                     lhs_ax = _lhs_axes(stmt.target)
+                    self._ranges[name] = None if lhs_ax else self._range(stmt.value, info.path)
                     if name and val_sh is not None:
                         axes = _dedup(lhs_ax + val_sh.axes) if lhs_ax else val_sh.axes
                         env[name] = replace(val_sh, axes=axes)
-                        self._cur_local_dims.update(axes)
                     elif name and lhs_ax and name not in env:
                         env[name] = Shape(lhs_ax, "float")
                 elif isinstance(stmt, A.TypeDecl):
@@ -755,6 +860,12 @@ class Checker:
                         self._infer_expr(stmt.cond, env, info.path, report)
                 elif isinstance(stmt, A.ExprStmt):
                     last_shape = self._infer_expr(stmt.expr, env, info.path, report)
+                    if report and info.node.return_type and (target := _ix_target(_type_to_shape(info.node.return_type)[0].elem)):
+                        self._check_inside(stmt.expr, target, info.path, stmt.expr.span)
+            if report or not emit_errors:
+                break
+            remaining -= 1
+            report = not remaining or all(env.get(name) == shape for name, shape in self._extents.early_reads.items())
 
         nested_locals = self._cur_nested_locals
         self._cur_local_dims = set()
@@ -764,12 +875,16 @@ class Checker:
         self._cur_local_vars = set()
         self._cur_nested_locals = {}
         info.local_shapes = {**nested_locals, **env}
+        if emit_errors and last_shape and last_shape.pack:
+            self.error(info.path, info.node.span, "consume tuple components before returning a tensor")
         if info.node.return_type is not None:
             ret_sh, _ = _type_to_shape(info.node.return_type)
             if last_shape is not None and last_shape.has_ellipsis and not ret_sh.has_ellipsis and ret_sh.sub_shapes is None:
                 ret_sh = Shape(ret_sh.axes, ret_sh.elem, has_ellipsis=True)
-            if emit_errors and last_shape and ret_sh.elem in self.numeric and ret_sh.elem != last_shape.elem:
-                self.error(info.path, info.node.span, f"expected {ret_sh.elem}, got {last_shape.elem}")
+            if emit_errors and last_shape and not last_shape.sub_shapes and (
+                    not self._holds(ret_sh.elem, last_shape.elem)
+                    or not last_shape.has_anonymous() and set(ret_sh.axes) != set(last_shape.axes)):
+                self.error(info.path, info.node.span, f"expected {ret_sh.format()}, got {last_shape.format()}")
             if last_shape and last_shape.elem == ret_sh.elem and last_shape.field_renames:
                 ret_sh = replace(ret_sh, field_renames=last_shape.field_renames)
             info.return_shape = ret_sh
@@ -791,7 +906,10 @@ class Checker:
                 info.result_names = {a: b for a, b in zip(last_shape.axes, target.axes) if a.startswith("$")}
             elif emit_errors:
                 self.error(info.path, info.node.span, "anonymous slice axes need fresh names in the return type or an explicit rename")
-        self._check_parents(info.return_shape, info.path, info.node.span, emit_errors)
+        # A reduction or call already checked the same result at its own location.
+        if info.return_shape and (info.return_shape != last_shape or
+                                  not self._needs_parent_check(self._extents.result, last_shape)):
+            self._check_parents(info.return_shape, info.path, info.node.span, emit_errors)
         self._current_func = None
         # Only selected roots take part in packing. Other independent
         # dimensions stay dense unless they are parents of a packed axis.
@@ -816,9 +934,7 @@ class Checker:
                 name = _lhs_name(stmt.target)
                 if name and name in self.func_aliases:
                     continue
-                sh = self._infer_expr(stmt.value, env, prog.path, emit_errors=True)
-                if name:
-                    self._extents.versions[name] = stmt.span.line
+                sh = self._infer_assignment(stmt, env, prog.path, True)
                 lhs_ax = _lhs_axes(stmt.target)
                 if name and sh is not None:
                     axes = _dedup(lhs_ax + sh.axes) if lhs_ax else sh.axes
@@ -867,12 +983,19 @@ class Checker:
                     sites.setdefault(name, site)
             if sh is None:
                 continue
-            coord = isinstance(expr, A.Name) and expr.id not in env and expr.id not in self.globals_by_file[path]
+            coord = isinstance(expr, A.Coordinate)
             if sh.elem != "int" or (coord and sh.axes):
                 if report:
                     self.error(path, expr.span, "extent must be an int scalar or tensor of lengths, not a coordinate")
                 continue
             for name in names:
+                fn = self._current_func
+                if fn and name not in fn.in_dims and (sh.pack or name in fn.pack_dims):
+                    if not sh.pack or sh.axes or sh.has_ellipsis:
+                        if report:
+                            self.error(path, expr.span, f"expected one integer length per index in '({name})'")
+                        continue
+                    self._derive_pack(name, sh.pack)
                 if report and name in self._parents and set(self._parents[name]) != set(sh.axes):
                     self.error(path, expr.span, f"bound for '{name}' disagrees with its declared extent shape")
                 if sh.axes:
@@ -898,6 +1021,11 @@ class Checker:
             self._extents.reported_cycles.update(cycle)
             self.error(path, span, "cyclic extent dependency " + " → ".join(cycle))
         return bool(cycle)
+
+    def _needs_parent_check(self, expr, shape):
+        return isinstance(expr, (A.ReduceExpr, A.Contract, A.AxisOp, A.CallExpr, A.Typed, A.Broadcast)) or (
+            shape.elem in self.types and isinstance(expr, (A.StructLit, A.Binary, A.IfExpr, A.IndexExpr))
+        )
 
     def _check_parents(self, shape: Optional[Shape], path: str, span: A.Span, report: bool,
                        seen=frozenset()) -> None:
@@ -925,7 +1053,8 @@ class Checker:
                 if axis in shape.axes:
                     self._dependent_data = True
                 if report and parent not in shape.axes and parent not in self._steps:
-                    self.error(path, span, f"index '{axis}' requires parent '{parent}' in {shape.format()}")
+                    self.error(path, span, f"index '{axis}' requires parent '{parent}' in {shape.format()}. "
+                               f"The length of '{axis}' depends on '{parent}'.")
 
     def _rename_dependencies(self, expr: A.AxisOp, path: str, report: bool) -> None:
         # Compose the gather with the renames before publishing any new bindings.
@@ -973,6 +1102,32 @@ class Checker:
             if report:
                 self._check_cycle(dest, path, expr.span)
 
+    def _reduction_elem(self, op, base, axes, path, span, report):
+        elem = base.elem
+        if op in INDEX_REDUCTIONS:
+            if len(axes) != 1 or axes[0] not in base.axes or axes[0] == "*":
+                if report:
+                    self.error(path, span, f"{op} requires exactly one index of its operand")
+                return "int"
+            if self._current_func:
+                self._current_func.require_single(axes[0], op)
+                if report and axes[0] in self._cur_pack_dims:
+                    self.error(path, span, f"{op} requires exactly one index of its operand")
+            if report and self.numeric.get(elem, elem) not in ("int", "float"):
+                self.error(path, span, f"{op} requires numeric values, got {elem}")
+            return "&" + axes[0]
+        if elem in self.types:
+            if report and op in BUILTIN_REDUCE_FNS and op not in self.funcs:
+                self._check_record_op(op, elem, "", path, span)
+            return elem
+        if op in PREDICATE_REDUCTIONS:
+            if report:
+                self._need_bool(op, elem, path, span)
+            return "bool"
+        if op in ("max", "min") and elem.startswith("&"):
+            return elem
+        return "float" if op in ("mean", "lse", "var") else number_elem(elem)
+
     def _reduction(self, removed: Sequence[str], result: Shape, report: bool) -> Shape:
         fn = self._current_func
         if report and fn:
@@ -981,22 +1136,37 @@ class Checker:
                                  for child in kept if child == "..." or child in fn.in_dims)
         return result
 
-    def _check_reduction_calls(self) -> None:
+    def _check_index_arg(self, callee, slot, axes, caller, path, span):
+        reason = callee.single_dims.get(slot)
+        if reason and (len(axes) != 1 or (caller and axes[0] in caller.pack_dims)):
+            self.error(path, span, f"'{callee.node.name}': '{slot}' requires a single index "
+                       f"for {reason}, got ({' '.join(axes)}). Use ravel for a linear sequence")
+
+    def _check_index_calls(self) -> None:
         # Compose requirements through wrappers, including forward references.
-        # The finite set of input pairs only grows, even for recursive calls.
+        # The sets of single indices and reduction pairs only grow.
         changed = True
         while changed:
             changed = False
-            for call in self._reduction_calls:
+            for call in self._index_calls:
                 fn = call.caller
                 if not fn:
                     continue
-                before = len(fn.reductions)
+                before = len(fn.single_dims) + len(fn.reductions)
+                for slot in call.callee.in_dims:
+                    axes = call.mapping[slot]
+                    if slot in call.callee.pack_dims:
+                        for a in axes:
+                            fn.require_single(a, "an ordered tuple component")
+                    elif len(axes) == 1 and slot in call.callee.single_dims:
+                        fn.require_single(axes[0], call.callee.single_dims[slot])
                 fn.reductions.update((p, child) for p, child in call.mapped()
                                      if p in fn.in_dims and (child == "..." or child in fn.in_dims))
-                changed |= before != len(fn.reductions)
+                changed |= before != len(fn.single_dims) + len(fn.reductions)
 
-        for call in self._reduction_calls:
+        for call in self._index_calls:
+            for slot in call.callee.single_dims:
+                self._check_index_arg(call.callee, slot, call.mapping[slot], call.caller, call.path, call.expr.span)
             if not call.parents:
                 continue
             result = self.expr_shapes.get(id(call.expr))
@@ -1010,11 +1180,8 @@ class Checker:
 
     def _check_ix(self, axis: str, elem: str, path: str, span: A.Span) -> None:
         target = _ix_target(elem)
-        if not target or target == axis:
-            return
-        if (target in self._parents or axis in self._parents
-                or any(target in ps or axis in ps for ps in self._parents.values())):
-            self.error(path, span, f"expected &{axis}, got {elem} with a different extent binding")
+        if target and target != axis:
+            self.error(path, span, f"expected &{axis}, got {elem}. A reference selects only from the index it names")
 
     # ---- expression inference ----
 
@@ -1139,60 +1306,89 @@ class Checker:
         elem = f"&{names[target]}" if target in names else shape.elem
         return replace(shape, axes=axes, elem=elem, field_renames=tuple(fields.items()))
 
-    def _step_signature(self, loop):
-        """A direct step's declared input and result give ordered carry slots."""
-        if loop.mode != "index" or len(loop.binds) != 1 or len(loop.body) != 1:
-            return None
-        stmt = loop.body[0]
-        call = stmt.expr if isinstance(stmt, A.ExprStmt) else None
-        if not isinstance(call, A.CallExpr) or not isinstance(call.callee, A.Name):
-            return None
-        fn = self.funcs.get(call.callee.id)
+    def _bind_result_axes(self, shape, value, path, report):
+        # Only outer indices enter the scope. Record fields retain private indices.
+        for part in shape.sub_shapes or (shape,):
+            for axis in part.axes:
+                if axis in self._cur_local_dims or axis.startswith("$"):
+                    continue
+                self._cur_local_dims.add(axis)
+                if not report or axis in self._parents or axis in self.domains_by_file[path]:
+                    continue
+                # Navigate to the explicit name if present, otherwise the producing expression.
+                site = None
+                if isinstance(value, A.CallExpr) and isinstance(value.callee, A.DimBind):
+                    site = next((d.span for d in value.callee.out_dims or () if d.name == axis), None)
+                elif isinstance(value, A.AxisOp):
+                    site = next((op.target.span for op in value.ops if op.target.name == axis), None)
+                binding = ExtentBinding(self._extents.location, site or value.span, (), inferred=site is None)
+                self.extent_defs.setdefault((path, axis), []).append(binding)
+
+    def _infer_assignment(self, stmt: A.AssignStmt, env, path, report) -> Optional[Shape]:
+        # The RHS sees the previous binding. Subsequent gathers identify this assignment.
+        shape = self._infer_expr(stmt.value, env, path, report)
+        if shape and self._current_func:
+            self._bind_result_axes(shape, stmt.value, path, report)
+        # Typed scalar assignments also produce a size declaration, checked above.
+        declared = isinstance(stmt.value, A.Typed) and not stmt.value.ty.shape
+        for name in _lhs_names(stmt.target):
+            if report and not declared and self._current_func and name in self._current_func.in_dims:
+                self.error(path, stmt.span, f"cannot rebind input index '{name}'")
+            self._extents.assignments[name] = stmt
+        return shape
+
+    def _fixed_result(self, callee) -> Optional[FuncInfo]:
+        fn = self.funcs.get(callee.id) if isinstance(callee, A.Name) else None
         if (not fn or fn.pack_dims or not fn.node.return_type or not fn.return_shape
                 or fn.return_shape.has_ellipsis or fn.return_shape.sub_shapes):
             return None
+        return fn
+
+    def _step_signature(self, loop: A.LoopExpr) -> Tuple[Optional[FuncInfo], Optional[Tuple[str, ...]]]:
+        """A direct step's declared input and result give ordered carry slots."""
+        if loop.mode != "index" or len(loop.binds) != 1 or len(loop.body) != 1:
+            return None, None
+        stmt = loop.body[0]
+        call = stmt.expr if isinstance(stmt, A.ExprStmt) else None
+        fn = self._fixed_result(call.callee) if isinstance(call, A.CallExpr) else None
+        if not fn or len(call.args) != len(fn.param_shapes):
+            return None, None
         positions = [i for i, arg in enumerate(call.args)
                      if isinstance(arg, A.Name) and arg.id == loop.binds[0].name]
-        if len(positions) != 1 or len(call.args) != len(fn.param_shapes):
-            return None
+        if len(positions) != 1:
+            return None, None
         axes, ell, _ = fn.param_shapes[positions[0]]
         result = fn.return_shape.axes
         if ell or not axes or len(axes) != len(result):
-            return None
-        return axes, result, fn
+            return None, None
+        return fn, axes
 
     def _declared_seed(self, name, rank):
         # An elementwise expression's operand order must not decide carry order.
-        line = self._extents.versions.get(name)
-        if line is None:
+        stmt = self._extents.assignments.get(name)
+        if stmt is None:
             return any(p.name == name for p in self._current_func.node.params)
-        for stmt in self._current_func.node.body:
-            if (stmt.span.line != line or not isinstance(stmt, A.AssignStmt)
-                    or not isinstance(stmt.target, A.Name) or stmt.target.id != name
-                    or not isinstance(stmt.value, A.CallExpr)):
-                continue
-            callee = stmt.value.callee
-            if isinstance(callee, A.DimBind):
-                callee = callee.callee
-            fn = self.funcs.get(callee.id) if isinstance(callee, A.Name) else None
-            return (fn and fn.node.return_type and fn.return_shape and not fn.pack_dims
-                    and not fn.return_shape.has_ellipsis and len(fn.return_shape.axes) == rank)
-        return False
+        if not isinstance(stmt.target, A.Name) or not isinstance(stmt.value, A.CallExpr):
+            return False
+        callee = stmt.value.callee
+        if isinstance(callee, A.DimBind):
+            callee = callee.callee
+        fn = self._fixed_result(callee)
+        return fn is not None and len(fn.return_shape.axes) == rank
 
-    def _scan_slots(self, loop, env, signature, fresh):
+    def _scan_slots(self, loop, env, fn, slots, fresh):
         """Match declarations, never runtime sizes or the spelling of primes."""
         seed = loop.binds[0].init
-        if not signature or not isinstance(seed, A.Name):
+        if not fn or not isinstance(seed, A.Name):
             return None
         shape = env.get(seed.id)
-        slots, result, _ = signature
         if (not shape or shape.has_ellipsis or shape.has_anonymous() or shape.sub_shapes
                 or len(shape.axes) != len(slots) or shape.axes == slots
                 or loop.axis_var in shape.axes or not self._declared_seed(seed.id, len(slots))):
             return None
         # A shared name must keep its slot across all three patterns.
         positions = {}
-        for i, names in enumerate(zip(shape.axes, slots, result)):
+        for i, names in enumerate(zip(shape.axes, slots, fn.return_shape.axes)):
             if any(positions.setdefault(a, i) != i for a in names):
                 return None
             source, slot, target = names
@@ -1201,6 +1397,275 @@ class Checker:
             if source == slot or target == slot or not fresh(slot):
                 return None
         return slots
+
+    def _bind_scan(self, expr, env, fn, pattern, path, emit_errors):
+        """Publish history lengths in the outer scope and identify scalar step axes."""
+        if expr.kind != "scan" or not self._current_func or len(expr.binds) != 1:
+            return None, set()
+        seed = expr.binds[0].init
+
+        def available(axis):
+            return (axis != expr.axis_var and axis not in self._current_func.in_dims
+                    and axis not in self.domain_sizes_by_file[path]
+                    and axis not in self._extents.bounds and axis not in self._extents.selections)
+
+        def fresh(axis):
+            # Later assignments may still be in env from an earlier pass.
+            return available(axis) and axis not in self._parents and not any(
+                axis in env[n].axes for n in self._extents.assignments if n in env)
+
+        slots = self._scan_slots(expr, env, fn, pattern, fresh)
+        if slots:
+            sites = {a: seed.span for a, b in zip(slots, env[seed.id].axes) if a != b}
+            # Every changed slot was already checked for freshness.
+            new_axes = sites
+            self._current_func.scan_axes[expr.span] = slots
+        elif isinstance(seed, A.AxisOp):
+            # A rename alone can still initialize a fixed-shape scan.
+            # Infer varying lengths only for names rebound by the step.
+            last = expr.body[-1] if expr.body else None
+            result = last.expr if isinstance(last, A.ExprStmt) else None
+            call = result.callee if isinstance(result, A.CallExpr) else None
+            outputs = call.out_dims if isinstance(call, A.DimBind) else None
+            rebound = {a for d in outputs or () for a in d.expand()}
+            sites = {op.target.name: op.target.span for op in seed.ops
+                     if op.mode == "rename" and op.source.kind == op.target.kind == "ident"
+                     and op.source.name != op.target.name and available(op.target.name)}
+            new_axes = {axis for axis in sites if axis in rebound and fresh(axis)}
+        else:
+            return None, set()
+        step_axes = set()
+        for axis, site in sites.items():
+            if axis in new_axes:
+                self._parents[axis] = (expr.axis_var,)
+                if emit_errors:
+                    if not self._check_cycle(axis, path, site):
+                        self._check_parents(Shape((expr.axis_var,), "int"), path, site, True)
+                    binding = ExtentBinding(self._extents.location, site, (expr.axis_var,), inferred=bool(slots))
+                    self.extent_defs.setdefault((path, axis), []).append(binding)
+            if self._parents.get(axis) == (expr.axis_var,):
+                step_axes.add(axis)
+                if emit_errors:
+                    # The history on the left of the scan still has vector lengths.
+                    body = replace(expr.span, line=expr.body[0].span.line) if expr.body else expr.span
+                    local = ExtentBinding(body, site, (), inferred=bool(slots))
+                    self.extent_defs.setdefault((path, axis), []).append(local)
+        return slots, step_axes
+
+    def _bind_local(self, env, name, shape):
+        self._ranges[name] = None  # Forget the range of an older value.
+        if name and shape is not None:
+            env[name] = self._cur_nested_locals[name] = shape
+            self._cur_local_dims.update(shape.axes)
+
+    def _loop_body(self, expr, env, path, report):
+        if report:
+            # The body sees the refined carry, which can differ from its initializer.
+            for bind in expr.binds:
+                if bind.name in env:
+                    self.expr_shapes[id(bind)] = env[bind.name]
+        self._extents = self._extent_scope(expr.body, path, report)
+        self._declare_extents(expr.body, env, path, report, expr.span)
+        result = None
+        for stmt in expr.body:
+            if isinstance(stmt, A.AssignStmt):
+                shape = self._infer_assignment(stmt, env, path, report)
+                if isinstance(stmt.target, A.TupleExpr) and shape and shape.sub_shapes:
+                    for target, part in zip(stmt.target.items, shape.sub_shapes):
+                        self._bind_local(env, _lhs_name(target), part)
+                else:
+                    values = self._range(stmt.value, path)
+                    self._bind_local(env, _lhs_name(stmt.target), shape)
+                    self._ranges[_lhs_name(stmt.target)] = values
+            elif isinstance(stmt, A.ExprStmt):
+                result = self._infer_expr(stmt.expr, env, path, report)
+            elif isinstance(stmt, A.DomainDecl):
+                self._cur_local_dims.update(stmt.names)
+                if isinstance(stmt.domain, A.Name):
+                    for name in stmt.names:
+                        self._cur_local_domains[name] = stmt.domain.id
+            elif isinstance(stmt, A.AssertStmt):
+                self._infer_expr(stmt.expr, env, path, report)
+            elif isinstance(stmt, A.LogStmt):
+                for value in (stmt.value, stmt.cond):
+                    if value is not None:
+                        self._infer_expr(value, env, path, report)
+        return result
+
+    @staticmethod
+    def _initial_carry(shapes):
+        if len(shapes) == 1:
+            return shapes[0]
+        parts = tuple(s or Shape(()) for s in shapes)
+        return Shape((), "(" + ", ".join(s.format() for s in parts) + ")", sub_shapes=parts)
+
+    def _tuple_fold(self, expr, sub_env, init_shapes, path, emit_errors):
+        pack_dims = getattr(self, "_cur_pack_dims", set())
+        if expr.pack is not None and expr.pack.kind == "ident" and expr.pack.name not in pack_dims and emit_errors:
+            self.error(
+                path,
+                expr.pack.span,
+                f"'{expr.pack.name}' is not an ordered index tuple; declare it as '[({expr.pack.name}) ...]' in the signature",
+            )
+        # Check a representative step with the current component in
+        # scope. The pack stands for the remaining components.
+        components = _expand_dim_arg(expr.pack) if expr.pack else []
+        for name, value in sub_env.items():
+            if value and components and all(a in value.axes for a in components):
+                sub_env[name] = replace(value, axes=_dedup((*value.axes, expr.axis_var)))
+        sub_env[expr.axis_var] = Shape((expr.axis_var,), "int")
+        outer, parents = self._extents, self._parents
+        try:
+            self._parents = dict(parents)
+            body_sh = self._loop_body(expr, sub_env, path, emit_errors)
+            changed = expr.axis_var in self._extents.derived.get(expr.axis_var, ())
+        finally:
+            self._extents, self._parents = outer, parents
+        if changed:
+            for name in components:
+                self._record_extent(expr, name, name, path, emit_errors)
+        if emit_errors and len(expr.binds) > 1 and (
+            body_sh is None or len(body_sh.sub_shapes or ()) != len(expr.binds)
+        ):
+            self.error(path, expr.span, "tuple fold must return one value per carry")
+        if body_sh is None:
+            return self._initial_carry(init_shapes)
+        return body_sh.map_axes(lambda axes: _dedup(a for a in axes if a != expr.axis_var))
+
+    def _matches_fold(self, seed, result, axis, step_fn):
+        """Only anonymous positions can take a different length at the next step."""
+        if result.elem != seed.elem or len(result.axes) != len(seed.axes):
+            return False
+        for before, after in zip(seed.axes, result.axes):
+            if before == after:
+                continue
+            if not before.startswith("$"):
+                return False
+            if after.startswith("$") or self._parents.get(after) == (axis,):
+                continue
+            if not step_fn or after not in step_fn.return_shape.axes or after in step_fn.in_dims:
+                return False
+        return True
+
+    def _infer_loop(self, expr: A.LoopExpr, env, path, emit_errors) -> Optional[Shape]:
+        dims, domains = self._cur_local_dims, self._cur_local_domains
+        self._cur_local_dims, self._cur_local_domains = dims.copy(), domains.copy()
+        try:
+            return self._infer_loop_inner(expr, env, path, emit_errors)
+        finally:
+            self._cur_local_dims, self._cur_local_domains = dims, domains
+
+    def _infer_loop_inner(self, expr, env, path, emit_errors):
+        if expr.mode == "index" and self._current_func:
+            self._current_func.require_single(expr.axis_var, "an ordered loop")
+        scan_parents = self._parents
+        step_fn, pattern = self._step_signature(expr)
+        slots, step_axes = self._bind_scan(expr, env, step_fn, pattern, path, emit_errors)
+        if step_axes:
+            self._dependent_data = True
+            self._parents = {a: ps for a, ps in scan_parents.items() if a not in step_axes}
+        init_shapes = [self._infer_expr(b.init, env, path, emit_errors) for b in expr.binds]
+        if slots:
+            init_shapes[0] = replace(init_shapes[0], axes=slots)
+        implicit = (expr.kind == "for" and expr.mode == "index"
+                    and len(init_shapes) == 1 and init_shapes[0] is not None
+                    and init_shapes[0].has_anonymous())
+        if implicit:
+            # A saved seed and the evolving state can be in scope together.
+            seed = init_shapes[0]
+            axes = []
+            for a in seed.axes:
+                if a.startswith("$"):
+                    fresh = f"{a}@{expr.span.line}.{expr.span.col}"
+                    self.slice_origins[path, fresh] = self.slice_origins[path, a]
+                    a = fresh
+                axes.append(a)
+            init_shapes[0] = replace(seed, axes=tuple(axes))
+        sub_env = dict(env)
+        for bind, shape in zip(expr.binds, init_shapes):
+            self._bind_local(sub_env, bind.name, shape)
+        if expr.mode == "of":
+            return self._tuple_fold(expr, sub_env, init_shapes, path, emit_errors)
+
+        # mode == "index": runtime ordered fold (`for`) or scan (`scan`) over an index.
+        if expr.bound is not None:
+            b_sh = self._infer_expr(expr.bound, env, path, emit_errors)
+            if emit_errors and b_sh is not None and b_sh.axes:
+                self.error(path, expr.bound.span, f"'to' bound for '{expr.axis_var}' must be a scalar int, got {b_sh.format()}")
+        sub_env[expr.axis_var] = Shape((), "int")
+        steps = self._steps
+        self._steps = steps + (expr.axis_var,)
+        self._cur_local_dims.add(expr.axis_var)
+        size = self._length_bound(expr.axis_var, path)
+        stop = (size, size) if expr.bound is None else self._range(expr.bound, path)
+        self._ranges[expr.axis_var] = stop and ({}, add(stop[1], ONE, -1))
+        body_sh = None
+        outer, parents = self._extents, self._parents
+        try:
+            step_dims = self._cur_local_dims
+            # A matched scan signature or anonymous fold already fixes the carry.
+            fixed = (implicit and step_fn is not None) or (slots and init_shapes[0].elem == step_fn.return_shape.elem)
+            for rep in (emit_errors,) if fixed else (False, emit_errors):
+                self._cur_local_dims = step_dims.copy()
+                self._parents = dict(parents)
+                body_sh = self._loop_body(expr, sub_env, path, rep)
+                if body_sh is None:
+                    continue
+                if slots:
+                    if body_sh.axes == step_fn.return_shape.axes:
+                        body_sh = replace(body_sh, axes=slots)
+                    elif rep:
+                        self.error(path, expr.span, "scan step must return its declared axes without broadcasting")
+                if implicit:
+                    seed = init_shapes[0]
+                    if rep and not self._matches_fold(seed, body_sh, expr.axis_var, step_fn):
+                        self.error(path, expr.span, "fold result must match the named and anonymous carry axes")
+                    body_sh = seed
+                carries = (body_sh,) if len(expr.binds) == 1 else body_sh.sub_shapes
+                # Only a changed carry needs another discovery step. The reporting
+                # pass still checks the body once with its refined inputs.
+                if not emit_errors and carries == tuple(init_shapes):
+                    break
+                if carries and len(carries) == len(expr.binds):
+                    for bind, shape in zip(expr.binds, carries):
+                        self._bind_local(sub_env, bind.name, shape)
+        finally:
+            self._steps = steps
+            self._extents, self._parents = outer, scan_parents
+
+        res = body_sh or self._initial_carry(init_shapes)
+        if res is None:
+            return None
+        if expr.kind != "scan":
+            return res
+        return self._scan_result(expr, init_shapes, res, step_axes, path, emit_errors)
+
+    def _scan_result(self, expr, init_shapes, res, step_axes, path, emit_errors):
+        if expr.exclusive:
+            if len(init_shapes) != 1 or res.sub_shapes or not init_shapes[0]:
+                if emit_errors:
+                    self.error(path, expr.span, "exclusive scan requires one carry")
+                return None
+            seed = init_shapes[0]
+            if emit_errors and (set(seed.axes) != set(res.axes) or seed.elem != res.elem
+                                or expr.axis_var in seed.axes):
+                self.error(path, expr.span, "exclusive scan must preserve a carry independent of its loop axis")
+            history = replace(seed, axes=(expr.axis_var,) + seed.axes)
+            # Only the history carries l. Varying final axes have fresh
+            # identities, just like those of an independently selected slice.
+            axes = []
+            for a in seed.axes:
+                if self._parents.get(a) == (expr.axis_var,):
+                    a = f"${a}@{expr.span.line}.{expr.span.col}"
+                    self.slice_origins[path, a] = expr
+                axes.append(a)
+            final = replace(seed, axes=tuple(axes))
+            return Shape((), f"({history.format()}, {final.format()})", sub_shapes=(history, final))
+        if emit_errors and step_axes and init_shapes[0]:
+            seed_shape = init_shapes[0]
+            if set(seed_shape.axes) != set(res.axes) or seed_shape.elem != res.elem:
+                self.error(path, expr.span, "scan step must preserve carry axes and element type")
+        return res.map_axes(lambda axes: _dedup((expr.axis_var, *axes)))
 
     def _bind_slices(self, expr, finfo, shapes, mapping, explicit, path, report):
         # Named axes match first. Only a complete fixed-rank pattern can
@@ -1228,14 +1693,35 @@ class Checker:
             mapping.update({a: [v] for a, v in inferred.items()})
         return True
 
+    def _derive_pack(self, name, source):
+        fn = self._current_func
+        fn.pack_sources[name] = fn.pack_sources.get(source, source)
+        fn.pack_dims.add(name)
+        self._cur_pack_dims.add(name)
+
+    def _equal_arity(self, left, right, path, span):
+        # A generic caller forwards the constraint until both tuples are concrete.
+        fn = self._current_func
+        sources = fn.pack_sources if fn else {}
+        left, right = (tuple(sources.get(a, a) for a in axes) for axes in (left, right))
+        if left == right:
+            return
+        if fn and fn.pack_dims.intersection(left + right):
+            fn.equal_arities.add((left, right))
+        elif len(left) != len(right):
+            self.error(path, span, f"index tuples require equal arity, got {len(left)} and {len(right)}")
+
     def _body_shape(self, axes, body, env, path, emit_errors, consumed=()):
         # Parent lists are transitively closed by the DAG check.
-        outer = self._bound
-        self._bound = outer.union(axes, (p for a in axes for p in self._parents.get(a, ())))
+        outer, implied = self._bound, self._implied
+        parents = {p: a for a in reversed(axes) for p in self._parents.get(a, ())}
+        named = outer.difference(implied).union(axes)
+        self._bound = outer.union(axes, parents)
+        self._implied = {p: a for p, a in (parents | implied).items() if p not in named}
         try:
             return self._infer_expr(body, env, path, emit_errors, consumed)
         finally:
-            self._bound = outer
+            self._bound, self._implied = outer, implied
 
     def _local_shape(self, sh):
         axes = tuple(a for a in sh.axes if a not in self._bound)
@@ -1246,6 +1732,11 @@ class Checker:
 
     def _infer_expr(self, expr: A.Expr, env: Dict[str, Shape], path: str, emit_errors: bool,
                     consumed: Sequence[str] = (), renaming: bool = False, receiver: bool = False) -> Optional[Shape]:
+        if emit_errors and self._implied and not renaming and not receiver:
+            read = expr.expr if isinstance(expr, A.SizeExpr) else expr
+            if isinstance(read, A.Name) and (child := self._implied.get(read.id)):
+                self.error(path, expr.span, f"'{read.id}' is ambiguous here because '{child}' depends on it. "
+                           f"Bind {read.id} too, then read {read.id} for the coordinate or |{read.id}| for the length")
         sh = self._infer_expr_inner(expr, env, path, emit_errors)
         if sh is not None and isinstance(expr, A.IndexExpr) and self._parents and not renaming:
             sh = self._select_slice(expr, sh, env, path, consumed, emit_errors)
@@ -1254,11 +1745,10 @@ class Checker:
             # field projection read its receiver before selecting remaining axes.
             if self._steps and not receiver and not renaming and isinstance(
                     expr, (A.Name, A.SizeExpr, A.MemberExpr, A.IndexExpr, A.AxisOp)):
-                selected = tuple(a for a in self._steps if a in sh.axes)
-                if selected:
-                    sh = replace(sh, axes=tuple(a for a in sh.axes if a not in selected))
-                    if emit_errors:
-                        self.step_axes[id(expr)] = selected
+                local = sh.at_step(self._steps)
+                if emit_errors and local is not sh:
+                    self.step_axes[id(expr)] = tuple(a for a in self._steps if a in sh.axes)
+                sh = local
             self.expr_shapes[id(expr)] = sh
             if emit_errors and self._bound and not receiver and not renaming:
                 local = self._local_shape(sh)
@@ -1281,9 +1771,7 @@ class Checker:
                             self.error(path, expr.span, f"selecting a parent of '{axis}' requires a fresh index or reduction")
                 if isinstance(expr, A.AxisOp):
                     self._rename_dependencies(expr, path, emit_errors)
-            if isinstance(expr, (A.ReduceExpr, A.Contract, A.AxisOp, A.CallExpr)) or (
-                sh.elem in self.types and isinstance(expr, (A.StructLit, A.Binary, A.IfExpr, A.IndexExpr))
-            ):
+            if self._needs_parent_check(expr, sh):
                 self._check_parents(sh, path, expr.span, emit_errors)
         return sh
 
@@ -1291,7 +1779,6 @@ class Checker:
         if isinstance(expr, A.Typed):
             from .bindings import literal
             shape, _ = _type_to_shape(expr.ty)
-            self._check_parents(shape, path, expr.span, emit_errors)
             if not isinstance(expr.value, list) and literal(expr.value) is None:
                 actual = self._infer_expr(expr.value, env, path, emit_errors)
                 if emit_errors and (not actual or actual.axes != shape.axes or actual.elem != shape.elem):
@@ -1302,11 +1789,18 @@ class Checker:
             return Shape((), "int" if expr.text.isdigit() else "float")
 
         if isinstance(expr, A.Coordinate):
+            if self._current_func:
+                self._current_func.require_single(expr.id, "a scalar coordinate")
             parents = self._parents.get(expr.id, ())
             self._dependent_data |= bool(parents)
-            return Shape((*parents, expr.id), "int")
+            return Shape((*parents, expr.id), "int", pack=expr.id if expr.id in self._cur_pack_dims else "")
 
         if isinstance(expr, A.Name):
+            if expr.id in self._cur_local_vars:
+                defs = self._current_func.single_use_defs
+                defs[expr.id] = None if expr.id in defs else self._extents.assignments.get(expr.id)
+            if not emit_errors and expr.id in self._cur_local_vars and expr.id not in self._extents.assignments:
+                self._extents.early_reads.setdefault(expr.id, env.get(expr.id))
             if expr.id in env:
                 return env[expr.id]
             if expr.id in self._cur_local_vars and expr.id not in self._extents.index_values.values():
@@ -1314,22 +1808,9 @@ class Checker:
             file_globals = self.globals_by_file.get(path, self.globals_)
             if expr.id in file_globals:
                 return file_globals[expr.id]
-            if expr.id in self._parents:
-                # An inferred field index has no declaration for the parser
-                # to recognize as a length read outside its coordinate scope.
-                if expr.id not in self._bound and expr.id in self._extents.index_values.values():
-                    return Shape(self._parents[expr.id], "int")
-                if self._parents[expr.id]:
-                    self._dependent_data = True
-                return Shape(_dedup((*self._parents[expr.id], expr.id)), "int")
-            file_domains = self.domains_by_file.get(path, self.domains)
-            if expr.id in file_domains:
-                # An index name used as a value has its own 1D index of ints! (e.g. `gz + d.so.z`, `pos' <= pos`)
-                return Shape((expr.id,), "int")
-            local_dims = getattr(self, "_cur_local_dims", set())
-            pack_dims = getattr(self, "_cur_pack_dims", set())
-            base = expr.id.rstrip("'\"")
-            if expr.id in pack_dims:
+            # A local result can introduce indices the parser has never seen.
+            # Only an explicit coordinate binder enumerates their positions.
+            if expr.id in getattr(self, "_cur_pack_dims", ()):
                 if emit_errors:
                     self.error(
                         path,
@@ -1337,17 +1818,26 @@ class Checker:
                         f"index tuple '{expr.id}' cannot be used directly as a coordinate; use 'ravel({expr.id})' for explicit linear order",
                     )
                 return Shape((expr.id,), "int")
-            if expr.id in local_dims or base in local_dims:
-                return Shape((expr.id,), "int")
+            if expr.id in self._cur_local_dims or expr.id in self._parents or expr.id in self.domains_by_file[path]:
+                if self._current_func:
+                    self._current_func.require_single(expr.id, "a scalar length")
+                return Shape(self._parents.get(expr.id, ()), "int")
             if expr.id in ("inf", "pi", "e"):
                 return Shape((), "float")
             if expr.id in ("true", "false"):
                 return Shape((), "bool")
+            # A compile-time function argument has no tensor shape.
+            if (emit_errors and expr.id not in self.funcs and expr.id not in self.func_aliases
+                    and expr.id not in BUILTIN_SCALAR_FNS and expr.id not in BUILTIN_REDUCE_FNS):
+                self.error(path, expr.span, f"unknown name '{expr.id}'")
             return None
 
         if isinstance(expr, A.SizeExpr):
+            if self._current_func and isinstance(expr.expr, A.Name):
+                self._current_func.require_single(expr.expr.id, "a scalar length")
             parents = self._parents.get(expr.expr.id, ()) if isinstance(expr.expr, A.Name) else ()
-            return Shape(parents, "int")
+            pack = expr.expr.id if isinstance(expr.expr, A.Name) and expr.expr.id in self._cur_pack_dims else ""
+            return Shape(parents, "int", pack=pack)
 
         if isinstance(expr, A.TupleExpr):
             elem_shapes = [self._infer_expr(it, env, path, emit_errors) for it in expr.items]
@@ -1370,9 +1860,9 @@ class Checker:
                 return None
             if emit_errors:
                 self._check_record_op(expr.op, sh.elem, "", path, expr.span)
-            if expr.op == "not":
-                return Shape(sh.axes, "bool", has_ellipsis=sh.has_ellipsis)
-            return sh
+                if expr.op == "not" and sh.elem not in self.types:
+                    self._need_bool("not", sh.elem, path, expr.span)
+            return replace(sh, elem="bool" if expr.op == "not" else number_elem(sh.elem))
 
         if isinstance(expr, A.Binary):
             ls = self._infer_expr(expr.left, env, path, emit_errors)
@@ -1381,16 +1871,22 @@ class Checker:
                 return ls or rs
             axes = _dedup(ls.axes + rs.axes)
             has_ell = ls.has_ellipsis or rs.has_ellipsis
+            pack = ls.pack or rs.pack
+            if emit_errors and ls.pack and rs.pack:
+                self._equal_arity([ls.pack], [rs.pack], path, expr.span)
             if emit_errors and ls.elem != rs.elem and ls.elem in self.numeric and rs.elem in self.numeric:
                 self.error(path, expr.span, f"incompatible numeric types '{ls.elem}' and '{rs.elem}'")
             if expr.op in ("==", "!=", "<", "<=", ">", ">=", "and", "or"):
                 if emit_errors and (ls.elem in self.types or rs.elem in self.types):
                     self.error(path, expr.span, "project a field before comparing records")
-                return Shape(axes, "bool", has_ellipsis=has_ell)
+                elif emit_errors and expr.op in ("and", "or"):
+                    self._need_bool(expr.op, ls.elem, path, expr.left.span)
+                    self._need_bool(expr.op, rs.elem, path, expr.right.span)
+                return Shape(axes, "bool", has_ellipsis=has_ell, pack=pack)
             elem = self._operator_elem(ls, rs, path, expr.span, emit_errors, expr.op)
-            if expr.op == "/" and (elem.startswith("&") or self.numeric.get(elem, elem) == "int"):
+            if expr.op == "/" and self.numeric.get(elem, elem) == "int":
                 elem = "float"
-            return Shape(axes, elem, has_ellipsis=has_ell)
+            return Shape(axes, elem, has_ellipsis=has_ell, pack=pack)
 
         if isinstance(expr, A.Contract):
             ls = self._infer_expr(expr.left, env, path, emit_errors)
@@ -1413,8 +1909,12 @@ class Checker:
             es = self._infer_expr(expr.else_expr, env, path, emit_errors)
             axes: List[str] = []
             has_ell = False
+            pack = ""
             for s in (cs, ts, es):
                 if s is not None:
+                    if emit_errors and pack and s.pack:
+                        self._equal_arity([pack], [s.pack], path, expr.span)
+                    pack = pack or s.pack
                     axes.extend(s.axes)
                     has_ell = has_ell or s.has_ellipsis
             elem = "float"
@@ -1424,298 +1924,34 @@ class Checker:
                 elem = ts.elem
             elif es is not None:
                 elem = es.elem
-            return Shape(_dedup(axes), elem, has_ellipsis=has_ell)
+            return Shape(_dedup(axes), elem, has_ellipsis=has_ell, pack=pack)
 
         if isinstance(expr, A.LoopExpr):
-            # A fresh seed rename binds a scalar per step. The enclosing
-            # scan collects those extents alongside its post-step values.
-            scan_parents = self._parents
-            signature = self._step_signature(expr)
-            slots = None
-            if expr.kind == "scan" and self._current_func and len(expr.binds) == 1:
-                seed = expr.binds[0].init
-                # A rename alone can still initialize a fixed-shape scan.
-                # Infer varying lengths only for names rebound by the step.
-                last = expr.body[-1] if expr.body else None
-                result = last.expr if isinstance(last, A.ExprStmt) else None
-                call = result.callee if isinstance(result, A.CallExpr) else None
-                outputs = call.out_dims if isinstance(call, A.DimBind) else None
-                rebound = {a for d in outputs or () for a in d.expand()}
-
-                def available(axis):
-                    return (axis != expr.axis_var and axis not in self._current_func.in_dims
-                            and axis not in self.domain_sizes_by_file[path]
-                            and axis not in self._extents.bounds and axis not in self._extents.selections)
-
-                def fresh(axis):
-                    # Later assignments may still be in env from an earlier pass.
-                    return available(axis) and axis not in scan_parents and not any(
-                        axis in env[n].axes for n in self._extents.versions if n in env)
-
-                slots = self._scan_slots(expr, env, signature, fresh)
-                sites = {}
-                if slots:
-                    sites = {a: seed.span for a, b in zip(slots, env[seed.id].axes) if a != b}
-                    rebound = set(sites)
-                    self._current_func.scan_axes[expr.span] = slots
-                elif isinstance(seed, A.AxisOp):
-                    sites = {op.target.name: op.target.span for op in seed.ops
-                             if op.mode == "rename" and op.source.kind == op.target.kind == "ident"
-                             and op.source.name != op.target.name}
-                step_axes = set()
-                for axis, site in sites.items():
-                    if not available(axis):
-                        continue
-                    if axis in rebound and fresh(axis):
-                        scan_parents[axis] = (expr.axis_var,)
-                        if emit_errors:
-                            if not self._check_cycle(axis, path, site):
-                                self._check_parents(Shape((expr.axis_var,), "int"), path, site, True)
-                            binding = ExtentBinding(self._extents.location, site, (expr.axis_var,), inferred=bool(slots))
-                            self.extent_defs.setdefault((path, axis), []).append(binding)
-                    if scan_parents.get(axis) == (expr.axis_var,):
-                        step_axes.add(axis)
-                        if emit_errors:
-                            # The history on the left of the scan still has vector lengths.
-                            body = replace(expr.span, line=expr.body[0].span.line) if expr.body else expr.span
-                            local = ExtentBinding(body, site, (), inferred=bool(slots))
-                            self.extent_defs.setdefault((path, axis), []).append(local)
-                if step_axes:
-                    self._dependent_data = True
-                    self._parents = {a: ps for a, ps in scan_parents.items() if a not in step_axes}
-            init_shapes = [self._infer_expr(b.init, env, path, emit_errors) for b in expr.binds]
-            if slots:
-                init_shapes[0] = replace(init_shapes[0], axes=slots)
-            implicit = (expr.kind == "for" and expr.mode == "index"
-                        and len(init_shapes) == 1 and init_shapes[0] is not None
-                        and init_shapes[0].has_anonymous())
-            if implicit:
-                # A saved seed and the evolving state can be in scope together.
-                seed = init_shapes[0]
-                axes = []
-                for a in seed.axes:
-                    if a.startswith("$"):
-                        fresh = f"{a}@{expr.span.line}.{expr.span.col}"
-                        self.slice_origins[path, fresh] = self.slice_origins[path, a]
-                        a = fresh
-                    axes.append(a)
-                init_shapes[0] = replace(seed, axes=tuple(axes))
-            if expr.mode == "of":
-                pack_dims = getattr(self, "_cur_pack_dims", set())
-                if expr.pack is not None and expr.pack.kind == "ident" and expr.pack.name not in pack_dims and emit_errors:
-                    self.error(
-                        path,
-                        expr.pack.span,
-                        f"'{expr.pack.name}' is not an ordered index tuple; declare it as '[({expr.pack.name}) ...]' in the signature",
-                    )
-                sub_env = dict(env)
-                nested_locals = getattr(self, "_cur_nested_locals", None)
-                for b, ish in zip(expr.binds, init_shapes):
-                    if ish is not None:
-                        sub_env[b.name] = ish
-                        if nested_locals is not None:
-                            nested_locals[b.name] = ish
-                # Check a representative step with the current component in
-                # scope. The pack stands for the remaining components.
-                components = _expand_dim_arg(expr.pack) if expr.pack else []
-                for name, value in sub_env.items():
-                    if value and components and all(a in value.axes for a in components):
-                        sub_env[name] = replace(value, axes=_dedup((*value.axes, expr.axis_var)))
-                sub_env[expr.axis_var] = Shape((expr.axis_var,), "int")
-                outer, parents = self._extents, self._parents
-                self._parents = dict(parents)
-                self._extents = self._extent_scope(expr.body, path, emit_errors)
-                self._declare_extents(expr.body, sub_env, path, emit_errors, expr.span)
-                body_sh: Optional[Shape] = None
-                for st in expr.body:
-                    if isinstance(st, A.AssignStmt):
-                        vsh = self._infer_expr(st.value, sub_env, path, emit_errors)
-                        for binding in _lhs_names(st.target):
-                            self._extents.versions[binding] = st.span.line
-                        if isinstance(st.target, A.TupleExpr) and vsh is not None and vsh.sub_shapes is not None:
-                            for t_item, ss in zip(st.target.items, vsh.sub_shapes):
-                                nm = _lhs_name(t_item)
-                                if nm:
-                                    sub_env[nm] = ss
-                                    if nested_locals is not None:
-                                        nested_locals[nm] = ss
-                        else:
-                            nm = _lhs_name(st.target)
-                            if nm and vsh is not None:
-                                sub_env[nm] = vsh
-                                if nested_locals is not None:
-                                    nested_locals[nm] = vsh
-                    elif isinstance(st, A.ExprStmt):
-                        body_sh = self._infer_expr(st.expr, sub_env, path, emit_errors)
-                changed = expr.axis_var in self._extents.derived.get(expr.axis_var, set())
-                self._extents, self._parents = outer, parents
-                if changed:
-                    for name in components:
-                        self._record_extent(expr, name, name, path, emit_errors)
-                if emit_errors and len(expr.binds) > 1 and (
-                    body_sh is None or len(body_sh.sub_shapes or ()) != len(expr.binds)
-                ):
-                    self.error(path, expr.span, "tuple fold must return one value per carry")
-                if body_sh is not None:
-                    if body_sh.sub_shapes is not None:
-                        subs = tuple(
-                            Shape(_dedup(a for a in ss.axes if a != expr.axis_var), ss.elem, has_ellipsis=ss.has_ellipsis)
-                            for ss in body_sh.sub_shapes
-                        )
-                        return Shape((), "(" + ", ".join(s.format() for s in subs) + ")", sub_shapes=subs, has_ellipsis=body_sh.has_ellipsis)
-                    return Shape(
-                        _dedup(a for a in body_sh.axes if a != expr.axis_var),
-                        body_sh.elem,
-                        sub_shapes=body_sh.sub_shapes,
-                        has_ellipsis=body_sh.has_ellipsis,
-                    )
-                if len(init_shapes) == 1:
-                    return init_shapes[0]
-                subs = tuple(s if s is not None else Shape((), "float") for s in init_shapes)
-                return Shape((), "(" + ", ".join(s.format() for s in subs) + ")", sub_shapes=subs)
-
-            # mode == "index": runtime ordered fold (`for`) or scan (`scan`) over an index.
-            if expr.bound is not None:
-                b_sh = self._infer_expr(expr.bound, env, path, emit_errors)
-                if emit_errors and b_sh is not None and b_sh.axes:
-                    self.error(path, expr.bound.span, f"'to' bound for '{expr.axis_var}' must be a scalar int, got {b_sh.format()}")
-            nested_locals = getattr(self, "_cur_nested_locals", None)
-            sub_env = dict(env)
-            for b, ish in zip(expr.binds, init_shapes):
-                if ish is not None:
-                    sub_env[b.name] = ish
-                    if nested_locals is not None:
-                        nested_locals[b.name] = ish
-            sub_env[expr.axis_var] = Shape((), "int")
-            steps = self._steps
-            self._steps = steps + (expr.axis_var,)
-            local_dims = getattr(self, "_cur_local_dims", set())
-            local_domains = getattr(self, "_cur_local_domains", {})
-            had_local = expr.axis_var in local_dims
-            had_dom = expr.axis_var in local_domains
-            old_dom = local_domains.get(expr.axis_var, "")
-            local_dims.add(expr.axis_var)
-            body_sh = None
-            outer, parents = self._extents, self._parents
+            outer, self._ranges = self._ranges, dict(self._ranges)
             try:
-                for pass_idx in range(2):
-                    rep = emit_errors and (pass_idx == 1)
-                    self._parents = dict(parents)
-                    self._extents = self._extent_scope(expr.body, path, rep)
-                    self._declare_extents(expr.body, sub_env, path, rep, expr.span)
-                    body_sh = None
-                    for st in expr.body:
-                        if isinstance(st, A.DomainDecl):
-                            for nm in st.names:
-                                local_dims.add(nm)
-                                if isinstance(st.domain, A.Name):
-                                    local_domains[nm] = st.domain.id
-                        elif isinstance(st, A.AssignStmt):
-                            vsh = self._infer_expr(st.value, sub_env, path, rep)
-                            for binding in _lhs_names(st.target):
-                                self._extents.versions[binding] = st.span.line
-                            if isinstance(st.target, A.TupleExpr) and vsh is not None and vsh.sub_shapes is not None:
-                                for t_item, ss in zip(st.target.items, vsh.sub_shapes):
-                                    nm = _lhs_name(t_item)
-                                    if nm:
-                                        sub_env[nm] = ss
-                                        if nested_locals is not None:
-                                            nested_locals[nm] = ss
-                            else:
-                                nm = _lhs_name(st.target)
-                                if nm and vsh is not None:
-                                    sub_env[nm] = vsh
-                                    if nested_locals is not None:
-                                        nested_locals[nm] = vsh
-                        elif isinstance(st, A.AssertStmt):
-                            self._infer_expr(st.expr, sub_env, path, rep)
-                        elif isinstance(st, A.LogStmt):
-                            if st.value is not None:
-                                self._infer_expr(st.value, sub_env, path, rep)
-                            if st.cond is not None:
-                                self._infer_expr(st.cond, sub_env, path, rep)
-                        elif isinstance(st, A.ExprStmt):
-                            body_sh = self._infer_expr(st.expr, sub_env, path, rep)
-                    if body_sh is not None:
-                        if slots:
-                            if body_sh.axes == signature[1]:
-                                body_sh = replace(body_sh, axes=slots)
-                            elif rep:
-                                self.error(path, expr.span, "scan step must return its declared axes without broadcasting")
-                        if implicit:
-                            seed = init_shapes[0]
-                            # A per-step length loses its parent when passed to the next step.
-                            def matches(a, b):
-                                return a == b or (a.startswith("$") and
-                                    (b.startswith("$") or self._parents.get(b) == (expr.axis_var,)
-                                     or (signature and b in signature[1] and b not in signature[2].in_dims)))
-                            if rep and (body_sh.elem != seed.elem or len(seed.axes) != len(body_sh.axes)
-                                        or not all(matches(a, b) for a, b in zip(seed.axes, body_sh.axes))):
-                                self.error(path, expr.span, "fold result must match the named and anonymous carry axes")
-                            body_sh = seed
-                        if len(expr.binds) == 1:
-                            sub_env[expr.binds[0].name] = body_sh
-                            if nested_locals is not None:
-                                nested_locals[expr.binds[0].name] = body_sh
-                        elif body_sh.sub_shapes is not None and len(body_sh.sub_shapes) == len(expr.binds):
-                            for b, ss in zip(expr.binds, body_sh.sub_shapes):
-                                sub_env[b.name] = ss
-                                if nested_locals is not None:
-                                    nested_locals[b.name] = ss
+                return self._infer_loop(expr, env, path, emit_errors)
             finally:
-                self._steps = steps
-                self._extents, self._parents = outer, scan_parents
-                if not had_local:
-                    local_dims.discard(expr.axis_var)
-                if had_dom:
-                    local_domains[expr.axis_var] = old_dom
-                else:
-                    local_domains.pop(expr.axis_var, None)
+                self._ranges = outer
 
-            res = body_sh
-            if res is None:
-                if len(init_shapes) == 1:
-                    res = init_shapes[0]
-                else:
-                    subs = tuple(s if s is not None else Shape((), "float") for s in init_shapes)
-                    res = Shape((), "(" + ", ".join(s.format() for s in subs) + ")", sub_shapes=subs)
-            if res is None:
-                return None
-            if expr.kind == "scan":
-                if expr.exclusive:
-                    if len(init_shapes) != 1 or res.sub_shapes or not init_shapes[0]:
-                        if emit_errors:
-                            self.error(path, expr.span, "exclusive scan requires one carry")
+        if isinstance(expr, A.Block):
+            local, outer = dict(env), self._ranges
+            self._ranges = dict(outer)
+            try:
+                for b in expr.bindings:
+                    shape = self._infer_expr(b.init, local, path, emit_errors)
+                    if shape is None:
                         return None
-                    seed = init_shapes[0]
-                    if emit_errors and (set(seed.axes) != set(res.axes) or seed.elem != res.elem
-                                        or expr.axis_var in seed.axes):
-                        self.error(path, expr.span, "exclusive scan must preserve a carry independent of its loop axis")
-                    history = replace(seed, axes=(expr.axis_var,) + seed.axes)
-                    # Only the history carries l. Varying final axes have fresh
-                    # identities, just like those of an independently selected slice.
-                    axes = []
-                    for a in seed.axes:
-                        if scan_parents.get(a) == (expr.axis_var,):
-                            a = f"${a}@{expr.span.line}.{expr.span.col}"
-                            self.slice_origins[path, a] = expr
-                        axes.append(a)
-                    final = replace(seed, axes=tuple(axes))
-                    return Shape((), f"({history.format()}, {final.format()})", sub_shapes=(history, final))
-                if emit_errors and parents is not scan_parents and init_shapes[0]:
-                    seed_shape = init_shapes[0]
-                    if set(seed_shape.axes) != set(res.axes) or seed_shape.elem != res.elem:
-                        self.error(path, expr.span, "scan step must preserve carry axes and element type")
-                if res.sub_shapes is not None:
-                    subs = tuple(
-                        Shape(_dedup((expr.axis_var,) + ss.axes), ss.elem, has_ellipsis=ss.has_ellipsis)
-                        for ss in res.sub_shapes
-                    )
-                    return Shape((), "(" + ", ".join(s.format() for s in subs) + ")", sub_shapes=subs, has_ellipsis=res.has_ellipsis)
-                return Shape(_dedup((expr.axis_var,) + res.axes), res.elem, has_ellipsis=res.has_ellipsis)
-            return res
+                    local[b.name] = shape
+                    self._ranges[b.name] = self._range(b.init, path)
+                return self._infer_expr(expr.result, local, path, emit_errors)
+            finally:
+                self._ranges = outer
 
         if isinstance(expr, A.Broadcast):
+            if emit_errors:
+                for a in expr.axes:
+                    if (a in expr.packs) != (a in self._cur_pack_dims):
+                        self.error(path, expr.span, f"use '({a})' for an ordered index tuple and '{a}' for a single index")
             body = self._body_shape(expr.axes, expr.body, env, path, emit_errors)
             if body is None:
                 return None
@@ -1727,11 +1963,10 @@ class Checker:
                     return None
             if emit_errors:
                 self._check_distinct(expr.axes, path, expr.span, "broadcast")
+                if body.pack:
+                    self.error(path, expr.span, "expected a tensor in broadcast")
             parents = tuple(p for a in expr.axes for p in self._parents.get(a, ()) if p not in expr.axes)
-            result = body.map_axes(lambda axes: _dedup(parents + expr.axes + axes))
-            for part in result.tuple_parts() or (result,):
-                self._check_parents(part, path, expr.span, emit_errors)
-            return result
+            return body.map_axes(lambda axes: _dedup(parents + expr.axes + axes))
 
         if isinstance(expr, A.ReduceExpr):
             if len(expr.dims) == 1 and expr.dims[0].kind == "pack_of":
@@ -1749,7 +1984,8 @@ class Checker:
                 bs = self._infer_expr(expr.body, sub_env, path, False)
                 if bs is None:
                     return None
-                return Shape(tuple(a for a in bs.axes if a != pvar), bs.elem, has_ellipsis=bs.has_ellipsis)
+                elem = self._reduction_elem(expr.op, bs, (), path, expr.span, emit_errors)
+                return Shape(tuple(a for a in bs.axes if a != pvar), elem, has_ellipsis=bs.has_ellipsis)
             red_axes: List[str] = []
             for d in expr.dims:
                 red_axes.extend(_expand_dim_arg(d))
@@ -1763,6 +1999,8 @@ class Checker:
             bs = self._body_shape(red_axes, expr.body, sub_env, path, emit_errors, red_axes)
             if bs is None:
                 return None
+            if emit_errors and bs.pack:
+                self.error(path, expr.span, "consume tuple components with a gather, all or any before reducing tensor axes")
             missing = tuple(a for a in red_axes if a not in bs.axes)
             if (missing and not has_star and bs.elem not in self.types
                     and all(a in self._cur_local_dims or a in self._parents
@@ -1772,10 +2010,10 @@ class Checker:
                 bs = self._body_shape(red_axes, expr.body, sub_env, path, emit_errors)
                 if bs is None:
                     return None
-            if emit_errors and expr.op in BUILTIN_REDUCE_FNS and expr.op not in self.funcs:
-                self._check_record_op(expr.op, bs.elem, "", path, expr.span)
+            elem = self._reduction_elem(expr.op, bs, red_axes, path, expr.span, emit_errors)
             if has_star:
-                elem = "float" if expr.op in ("mean", "lse", "var") else bs.elem
+                if expr.op in PREDICATE_REDUCTIONS:
+                    elem = "bool"
                 return Shape((), elem, has_ellipsis=False)
             if emit_errors:
                 for ax in red_axes:
@@ -1790,11 +2028,10 @@ class Checker:
                         )
             red_set = set(red_axes)
             axes = tuple(a for a in bs.axes if a not in red_set)
-            elem = "float" if bs.elem not in self.types and expr.op in ("mean", "lse", "var") else bs.elem
             return self._reduction(red_axes, Shape(axes, elem, has_ellipsis=bs.has_ellipsis), emit_errors)
 
         if isinstance(expr, A.AxisOp):
-            if isinstance(expr.tensor, A.Name) and expr.tensor.id in self.funcs:
+            if isinstance(expr.tensor, A.Name) and expr.tensor.id not in env and expr.tensor.id in self.funcs:
                 return Shape((), "__fn_val")
             renamed = [op.source.name for op in expr.ops if op.source.kind == op.target.kind == "ident"
                        and op.source.name != op.target.name]
@@ -1809,6 +2046,15 @@ class Checker:
             for op in expr.ops:
                 src = _expand_dim_arg(op.source)
                 dst = _expand_dim_arg(op.target)
+                if emit_errors and (op.mode == "group" or
+                                    (op.mode == "rename" and op.source.name in self._cur_pack_dims
+                                     and op.target.name not in self._cur_pack_dims)):
+                    group = " ".join(src)
+                    self.error(path, op.span, f"pass ({group}) directly to a function or use "
+                               f"{dst[0]}=ravel({group}) for a linear sequence")
+                if self._current_func:
+                    for a in src + dst:
+                        self._current_func.require_single(a, "an index transformation")
                 if (target and src == [target] and len(dst) == 1
                         and selected.intersection(self._parents.get(target, ()))):
                     elem = f"&{dst[0]}"
@@ -1838,6 +2084,9 @@ class Checker:
             for item in expr.items:
                 if item.target is not None:
                     tgt_axes = _expand_dim_arg(item.target)
+                    if self._current_func:
+                        for a in tgt_axes:
+                            self._current_func.require_single(a, "a gather")
                     val_sh = self._infer_expr(item.expr, env, path, emit_errors)
                     if val_sh is not None:
                         has_ell = has_ell or val_sh.has_ellipsis
@@ -1845,7 +2094,12 @@ class Checker:
                     if missing and emit_errors:
                         self.error(path, item.span, f"index '{missing[0]}' not in tensor indices [{ ' '.join(ts.axes) }]")
                     if not missing:
-                        if len(tgt_axes) > 1 and emit_errors and val_sh is not None:
+                        if emit_errors and val_sh and (val_sh.pack or self._cur_pack_dims.intersection(tgt_axes)):
+                            if item.target.kind != "tuple" or not val_sh.pack or val_sh.elem != "int":
+                                self.error(path, item.span, "expected integer tuple coordinates in x[(s)=q]")
+                            else:
+                                self._equal_arity(tgt_axes, [val_sh.pack], path, item.span)
+                        elif len(tgt_axes) > 1 and emit_errors and val_sh is not None:
                             parts = val_sh.tuple_parts()
                             if len(parts) != len(tgt_axes) or len(set(tgt_axes)) != len(tgt_axes):
                                 self.error(path, item.span, "expected one coordinate per distinct gather axis")
@@ -1857,7 +2111,7 @@ class Checker:
                                 self._check_ix(tgt_axes[0], val_sh.elem, path, item.span)
                             ax_dom = self._domain_of(tgt_axes[0], path)
                             idx_dom = self._elem_domain(val_sh.elem, path) if val_sh is not None else ""
-                            if not idx_dom and isinstance(item.expr, A.Name) and item.expr.id not in env:
+                            if not idx_dom and isinstance(item.expr, A.Coordinate):
                                 idx_dom = self._domain_of(item.expr.id, path)
                             if ax_dom and idx_dom and ax_dom != idx_dom:
                                 self.error(
@@ -1865,23 +2119,11 @@ class Checker:
                                     item.span,
                                     f"domain mismatch indexing '{tgt_axes[0]}' (domain '{ax_dom}') with domain '{idx_dom}'",
                                 )
-                            lit_idx = self._eval_int_lit(item.expr)
-                            if lit_idx is not None:
-                                bound = self._size_of_axis(tgt_axes[0], path)
-                                if bound is not None and not (0 <= lit_idx < bound):
-                                    self.error(
-                                        path,
-                                        item.span,
-                                        f"index {lit_idx} is out of bounds for '{tgt_axes[0]}' (size {bound})",
-                                    )
+                            self._check_inside(item.expr, tgt_axes[0], path, item.span)
                         first_pos = min(axes.index(a) for a in tgt_axes)
                         remaining = [a for a in axes if a not in tgt_axes]
                         ins = [a for a in (val_sh.axes if val_sh else ()) if a not in remaining]
                         axes = remaining[:first_pos] + ins + remaining[first_pos:]
-                else:
-                    # Positional scalar index
-                    if isinstance(item.expr, A.Num) and expr.positional and axes:
-                        axes = axes[1:]
             return replace(ts, axes=_dedup(axes), has_ellipsis=has_ell)
 
         if isinstance(expr, A.MemberExpr):
@@ -1981,8 +2223,6 @@ class Checker:
         out_dims: Optional[List[A.DimArg]] = None
         callee = expr.callee
         if isinstance(callee, A.DimBind):
-            if expr.positional and emit_errors:
-                self.error(path, expr.span, "cannot combine positional '@' call with named index binding '{...}'")
             in_dims = callee.in_dims
             named_dims = list(callee.named_dims)
             out_dims = callee.out_dims
@@ -2013,14 +2253,24 @@ class Checker:
                 for a in expr.args:
                     if isinstance(a, A.Name):
                         axes.append(a.id)
+                        if self._current_func:
+                            self._current_func.require_single(a.id, "ravel")
+                        if (emit_errors and a.id not in self._cur_local_dims
+                                and a.id not in self._parents and a.id not in self.domains_by_file[path]):
+                            self.error(path, a.span, f"unknown index '{a.id}' in ravel")
                     elif emit_errors:
                         self.error(path, a.span, "ravel(...) arguments must be index names")
+                if emit_errors:
+                    self._check_distinct(axes, path, expr.span, "ravel")
                 return Shape(_dedup(axes), "int")
             if emit_errors:
                 self.error(path, expr.span, "ravel(...) expects an index tuple or index names")
             return Shape((), "int")
 
         arg_shapes = [self._infer_expr(a, env, path, emit_errors) for a in expr.args]
+        if (emit_errors and any(sh and sh.pack for sh in arg_shapes)
+                and (fname not in BUILTIN_REDUCE_FNS or fname in self.funcs)):
+            self.error(path, expr.span, "consume tuple components with a gather, all or any before passing a tensor")
 
         # Compile-time function parameter call (`f{p=v}(xb, w)` inside `blocked(f(x[p], w), ...)`).
         if fname in env and env[fname].elem == "__fn_param":
@@ -2043,18 +2293,21 @@ class Checker:
 
         # Builtin reduction called with parens: `sum{i}(x)`, `max(x)`
         if fname in BUILTIN_REDUCE_FNS and fname not in self.funcs:
-            if not arg_shapes or arg_shapes[0] is None:
-                return Shape((), "float")
+            if len(arg_shapes) != 1 or arg_shapes[0] is None:
+                if emit_errors and len(arg_shapes) != 1:
+                    self.error(path, expr.span, f"{fname} expects one operand")
+                return None
             base = arg_shapes[0]
-            if emit_errors:
-                self._check_record_op(fname, base.elem, "", path, expr.span)
-            if in_dims is not None:
-                red: List[str] = []
-                for d in in_dims:
-                    red.extend(_expand_dim_arg(d))
-                result = Shape(tuple(a for a in base.axes if a not in set(red)), base.elem, has_ellipsis=base.has_ellipsis)
-                return self._reduction(red, result, emit_errors)
-            return Shape((), base.elem, has_ellipsis=base.has_ellipsis)
+            if base.pack:
+                if emit_errors and (in_dims or fname not in PREDICATE_REDUCTIONS or base.elem != "bool"):
+                    self.error(path, expr.span, "expected all or any of boolean tuple components")
+                return replace(base, elem="bool", pack="")
+            red = [a for d in in_dims for a in _expand_dim_arg(d)] if in_dims else list(base.axes)
+            elem = self._reduction_elem(fname, base, red, path, expr.span, emit_errors)
+            if red == ["*"]:
+                return Shape((), "bool" if fname in PREDICATE_REDUCTIONS else elem)
+            result = Shape(tuple(a for a in base.axes if a not in red), elem, has_ellipsis=base.has_ellipsis)
+            return self._reduction(red, result, emit_errors)
 
         # User-defined function or first-class dim-bound function alias (`upd = up{...}`)
         alias_hit = self._resolve_func_alias(fname) if fname in self.func_aliases else None
@@ -2080,6 +2333,9 @@ class Checker:
         # Build dim mapping: fn_local_dim -> list of caller axes.
         # Supports positional (`softmax{t}`), named (`dconv{p=o}`), or `-> out_dims` (`upconv{-> p}`).
         dim_map: Dict[str, List[str]] = {local: [local] for local in finfo.in_dims}
+        for local, i in finfo.ref_inputs.items():
+            if arg_shapes[i] and (target := _ix_target(arg_shapes[i].elem)):
+                dim_map[local] = [target]
         if in_dims is not None and len(in_dims) > 0:
             if len(in_dims) != len(finfo.in_dims) and not named_dims:
                 if emit_errors:
@@ -2101,11 +2357,25 @@ class Checker:
                 continue
             dim_map[slot] = _expand_dim_arg(caller)
 
-        if any(sh and sh.has_anonymous() for sh in arg_shapes):
+        if emit_errors and finfo.equal_arities:
+            def expand(group):
+                return tuple(a for slot in group for a in dim_map.get(slot, [slot]))
+            for left, right in sorted(finfo.equal_arities):
+                self._equal_arity(expand(left), expand(right), path, expr.span)
+        has_slices = any(sh and sh.has_anonymous() for sh in arg_shapes)
+        if has_slices or finfo.shape_inputs:
             explicit = set(finfo.in_dims[:len(in_dims or [])]) | {slot for slot, _ in named_dims}
-            if not self._bind_slices(expr, finfo, arg_shapes, dim_map, explicit, path, emit_errors):
+            if has_slices and not self._bind_slices(expr, finfo, arg_shapes, dim_map, explicit, path, emit_errors):
                 return None
         if emit_errors:
+            for slot in finfo.shape_inputs:
+                if slot not in explicit:
+                    self.error(path, expr.span, f"no argument supplies '({slot})' to '{fname}'. "
+                               f"Bind it explicitly, e.g. {fname}{{{slot}={slot}}}(...)")
+                    continue
+                for a in dim_map[slot]:
+                    if a not in self._cur_local_dims and a not in self._parents and a not in self.domains_by_file[path]:
+                        self.error(path, expr.span, f"'{fname}' needs the length of '{a}' for result tuple '({slot})'")
             for local, want_dom in finfo.param_domains.items():
                 mapped = dim_map.get(local, [])
                 if len(mapped) == 1:
@@ -2119,11 +2389,13 @@ class Checker:
 
         # Check each argument's element/record type, expected axes, and opt-in `...` broadcasting.
         extra_axes: List[str] = []
-        for param, (p_axes, has_ell, p_elem), ash in zip(finfo.node.params, finfo.param_shapes, arg_shapes):
+        for param, (p_axes, has_ell, p_elem), ash, arg in zip(finfo.node.params, finfo.param_shapes, arg_shapes, expr.args):
             if ash is None:
                 continue
             if emit_errors:
-                if (p_elem in self.types or p_elem in self.numeric) and ash.elem != p_elem:
+                if param.is_length and (self._eval_int_lit(arg) or 0) < 0:
+                    self.error(path, arg.span, f"length '{param.name}' must be nonnegative")
+                if (param.is_length or p_elem in self.types or p_elem in self.numeric) and ash.elem != p_elem:
                     self.error(
                         path,
                         expr.span,
@@ -2143,8 +2415,12 @@ class Checker:
                     ix_ax = _ix_target(p_elem)
                     if ix_ax is not None:
                         mapped = dim_map.get(ix_ax, [])
-                        if len(mapped) == 1:
-                            self._check_ix(mapped[0], ash.elem, path, expr.span)
+                        if len(mapped) != 1:
+                            self.error(path, expr.span, f"reference '&{ix_ax}' requires a single target index")
+                        elif ash.elem != "&" + mapped[0] and (_ix_target(ash.elem) or ix_ax in finfo.ref_inputs):
+                            self.error(path, expr.span, f"call to '{fname}': expected &{mapped[0]}, got {ash.elem}")
+                        else:
+                            self._check_inside(arg, mapped[0], path, arg.span)
                             want_dom = self._domain_of(mapped[0], path)
                             got_dom = self._elem_domain(ash.elem, path)
                             if want_dom and got_dom and want_dom != got_dom:
@@ -2188,50 +2464,62 @@ class Checker:
                         f"call to '{fname}': argument for '{param.name}' has extra index/indices [{ ' '.join(free) }], "
                         f"but '{param.name}' does not opt in to broadcasting with '...'",
                     )
-            extra_axes.extend(extras)
+            # A function argument that lists this parameter uses up its axes.
+            if not any(param.name == p.name for f in finfo.node.params for p in f.fn_params):
+                extra_axes.extend(extras)
 
         # Compute output axes.
         call_has_ell = any(ash.has_ellipsis for ash in arg_shapes if ash is not None)
         if emit_errors:
             mapping = {**dim_map, "...": list(_dedup(extra_axes)) + (["..."] if call_has_ell else [])}
-            self._reduction_calls.append(ReductionCall(self._current_func, finfo, mapping,
-                                                       self._parents, path, expr))
+            self._index_calls.append(IndexCall(self._current_func, finfo, mapping,
+                                               self._parents, path, expr))
         ret = finfo.return_shape
         if ret is None:
             return Shape(_dedup(extra_axes), "float", has_ellipsis=call_has_ell)
 
+        def map_result(shape, renames=()):
+            # Only storage axes take output names. References retain their input binding.
+            target = dim_map.get(_ix_target(shape.elem), ())
+            ref = target[0] if len(target) == 1 else None
+            axes = []
+            for i, axis in enumerate(shape.axes):
+                sources = dim_map.get(axis, ())
+                names = _expand_dim_arg(renames[i]) if i < len(renames) else sources or [axis]
+                expected = sources or [axis]
+                if source := finfo.pack_sources.get(axis):
+                    expected = dim_map[source]
+                    # A generic caller can bind the computed tuple as a unit.
+                    if (len(names) == len(expected) == 1 and expected[0] in self._cur_pack_dims
+                            and names[0] not in self._cur_local_dims):
+                        self._derive_pack(names[0], expected[0])
+                if emit_errors and expected != names:
+                    self._equal_arity(expected, names, path, expr.span)
+                    if self._current_func:
+                        for a in (*expected, *names):
+                            self._current_func.require_single(a, "a result rename")
+                for j, name in enumerate(names):
+                    if emit_errors and name == ref and (j >= len(sources) or sources[j] != ref):
+                        self.error(path, expr.span, f"result of '{fname}' would capture reference '&{ref}'")
+                axes.extend(names)
+            return axes, "&" + ref if ref else shape.elem
+
         if ret.sub_shapes is not None:
             mapped_subs: List[Shape] = []
             for sub in ret.sub_shapes:
-                sub_out: List[str] = []
-                for a in sub.axes:
-                    sub_out.extend(dim_map.get(a, [a]))
+                sub_out, elem = map_result(sub)
                 if emit_errors:
                     self._check_distinct(list(_dedup(extra_axes)) + sub_out, path, expr.span, f"result of '{fname}'")
-                mapped_subs.append(Shape(_dedup(extra_axes + sub_out), sub.elem, has_ellipsis=call_has_ell))
+                mapped_subs.append(Shape(_dedup(extra_axes + sub_out), elem, has_ellipsis=call_has_ell))
             return Shape(_dedup(extra_axes), "(" + ", ".join(s.format() for s in mapped_subs) + ")", sub_shapes=tuple(mapped_subs), has_ellipsis=call_has_ell)
 
-        if out_dims is not None:
-            if len(out_dims) > len(ret.axes) and emit_errors:
-                self.error(
-                    path,
-                    expr.span,
-                    f"'{fname}' returns {len(ret.axes)} index/indices ({' '.join(ret.axes)}), got {len(out_dims)} after '->'",
-                )
-            out_axes: List[str] = []
-            for idx_o, a in enumerate(ret.axes):
-                if idx_o < len(out_dims):
-                    names = _expand_dim_arg(out_dims[idx_o])
-                    if emit_errors and a in finfo.pack_dims and len(names) != len(dim_map[a]):
-                        self.error(path, expr.span, f"ordered tuple '{a}' needs {len(dim_map[a])} output names")
-                    out_axes.extend(names)
-                else:
-                    out_axes.extend(dim_map.get(a, [a]))
-        else:
-            out_axes = []
-            for a in ret.axes:
-                out_axes.extend(dim_map.get(a, [a]))
-
+        if emit_errors and out_dims and len(out_dims) > len(ret.axes):
+            self.error(
+                path,
+                expr.span,
+                f"'{fname}' returns {len(ret.axes)} index/indices ({' '.join(ret.axes)}), got {len(out_dims)} after '->'",
+            )
+        out_axes, ret_elem = map_result(ret, out_dims or ())
         for i, axis in enumerate(ret.axes):
             targets = (_expand_dim_arg(out_dims[i]) if out_dims and i < len(out_dims)
                        else dim_map.get(axis, [axis]))
@@ -2240,20 +2528,18 @@ class Checker:
                     if source != target:
                         for origin in sorted(self._extents.derived.get(source, ())):
                             self._record_extent(expr, target, origin, path, emit_errors)
-            for origin in sorted(finfo.resized_from.get(axis, ())):
-                sources = dim_map[origin]
-                for j, target in enumerate(targets):
-                    # Ordered tuples transform each component independently.
-                    inputs = [sources[j]] if len(sources) == len(targets) else sources
-                    for source in inputs:
-                        self._record_extent(expr, target, source, path, emit_errors)
+            for j, target in enumerate(targets):
+                # Ordered tuples transform each component independently.
+                inputs = [source for origin in sorted(finfo.resized_from.get(axis, ()))
+                          for source in (dim_map[origin][j:j + 1] if len(dim_map[origin]) == len(targets) else dim_map[origin])]
+                # An explicit output name states that the lengths agree.
+                if emit_errors and not out_dims and (old := self._extents.unrelated(target, inputs)):
+                    self.error(path, expr.span, f"'{target}' already names a length derived from {old}. "
+                                                f"Name this result yourself, as in {fname}{{{inputs[0]} → new}}(...)")
+                for source in inputs:
+                    self._record_extent(expr, target, source, path, emit_errors)
 
         # Result element type: for polymorphic functions like `ema(ea, sa, mo)`, propagate struct elem from generic arg 0.
-        ret_elem = ret.elem
-        # The element references an input extent, independently of the result axes.
-        target = _ix_target(ret_elem)
-        if target in dim_map and len(dim_map[target]) == 1:
-            ret_elem = "&" + dim_map[target][0]
         if (
             ret_elem == "float"
             and finfo.node.return_type is None
@@ -2329,7 +2615,10 @@ class Checker:
             widen = base == "int" and (arg == "float" or op in ("/", "mean", "lse", "var"))
             mask = arg == "bool" and op in ("+", "-", "*")
             numeric = base in ("int", "float") and (arg in ("int", "float") or mask)
-            if numeric and op != "not" and not mismatch and not widen:
+            if op in PREDICATE_REDUCTIONS:
+                if elem == "bool":
+                    return True
+            elif numeric and op != "not" and not mismatch and not widen:
                 return True
             a, b = (elem, other) if left == record else (other, elem)
             operands = f"{a} {op} {b}" if right else f"{op} {elem}"
@@ -2343,18 +2632,21 @@ class Checker:
             self.error(path, span, f"incompatible record types '{left.elem}' and '{right.elem}'")
         elif report and op:
             self._check_record_op(op, left.elem, right.elem, path, span)
-        return self._combine_elem(left.elem, right.elem)
+        a, b = left.elem, right.elem
+        return join_elem(self.types, *((number_elem(a), number_elem(b)) if op else (a, b)))
 
-    def _combine_elem(self, a: str, b: str) -> str:
-        if a in self.types:
-            return a
-        if b in self.types:
-            return b
-        if a == "float" or b == "float":
-            return "float"
-        if a == "int" or b == "int" or (a == "bool" and b == "bool"):
-            return "int"
-        return a
+    def _holds(self, want, got):
+        """A declared type keeps the value. Integers widen to floats, and an integer can promise to be a reference."""
+        if want == got or want.startswith("(") and got.startswith("("):
+            return True
+        base = self.numeric.get(got, got)
+        if want == "float":
+            return base != "bool" and number_elem(base) in ("int", "float")
+        return (want == "int" and base != "bool" and number_elem(base) == "int") or (want.startswith("&") and base == "int")
+
+    def _need_bool(self, op, elem, path, span):
+        if elem != "bool":
+            self.error(path, span, f"{op} requires bool values, got {elem}")
 
 
 def analyze(files: List[Tuple[str, str]], *, parse_file=parse) -> Analysis:

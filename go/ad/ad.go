@@ -2,6 +2,7 @@ package ad
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -178,7 +179,7 @@ func newTracer(an *check.Analysis, info *check.FuncInfo) *tracer {
 }
 
 func (tr *tracer) fresh(hint string) string {
-	if hint != "" && hint != "v" && hint != "c" && !tr.usedNames[hint] && !check.BuiltinScalarFns[hint] && !check.BuiltinReduceFns[hint] {
+	if hint != "" && hint != "v" && hint != "c" && !tr.usedNames[hint] && !check.BuiltinScalarFns[hint] && !syntax.IsReduction(hint) {
 		tr.usedNames[hint] = true
 		return hint
 	}
@@ -213,6 +214,32 @@ func (tr *tracer) emit(rhs string, sh *check.Shape, op string, deps []string, me
 	tr.shapes[v] = sh
 	tr.tape = append(tr.tape, &tapeNode{v: v, rhs: rhs, shape: sh, op: op, deps: deps, meta: meta})
 	return v
+}
+
+func (tr *tracer) exprRef(v string) string {
+	if c, ok := tr.consts[v]; ok {
+		return c
+	}
+	return v
+}
+
+func (tr *tracer) substAxes(axes []string, dimMap map[string][]string) []string {
+	var out []string
+	for _, a := range axes {
+		if m, ok := dimMap[a]; ok {
+			out = append(out, m...)
+		} else {
+			out = append(out, a)
+		}
+	}
+	return dedupStr(out)
+}
+
+func (tr *tracer) substSingle(ax string, dimMap map[string][]string) string {
+	if m, ok := dimMap[ax]; ok && len(m) == 1 {
+		return m[0]
+	}
+	return ax
 }
 
 // bind names a traced value, giving each name in a tuple target its own item.
@@ -277,49 +304,11 @@ func (tr *tracer) choose(cv, tv, ev, hint string) string {
 	cs, ts, es := tr.shapes[cv], tr.shapes[tv], tr.shapes[ev]
 	axes := dedupStr(append(append(append([]string{}, cs.Axes...), ts.Axes...), es.Axes...))
 	rhs := fmt.Sprintf("(%s if %s else %s)", tr.exprRef(tv), tr.exprRef(cv), tr.exprRef(ev))
-	return tr.emit(rhs, &check.Shape{Axes: axes, Elem: tr.combineElem(ts.Elem, es.Elem)}, "if", []string{tv, ev}, map[string]any{"cond": tr.exprRef(cv)}, hint)
+	return tr.emit(rhs, &check.Shape{Axes: axes, Elem: tr.an.JoinElem(ts.Elem, es.Elem)}, "if", []string{tv, ev}, map[string]any{"cond": tr.exprRef(cv)}, hint)
 }
 
-func (tr *tracer) exprRef(v string) string {
-	if c, ok := tr.consts[v]; ok {
-		return c
-	}
-	return v
-}
-
-func (tr *tracer) substAxes(axes []string, dimMap map[string][]string) []string {
-	var out []string
-	for _, a := range axes {
-		if m, ok := dimMap[a]; ok {
-			out = append(out, m...)
-		} else {
-			out = append(out, a)
-		}
-	}
-	return dedupStr(out)
-}
-
-func (tr *tracer) substSingle(ax string, dimMap map[string][]string) string {
-	if m, ok := dimMap[ax]; ok && len(m) == 1 {
-		return m[0]
-	}
-	return ax
-}
-
-func (tr *tracer) combineElem(a, b string) string {
-	if _, ok := tr.an.Types[a]; ok {
-		return a
-	}
-	if _, ok := tr.an.Types[b]; ok {
-		return b
-	}
-	if a == "float" || b == "float" {
-		return "float"
-	}
-	if a == "int" || b == "int" {
-		return "int"
-	}
-	return a
+func (tr *tracer) operatorElem(a, b string) string {
+	return tr.an.JoinElem(check.NumberElem(a), check.NumberElem(b))
 }
 
 func (tr *tracer) traceFunc(info *check.FuncInfo, argVars []string, dimMap map[string][]string) (string, error) {
@@ -394,7 +383,7 @@ func (tr *tracer) scanLines(out, prev, axis, init, fn string, vars, residuals []
 	binds := []string{carry + " = " + seed}
 	lhs := out
 	if len(residuals) > 0 {
-		lhs = "(" + strings.Join(append([]string{out}, residuals...), ", ") + ")"
+		lhs = strings.Join(append([]string{out}, residuals...), ", ")
 		for range residuals {
 			binds = append(binds, tr.fresh("slot")+" = 0")
 		}
@@ -406,10 +395,52 @@ func (tr *tracer) scanLines(out, prev, axis, init, fn string, vars, residuals []
 	}
 }
 
+func (tr *tracer) traceReduce(op, body string, axes []string, hint string) string {
+	base := tr.shapes[body]
+	out := &check.Shape{Elem: base.Elem}
+	for _, a := range base.Axes {
+		if !slices.Contains(axes, a) && !slices.Contains(axes, "*") {
+			out.Axes = append(out.Axes, a)
+		}
+	}
+	rhs := fmt.Sprintf("%s{%s} %s", op, fmtAxesSpec(axes), tr.exprRef(body))
+	if len(axes) == 0 {
+		rhs = fmt.Sprintf("%s(%s)", op, tr.exprRef(body))
+	}
+	if syntax.IsIndexReduction(op) || syntax.IsPredicateReduction(op) {
+		if syntax.IsIndexReduction(op) {
+			out.Elem = "&" + axes[0]
+		}
+		return tr.emit(rhs, out, "const", nil, nil, hint)
+	}
+	out.Elem = check.NumberElem(base.Elem)
+	if op == "mean" {
+		out.Elem = "float"
+	}
+	return tr.emit(rhs, out, "reduce", []string{body}, map[string]any{"op": op, "axes": axes}, hint)
+}
+
 func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[string][]string, path, hint string) (string, error) {
 	switch ex := expr.(type) {
 	case *syntax.Coordinate:
-		return tr.traceExpr(&syntax.Name{Span: ex.Span, ID: ex.ID}, env, dimMap, path, hint)
+		mapped := tr.substAxes([]string{ex.ID}, dimMap)
+		code := fmt.Sprintf("(for %s. %s)", mapped[0], mapped[0])
+		if len(mapped) > 1 {
+			code = "ravel(" + strings.Join(mapped, ", ") + ")"
+		}
+		v := tr.emit(code, &check.Shape{Axes: mapped, Elem: "int"}, "const", nil, nil, "c")
+		tr.consts[v] = code
+		return v, nil
+	case *syntax.Block:
+		local := maps.Clone(env)
+		for _, b := range ex.Bindings {
+			v, err := tr.traceExpr(b.Init, local, dimMap, path, b.Name)
+			if err != nil {
+				return "", err
+			}
+			local[b.Name] = v
+		}
+		return tr.traceExpr(ex.Result, local, dimMap, path, hint)
 	case *syntax.Broadcast:
 		v, err := tr.traceExpr(ex.Body, env, dimMap, path, "v")
 		if err != nil {
@@ -448,14 +479,7 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 				return v, nil
 			}
 		}
-		mapped := tr.substAxes([]string{ex.ID}, dimMap)
-		code := fmt.Sprintf("(for %s. %s)", mapped[0], mapped[0])
-		if len(mapped) > 1 {
-			code = "ravel(" + strings.Join(mapped, ", ") + ")"
-		}
-		v := tr.emit(code, &check.Shape{Axes: mapped, Elem: "int"}, "const", nil, nil, "c")
-		tr.consts[v] = code
-		return v, nil
+		return tr.traceExpr(&syntax.SizeExpr{Span: ex.Span, Expr: ex}, env, dimMap, path, hint)
 	case *syntax.SizeExpr:
 		if nm, ok := ex.Expr.(*syntax.Name); ok {
 			mapped := tr.substAxes([]string{nm.ID}, dimMap)
@@ -481,7 +505,7 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 		if ex.Op == "not" {
 			return tr.emit(fmt.Sprintf("(not %s)", tr.exprRef(ov)), &check.Shape{Axes: sh.Axes, Elem: "bool"}, "const", nil, nil, hint), nil
 		}
-		return tr.emit(fmt.Sprintf("(%s%s)", ex.Op, tr.exprRef(ov)), sh, "un", []string{ov}, map[string]any{"op": ex.Op}, hint), nil
+		return tr.emit(fmt.Sprintf("(%s%s)", ex.Op, tr.exprRef(ov)), &check.Shape{Axes: sh.Axes, Elem: check.NumberElem(sh.Elem)}, "un", []string{ov}, map[string]any{"op": ex.Op}, hint), nil
 	case *syntax.Binary:
 		lv, err := tr.traceExpr(ex.Left, env, dimMap, path, "v")
 		if err != nil {
@@ -498,9 +522,9 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 		case "==", "!=", "<", "<=", ">", ">=", "and", "or":
 			return tr.emit(rhs, &check.Shape{Axes: axes, Elem: "bool"}, "const", nil, nil, hint), nil
 		case "//", "%":
-			return tr.emit(rhs, &check.Shape{Axes: axes, Elem: "int"}, "const", nil, nil, hint), nil
+			return tr.emit(rhs, &check.Shape{Axes: axes, Elem: tr.operatorElem(ls.Elem, rs.Elem)}, "const", nil, nil, hint), nil
 		}
-		return tr.emit(rhs, &check.Shape{Axes: axes, Elem: tr.combineElem(ls.Elem, rs.Elem)}, "bin", []string{lv, rv}, map[string]any{"op": ex.Op}, hint), nil
+		return tr.emit(rhs, &check.Shape{Axes: axes, Elem: tr.operatorElem(ls.Elem, rs.Elem)}, "bin", []string{lv, rv}, map[string]any{"op": ex.Op}, hint), nil
 	case *syntax.Contract:
 		lv, err := tr.traceExpr(ex.Left, env, dimMap, path, "v")
 		if err != nil {
@@ -524,7 +548,7 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 			cs = "{" + strings.Join(cAxes, " ") + "}"
 		}
 		rhs := fmt.Sprintf("(%s *%s %s)", tr.exprRef(lv), cs, tr.exprRef(rv))
-		return tr.emit(rhs, &check.Shape{Axes: dedupStr(outAxes), Elem: tr.combineElem(ls.Elem, rs.Elem)}, "contract", []string{lv, rv}, map[string]any{"axes": cAxes}, hint), nil
+		return tr.emit(rhs, &check.Shape{Axes: dedupStr(outAxes), Elem: tr.operatorElem(ls.Elem, rs.Elem)}, "contract", []string{lv, rv}, map[string]any{"axes": cAxes}, hint), nil
 	case *syntax.ReduceExpr:
 		var rawAxes []string
 		for _, d := range ex.Dims {
@@ -535,21 +559,8 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 		if err != nil {
 			return "", err
 		}
-		if ex.Op == "sum" || ex.Op == "mean" || ex.Op == "max" || ex.Op == "min" || ex.Op == "prod" {
-			bs := tr.shapes[bv]
-			rset := toSet(rAxes)
-			var outAxes []string
-			for _, a := range bs.Axes {
-				if !rset[a] {
-					outAxes = append(outAxes, a)
-				}
-			}
-			elem := bs.Elem
-			if ex.Op == "mean" {
-				elem = "float"
-			}
-			rhs := fmt.Sprintf("%s{%s} %s", ex.Op, fmtAxesSpec(rAxes), tr.exprRef(bv))
-			return tr.emit(rhs, &check.Shape{Axes: outAxes, Elem: elem}, "reduce", []string{bv}, map[string]any{"op": ex.Op, "axes": rAxes}, hint), nil
+		if syntax.IsPrimitiveReduction(ex.Op) {
+			return tr.traceReduce(ex.Op, bv, rAxes, hint), nil
 		}
 		if fn, ok := tr.an.Funcs[ex.Op]; ok {
 			subMap := map[string][]string{}
@@ -603,12 +614,10 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 				firstPos = len(rem)
 			}
 			newAxes := dedupStr(append(append(append([]string{}, rem[:firstPos]...), dst...), rem[firstPos:]...))
-			srcSpec := fmtAxesSpec(src)
-			if op.Mode == "ravel" {
-				srcSpec = "ravel(" + strings.Join(src, " ") + ")"
-			}
-			rhs := fmt.Sprintf("%s{%s=%s}", tr.exprRef(cur), fmtAxesSpec(dst), srcSpec)
-			cur = tr.emit(rhs, &check.Shape{Axes: newAxes, Elem: ts.Elem}, "axis_op", []string{cur}, map[string]any{"src": src, "dst": dst, "mode": op.Mode}, hint)
+			rhs := fmt.Sprintf("%s{%s}", tr.exprRef(cur), fmtAxisOp(src, dst, op.Mode))
+			inverse := map[string]string{"ravel": "unravel", "unravel": "ravel"}[op.Mode]
+			cur = tr.emit(rhs, &check.Shape{Axes: newAxes, Elem: ts.Elem}, "axis_op", []string{cur},
+				map[string]any{"inverse": fmtAxisOp(dst, src, inverse)}, hint)
 		}
 		return cur, nil
 	case *syntax.IndexExpr:
@@ -636,9 +645,6 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 			return "", err
 		}
 		for _, item := range ex.Items {
-			if item.Target == nil {
-				return "", fmt.Errorf("predicate indexing inside AD not yet supported")
-			}
 			tgt := item.Target.Expand()
 			if len(tgt) > 1 {
 				// Tuple gather: e.g. `x[(gz gy gx) = ti]`
@@ -755,6 +761,16 @@ func (tr *tracer) traceExpr(expr syntax.Expr, env map[string]string, dimMap map[
 				return "", err
 			}
 			argVars[i] = av
+		}
+		if syntax.IsPrimitiveReduction(fname) && tr.an.Funcs[fname] == nil {
+			var axes []string
+			for _, d := range inDims {
+				axes = append(axes, tr.substAxes(d.Expand(), dimMap)...)
+			}
+			if len(inDims) == 0 {
+				axes = tr.shapes[argVars[0]].Axes
+			}
+			return tr.traceReduce(fname, argVars[0], axes, hint), nil
 		}
 		if check.BuiltinScalarFns[fname] {
 			var axes []string
@@ -1407,9 +1423,7 @@ func emitBackwardTensy(
 			}
 		case "axis_op":
 			a := node.deps[0]
-			src := node.meta["src"].([]string)
-			dst := node.meta["dst"].([]string)
-			addCot(a, fmt.Sprintf("%s{%s=%s}", dv, fmtAxesSpec(src), fmtAxesSpec(dst)))
+			addCot(a, fmt.Sprintf("%s{%s}", dv, node.meta["inverse"]))
 		case "index":
 			a := node.deps[0]
 			sa := tr.shapes[a]
@@ -1475,7 +1489,7 @@ func emitBackwardTensy(
 				index = fmt.Sprintf("(%s * %s + %s)", index, sizes[i], coords[i])
 			}
 			bwdLines = append(bwdLines,
-				fmt.Sprintf("    (%s) = %s", strings.Join(coords, ", "), ref(iv)),
+				fmt.Sprintf("    %s = %s", strings.Join(coords, ", "), ref(iv)),
 				fmt.Sprintf("    %s = %s", flat, strings.Join(sizes, " * ")),
 				fmt.Sprintf("    %s = %s", offset, index))
 			term := fmt.Sprintf("%s * (%s == (for %s. %s))", dv, offset, flat, flat)
@@ -1588,10 +1602,7 @@ func emitBackwardTensy(
 					addCot(aa.v, fmt.Sprintf("(sum{%s} %s)", scanAx, g))
 				}
 			}
-			lhs := dInV
-			if len(outputs) > 1 {
-				lhs = "(" + strings.Join(outputs, ", ") + ")"
-			}
+			lhs := strings.Join(outputs, ", ")
 			bwdLines = append(bwdLines, fmt.Sprintf("    %s = scan %s with %s", lhs, scanAx, strings.Join(seeds, ", ")))
 			call := fmt.Sprintf("%s%s(%s)", bwdFnName, bindS, strings.Join(bwdCallArgs, ", "))
 			if len(extra) > 0 && len(outputs) > 1 {
@@ -1599,11 +1610,11 @@ func emitBackwardTensy(
 				for i := range parts {
 					parts[i] = freshCot("part")
 				}
-				bwdLines = append(bwdLines, "        ("+strings.Join(parts, ", ")+") = "+call)
+				bwdLines = append(bwdLines, "        "+strings.Join(parts, ", ")+" = "+call)
 				for i := 1; i < len(parts); i++ {
 					parts[i] = reduceTo(parts[i], extra, nil)
 				}
-				call = "(" + strings.Join(parts, ", ") + ")"
+				call = strings.Join(parts, ", ")
 			}
 			bwdLines = append(bwdLines, "        "+call)
 			if active[initVar] {
@@ -1637,6 +1648,16 @@ func emitBackwardTensy(
 	}
 
 	// Build final gradient expressions for each target param.
+	signatureAxes := func(axes []string) []string {
+		out := make([]string, len(axes))
+		for i, a := range axes {
+			out[i] = a
+			if info.PackDims[a] {
+				out[i] = "(" + a + ")"
+			}
+		}
+		return out
+	}
 	anyEll := false
 	for _, ps := range info.ParamShapes {
 		if ps.HasEllipsis {
@@ -1693,7 +1714,7 @@ func emitBackwardTensy(
 			}
 		}
 		_, isStruct := an.Types[ps.Elem]
-		rAx := append([]string{}, ps.Axes...)
+		rAx := signatureAxes(ps.Axes)
 		if ps.HasEllipsis || (mode == "vjp" && anyEll && isStruct) {
 			rAx = append(rAx, "...")
 		}
@@ -1727,7 +1748,7 @@ func emitBackwardTensy(
 			retAnn = " -> " + builtAnns[0]
 		}
 	} else {
-		finalExpr = "(" + strings.Join(builtExprs, ", ") + ")"
+		finalExpr = strings.Join(builtExprs, ", ")
 		retAnn = " -> (" + strings.Join(builtAnns, ", ") + ")"
 	}
 
@@ -1743,7 +1764,11 @@ func emitBackwardTensy(
 		case "scan":
 			bindings[n.meta["prev_var"].(string)] = n.v
 		case "size":
-			bindings[n.meta["ax"].(string)] = n.v
+			// The incoming cotangent already binds every output index.
+			ax := n.meta["ax"].(string)
+			if mode != "vjp" || !slices.Contains(outShape.Axes, ax) {
+				bindings[ax] = n.v
+			}
 		}
 	}
 	needed := map[string]bool{}
@@ -1916,7 +1941,7 @@ func emitBackwardTensy(
 		var origParams []string
 		for i, p := range info.Node.Params {
 			ps := info.ParamShapes[i]
-			axList := append([]string{}, ps.Axes...)
+			axList := signatureAxes(ps.Axes)
 			if ps.HasEllipsis {
 				axList = append(axList, "...")
 			}
@@ -1950,7 +1975,7 @@ func emitBackwardTensy(
 				fwdOutLines = append(fwdOutLines, fmt.Sprintf("    %s = %s", n.v, n.rhs))
 			}
 		}
-		fwdOutLines = append(fwdOutLines, fmt.Sprintf("    (%s)", strings.Join(fwdRetItems, ", ")))
+		fwdOutLines = append(fwdOutLines, "    "+strings.Join(fwdRetItems, ", "))
 		splitOut.fwdSrc = strings.Join(fwdOutLines, "\n") + "\n"
 
 		// 2. Build bwd_res: takes origParams + savedVars + dy; only keeps cheap elementwise/view ops!
@@ -1958,7 +1983,7 @@ func emitBackwardTensy(
 		for _, sv := range savedVars {
 			bwdParams = append(bwdParams, resParamDecl(sv, tr.shapes[sv]))
 		}
-		dyAx := append([]string{}, outShape.Axes...)
+		dyAx := signatureAxes(outShape.Axes)
 		if anyEll {
 			dyAx = append(dyAx, "...")
 		}
@@ -1994,7 +2019,7 @@ func emitBackwardTensy(
 	var paramStrs []string
 	for i, p := range info.Node.Params {
 		ps := info.ParamShapes[i]
-		axList := append([]string{}, ps.Axes...)
+		axList := signatureAxes(ps.Axes)
 		if ps.HasEllipsis {
 			axList = append(axList, "...")
 		}
@@ -2011,7 +2036,7 @@ func emitBackwardTensy(
 		}
 	}
 	if mode == "vjp" {
-		dyAx := append([]string{}, outShape.Axes...)
+		dyAx := signatureAxes(outShape.Axes)
 		if anyEll {
 			dyAx = append(dyAx, "...")
 		}
@@ -2059,6 +2084,16 @@ func funcHasRecurrence(info *check.FuncInfo) bool {
 		}
 	}
 	return false
+}
+
+func fmtAxisOp(src, dst []string, mode string) string {
+	switch mode {
+	case "ravel":
+		return fmtAxesSpec(dst) + "=ravel(" + strings.Join(src, " ") + ")"
+	case "unravel":
+		return "(" + strings.Join(dst, " ") + ")=" + fmtAxesSpec(src)
+	}
+	return fmtAxesSpec(dst) + "=" + fmtAxesSpec(src)
 }
 
 func fmtAxesSpec(axes []string) string {

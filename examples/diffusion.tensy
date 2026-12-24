@@ -27,7 +27,9 @@ abar(be[t]) → [t] = for t. prod{t'} ((1 - be[t = t']) if t' ≤ t else 1)
 
 # Sinusoidal embedding of a time value along Pair = {sn, cs}.
 temb(tv[...], om[f]) → [j f ...]
-    for j. sin(tv * om) if j == 0 else cos(tv * om)
+    for j.
+        angle = tv * om
+        sin(angle) if j == 0 else cos(angle)
 
 # Time-conditioned noise predictor.
 eps(x[d ...], tv[...], w : [...]DenW)

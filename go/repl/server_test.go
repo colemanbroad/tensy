@@ -212,7 +212,8 @@ loss(x[i], w[i o]) -> float
 		recC := postJSON(t, h, "/api/run", runReq{
 			Code:        string(compSrc),
 			Fn:          "components",
-			Dims:        map[string]int64{"z": 8, "h": 12, "w": 12, "i": 16},
+			Dims:        map[string]int64{"z": 8, "h": 12, "w": 12},
+			Statics:     map[string]int64{"steps": 16},
 			DType:       "f32",
 			InputPreset: "components3d",
 		})

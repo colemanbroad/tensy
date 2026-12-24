@@ -6,8 +6,8 @@ target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]HeadW)
 jem2(w : JemW, tw : TeachW, d : JemIn, st : int)
     assert l > 0
 
-    pos      = for gz gy gx. sincos{→ dim}(gz, gy, gx)
     t_patch  = tembed(d, tw)
+    pos      = for gz gy gx. sincos{→ dim}(gz, gy, gx)
     s_patch  = patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
     s_input  = w.mt if d.ms else s_patch
     t_stream = residreg{(gz gy gx) dim reg}(t_patch + pos, tw.enc, tw.rg)

@@ -16,17 +16,13 @@ var BuiltinScalarFns = map[string]bool{
 	"ceil": true, "round": true, "sign": true, "stopgrad": true,
 }
 
-var BuiltinReduceFns = map[string]bool{
-	"sum": true, "prod": true, "mean": true,
-	"max": true, "min": true, "lse": true, "var": true,
-}
-
 var PrimitiveTypes = map[string]bool{
 	"float": true,
 	"int":   true, "bool": true,
 }
 
 type Shape struct {
+	Pack         string            // one value per member of an ordered index tuple
 	FieldRenames map[string]string // Value-local substitution of indices inside fields.
 	Axes         []string
 	Elem         string
@@ -86,17 +82,21 @@ func (s *Shape) Format() string {
 	if s.HasEllipsis {
 		ax = append(ax, "...")
 	}
-	if len(ax) == 0 {
-		return s.Elem
+	elem := s.Elem
+	if s.Pack != "" {
+		elem = "(" + elem + " for each index in " + s.Pack + ")"
 	}
-	return "[" + strings.Join(ax, " ") + "]" + s.Elem
+	if len(ax) == 0 {
+		return elem
+	}
+	return "[" + strings.Join(ax, " ") + "]" + elem
 }
 
 func (s *Shape) Equal(o *Shape) bool {
 	if s == nil || o == nil {
 		return s == o
 	}
-	if !maps.Equal(s.FieldRenames, o.FieldRenames) || s.Elem != o.Elem || s.HasEllipsis != o.HasEllipsis || len(s.Axes) != len(o.Axes) || len(s.SubShapes) != len(o.SubShapes) {
+	if s.Pack != o.Pack || !maps.Equal(s.FieldRenames, o.FieldRenames) || s.Elem != o.Elem || s.HasEllipsis != o.HasEllipsis || len(s.Axes) != len(o.Axes) || len(s.SubShapes) != len(o.SubShapes) {
 		return false
 	}
 	for i := range s.Axes {
@@ -132,17 +132,23 @@ type ParamShape struct {
 }
 
 type FuncInfo struct {
+	equalArities  [][2][]string
 	reductions    map[reductionPair]bool
 	ExtentAxes    map[string][]string
 	DependentData bool
 	Path          string
 	Node          *syntax.FuncDef
 	InDims        []string
+	RefInputs     map[string]int    // reference-only index -> first argument
 	PackDims      map[string]bool   // axes declared as ordered tuples `[(s) ...]`
+	ShapeInputs   []string          // ordered tuples supplied without a value argument
+	PackSources   map[string]string // computed tuple -> input supplying its arity
+	SingleDims    map[string]string // slot -> first scalar use
 	ParamDomains  map[string]string // inline domains declared on params `x[pos : Seq]`
 	ParamShapes   []ParamShape
 	ReturnShape   *Shape
 	LocalShapes   map[string]*Shape
+	SingleUseDefs map[string]*syntax.AssignStmt // definition visible at the sole read, nil for multiple reads
 	resizedFrom   map[string][]string
 	SizeFacts     map[string]*Poly // symbolic size facts inside function
 }
@@ -245,9 +251,10 @@ func (an *Analysis) VectorShape(expr syntax.Expr) *Shape {
 type checker struct {
 	steps           []string
 	bound           map[string]bool
+	implied         map[string]string // unbound parent -> bound child
 	local           map[syntax.Expr]*Shape
 	currentFunc     *FuncInfo
-	reductionCalls  []reductionCall
+	indexCalls      []indexCall
 	parents         map[string][]string
 	fileParents     map[string]map[string][]string
 	dependentData   bool
@@ -264,7 +271,11 @@ type checker struct {
 }
 
 func (c *checker) addErr(path string, sp syntax.Span, msg string) {
-	c.an.Diags = append(c.an.Diags, Diag{path, sp.Line, sp.Col, sp.EndCol, "error", msg})
+	diag := Diag{path, sp.Line, sp.Col, sp.EndCol, "error", msg}
+	// Inserting a missing broadcast infers a reduction body twice.
+	if !slices.Contains(c.an.Diags, diag) {
+		c.an.Diags = append(c.an.Diags, diag)
+	}
 }
 
 func (c *checker) addWarn(path string, sp syntax.Span, msg string) {
@@ -282,6 +293,7 @@ func (c *checker) run() {
 		c.validateTypes(prog.Path, prog.Stmts)
 		c.registerNamedAliases(prog)
 	}
+	c.extents = c.newExtentScope(nil, "", false)
 	for _, prog := range c.an.Programs {
 		c.collectTopConstants(prog)
 	}
@@ -292,21 +304,40 @@ func (c *checker) run() {
 		c.declareExtents(prog.Stmts, c.an.GlobalsByFile[prog.Path], prog.Path, true)
 		c.fileParents[prog.Path] = c.parents
 	}
-	for pass := 0; pass < 2; pass++ {
-		for _, fname := range c.an.FuncOrder {
-			c.checkFunc(c.an.Funcs[fname], false)
+	// Check helpers before callers, preserving FuncOrder for tooling.
+	done, active := map[*FuncInfo]bool{}, map[*FuncInfo]bool{}
+	var visit func(*FuncInfo)
+	visit = func(fn *FuncInfo) {
+		if fn == nil || done[fn] {
+			return
 		}
+		if active[fn] {
+			// A recursive edge needs a provisional result before the caller runs.
+			c.checkFunc(fn, false)
+			return
+		}
+		active[fn] = true
+		for _, name := range fn.Node.Callees {
+			callee := c.an.Funcs[name]
+			if c.an.FuncAliases[name] != nil {
+				callee, _, _, _, _ = c.resolveAlias(name)
+			}
+			visit(callee)
+		}
+		delete(active, fn)
+		c.checkFunc(fn, true)
+		done[fn] = true
 	}
-	for _, alias := range c.an.FuncAliases {
-		c.validateAlias(alias)
-	}
-	for _, fname := range c.an.FuncOrder {
-		c.checkFunc(c.an.Funcs[fname], true)
+	for _, name := range c.an.FuncOrder {
+		visit(c.an.Funcs[name])
 	}
 	for _, prog := range c.an.Programs {
 		c.checkTopStmts(prog)
 	}
-	c.checkReductionCalls()
+	c.checkIndexCalls()
+	for _, alias := range c.an.FuncAliases {
+		c.validateAlias(alias)
+	}
 }
 
 func (c *checker) validateTypes(path string, stmts []syntax.Stmt) {
@@ -526,16 +557,48 @@ func (c *checker) registerFunc(path string, fn *syntax.FuncDef) {
 			}
 		}
 	}
+	// Bind the remaining reference targets after the shape indices, in
+	// parameter order. They have an identity even without a physical axis.
+	var refInputs map[string]int
+	for i, ps := range pshapes {
+		if target, ok := IxTarget(ps.Elem); ok && !seen[target] {
+			if refInputs == nil {
+				refInputs = map[string]int{}
+			}
+			refInputs[target] = i
+			seen[target] = true
+			inDims = append(inDims, target)
+		}
+	}
 	var retSh *Shape
+	var shapeInputs []string
 	if fn.ReturnType != nil {
 		retSh, _ = typeToShape(fn.ReturnType)
+		for _, a := range collectPackDims(fn.ReturnType.Shape) {
+			if !seen[a] {
+				packDims[a], seen[a] = true, true
+				if slices.ContainsFunc(fn.Body, func(st syntax.Stmt) bool {
+					d, ok := st.(*syntax.DomainDecl)
+					return ok && d.SizeExpr != nil && slices.Contains(d.Names, a)
+				}) {
+					continue
+				}
+				shapeInputs = append(shapeInputs, a)
+				inDims = append(inDims, a)
+			}
+		}
 	}
 	if _, exists := c.an.Funcs[fn.Name]; !exists {
 		c.an.FuncOrder = append(c.an.FuncOrder, fn.Name)
 	}
 	c.an.Funcs[fn.Name] = &FuncInfo{
-		Path: path, Node: fn, InDims: inDims, PackDims: packDims, ParamDomains: paramDomains, ParamShapes: pshapes,
-		ReturnShape: retSh, LocalShapes: map[string]*Shape{}, SizeFacts: map[string]*Poly{},
+		Path: path, Node: fn, InDims: inDims, RefInputs: refInputs, PackDims: packDims, ParamDomains: paramDomains, ParamShapes: pshapes,
+		ReturnShape: retSh, ShapeInputs: shapeInputs, LocalShapes: map[string]*Shape{}, SizeFacts: map[string]*Poly{},
+	}
+	for _, ps := range pshapes {
+		if target, ok := IxTarget(ps.Elem); ok {
+			c.an.Funcs[fn.Name].requireSingle(target, "a reference target")
+		}
 	}
 }
 
@@ -584,11 +647,21 @@ func (c *checker) validateAlias(al *FuncAlias) {
 		c.addErr(al.Path, al.Node.Span, fmt.Sprintf("alias '%s': '%s' expects %d index arg(s) (%s), got %d",
 			al.Name, fn.Node.Name, len(fn.InDims), strings.Join(fn.InDims, " "), len(inDims)))
 	}
+	bound := map[string]syntax.DimArg{}
+	for i, slot := range fn.InDims {
+		if i < len(inDims) {
+			bound[slot] = inDims[i]
+		}
+	}
 	for _, nd := range named {
+		bound[nd.Slot] = nd.Arg
 		if !containsStr(fn.InDims, nd.Slot) {
 			c.addErr(al.Path, al.Node.Span, fmt.Sprintf("alias '%s': '%s' has no index slot '%s' (available: %s)",
 				al.Name, fn.Node.Name, nd.Slot, strings.Join(fn.InDims, " ")))
 		}
+	}
+	for slot, arg := range bound {
+		c.checkIndexArg(fn, slot, arg.Expand(), nil, al.Path, arg.Span)
 	}
 	if hasArrow && fn.ReturnShape != nil && len(outDims) > len(fn.ReturnShape.Axes) {
 		c.addErr(al.Path, al.Node.Span, fmt.Sprintf("alias '%s': '%s' returns %d index/indices (%s), got %d after '->'",
@@ -596,11 +669,40 @@ func (c *checker) validateAlias(al *FuncAlias) {
 	}
 }
 
+// Evaluate the RHS before publishing the new identity to subsequent gathers.
+func (c *checker) inferAssignment(stmt *syntax.AssignStmt, env map[string]*Shape, path string, report bool) *Shape {
+	shape := c.inferExpr(stmt.Value, env, path, report)
+	if shape != nil && c.currentFunc != nil {
+		for _, a := range shape.Axes {
+			c.curLocalDims[a] = true
+		}
+		for _, part := range shape.SubShapes {
+			for _, a := range part.Axes {
+				c.curLocalDims[a] = true
+			}
+		}
+	}
+	// Typed scalar assignments also produce a size declaration checked by checkFunc.
+	v, typed := stmt.Value.(*syntax.Typed)
+	declared := typed && v.Type.Shape == nil
+	for _, name := range lhsNames(stmt.Target) {
+		if report && !declared && c.currentFunc != nil && slices.Contains(c.currentFunc.InDims, name) {
+			c.addErr(path, stmt.Span, fmt.Sprintf("cannot rebind input index '%s'", name))
+		}
+		c.extents.assignments[name] = stmt
+	}
+	return shape
+}
+
 func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 	c.currentFunc = info
 	defer func() { c.currentFunc = nil }()
 	env := map[string]*Shape{}
+	localDims := map[string]bool{}
 	for i, p := range info.Node.Params {
+		if p.IsLength {
+			localDims[p.Name] = true
+		}
 		ps := info.ParamShapes[i]
 		if p.IsFnParam {
 			env[p.Name] = &Shape{Elem: "__fn_param"}
@@ -608,18 +710,12 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 			env[p.Name] = &Shape{Axes: ps.Axes, Elem: ps.Elem, HasEllipsis: ps.HasEllipsis}
 		}
 	}
-	localDims := map[string]bool{}
 	localDomains := map[string]string{}
 	for k, v := range info.ParamDomains {
 		localDomains[k] = v
 	}
 	for _, d := range info.InDims {
 		localDims[d] = true
-	}
-	for _, ps := range info.ParamShapes {
-		if ixAx, ok := IxTarget(ps.Elem); ok {
-			localDims[ixAx] = true
-		}
 	}
 	localSizes := map[string]int{}
 	if info.Node.ReturnType != nil {
@@ -629,8 +725,10 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 		}
 	}
 	info.SizeFacts = map[string]*Poly{}
+	needsDiscovery := info.Node.ForwardReads
 	for _, stmt := range info.Node.Body {
 		if dd, ok := stmt.(*syntax.DomainDecl); ok {
+			needsDiscovery = needsDiscovery || dd.SizeExpr != nil
 			domName := ""
 			if dd.Domain != nil {
 				if nm, ok := dd.Domain.(*syntax.Name); ok {
@@ -638,6 +736,9 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 				}
 			}
 			for _, nm := range dd.Names {
+				if emitErrors && dd.SizeExpr != nil && slices.Contains(info.InDims, nm) {
+					c.addErr(info.Path, dd.Span, fmt.Sprintf("cannot rebind input index '%s'", nm))
+				}
 				localDims[nm] = true
 				if domName != "" {
 					localDomains[nm] = domName
@@ -661,7 +762,6 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 			}
 		}
 	}
-	c.curLocalDims = localDims
 	c.curLocalDomains = localDomains
 	c.curPackDims = info.PackDims
 	if c.curPackDims == nil {
@@ -683,8 +783,12 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 		}
 	}
 	var lastShape *Shape
-	for passIdx := 0; passIdx < 3; passIdx++ {
-		report := emitErrors && passIdx == 2
+	// Length expressions run before the body, so even an earlier assignment
+	// can be a forward read there. Ordinary straight-line code needs one pass.
+	report := emitErrors && (len(localVars) == 0 || !needsDiscovery)
+	for remaining := len(localVars); ; remaining-- {
+		info.SingleUseDefs = map[string]*syntax.AssignStmt{}
+		c.curLocalDims = maps.Clone(localDims)
 		c.extents = c.newExtentScope(info.Node.Body, info.Path, report)
 		c.parents = maps.Clone(c.fileParents[info.Path])
 		c.dependentData = false
@@ -699,10 +803,7 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 				if c.bindIndexValue(s, env, info, report) {
 					continue
 				}
-				valSh := c.inferExpr(s.Value, env, info.Path, report)
-				for _, binding := range lhsNames(s.Target) {
-					c.extents.versions[binding] = s.Span.Line
-				}
+				valSh := c.inferAssignment(s, env, info.Path, report)
 				if tup, ok := s.Target.(*syntax.TupleExpr); ok {
 					parts := valSh.tupleParts()
 					if parts != nil {
@@ -712,6 +813,7 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 						for i := 0; i < len(tup.Items) && i < len(parts); i++ {
 							if nm := lhsName(tup.Items[i]); nm != "" {
 								env[nm] = parts[i]
+								c.curIntervals[nm] = nil
 							}
 						}
 						continue
@@ -719,10 +821,10 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 				}
 				nm := lhsName(s.Target)
 				lax := lhsAxes(s.Target)
-				if nm != "" && len(lax) == 0 {
-					if iv := c.inferInterval(s.Value, c.curIntervals, info.Path); iv != nil {
-						c.curIntervals[nm] = iv
-					}
+				if len(lax) == 0 {
+					c.curIntervals[nm] = c.inferInterval(s.Value, c.curIntervals, info.Path)
+				} else {
+					c.curIntervals[nm] = nil
 				}
 				if nm != "" && valSh != nil {
 					ax := valSh.Axes
@@ -732,9 +834,6 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 					bound := *valSh
 					bound.Axes = ax
 					env[nm] = &bound
-					for _, a := range ax {
-						c.curLocalDims[a] = true
-					}
 				} else if nm != "" && len(lax) > 0 {
 					if _, exists := env[nm]; !exists {
 						env[nm] = &Shape{Axes: lax, Elem: "float"}
@@ -763,6 +862,21 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 				}
 			case *syntax.ExprStmt:
 				lastShape = c.inferExpr(s.Expr, env, info.Path, report)
+				if report && info.Node.ReturnType != nil {
+					if target, ok := IxTarget(info.Node.ReturnType.Elem); ok {
+						c.checkInside(s.Expr, target, info.Path, s.Expr.GetSpan())
+					}
+				}
+			}
+		}
+		if report || !emitErrors {
+			break
+		}
+		report = true
+		for name, shape := range c.extents.earlyReads {
+			if remaining > 1 && !shape.Equal(env[name]) {
+				report = false
+				break
 			}
 		}
 	}
@@ -782,13 +896,17 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 		merged[k] = v
 	}
 	info.LocalShapes = merged
+	if emitErrors && lastShape != nil && lastShape.Pack != "" {
+		c.addErr(info.Path, info.Node.Span, "consume tuple components before returning a tensor")
+	}
 	if info.Node.ReturnType != nil {
 		rsh, _ := typeToShape(info.Node.ReturnType)
 		if lastShape != nil && lastShape.HasEllipsis && !rsh.HasEllipsis && len(rsh.SubShapes) == 0 {
 			rsh = &Shape{Axes: rsh.Axes, Elem: rsh.Elem, HasEllipsis: true}
 		}
-		if emitErrors && lastShape != nil && c.an.Numeric[rsh.Elem] != "" && lastShape.Elem != rsh.Elem {
-			c.addErr(info.Path, info.Node.Span, fmt.Sprintf("expected %s, got %s", rsh.Elem, lastShape.Elem))
+		if emitErrors && lastShape != nil && len(lastShape.SubShapes) == 0 && (!c.holds(rsh.Elem, lastShape.Elem) ||
+			!hasAnonymous(lastShape) && !maps.Equal(strSet(rsh.Axes), strSet(lastShape.Axes))) {
+			c.addErr(info.Path, info.Node.Span, fmt.Sprintf("expected %s, got %s", rsh.Format(), lastShape.Format()))
 		}
 		if lastShape != nil && lastShape.Elem == rsh.Elem {
 			rsh.FieldRenames = lastShape.FieldRenames
@@ -800,7 +918,10 @@ func (c *checker) checkFunc(info *FuncInfo, emitErrors bool) {
 	if emitErrors && hasAnonymous(lastShape) && !c.validSliceResult(info, lastShape, env) {
 		c.addErr(info.Path, info.Node.Span, "anonymous slice axes need fresh names in the return type or an explicit rename")
 	}
-	c.checkParents(info.ReturnShape, info.Path, info.Node.Span, emitErrors)
+	// A reduction or call already checked the same result at its own location.
+	if info.ReturnShape != nil && (!info.ReturnShape.Equal(lastShape) || !c.needsParentCheck(c.extents.result, lastShape)) {
+		c.checkParents(info.ReturnShape, info.Path, info.Node.Span, emitErrors)
+	}
 	info.ExtentAxes = c.parents
 	info.DependentData = c.dependentData
 	info.resizedFrom = map[string][]string{}
@@ -833,8 +954,7 @@ func (c *checker) checkTopStmts(prog *syntax.Program) {
 			if _, isAl := c.an.FuncAliases[nm]; isAl {
 				continue
 			}
-			sh := c.inferExpr(s.Value, env, prog.Path, true)
-			c.extents.versions[nm] = s.Span.Line
+			sh := c.inferAssignment(s, env, prog.Path, true)
 			if nm != "" && sh != nil {
 				ax := sh.Axes
 				if lax := lhsAxes(s.Target); len(lax) > 0 {
@@ -864,17 +984,57 @@ func (c *checker) checkTopStmts(prog *syntax.Program) {
 
 // ---- Expression inference ----
 
+// Forward arity constraints until both index tuples are concrete.
+func (c *checker) equalArity(left, right []string, path string, span syntax.Span) {
+	if fn := c.currentFunc; fn != nil && len(fn.PackSources) > 0 {
+		resolve := func(axes []string) []string {
+			out := slices.Clone(axes)
+			for i, a := range axes {
+				if source := fn.PackSources[a]; source != "" {
+					out[i] = source
+				}
+			}
+			return out
+		}
+		left, right = resolve(left), resolve(right)
+	}
+	if slices.Equal(left, right) {
+		return
+	}
+	symbolic := func(a string) bool { return c.curPackDims[a] }
+	if fn := c.currentFunc; fn != nil && (slices.ContainsFunc(left, symbolic) || slices.ContainsFunc(right, symbolic)) {
+		for _, pair := range fn.equalArities {
+			if slices.Equal(pair[0], left) && slices.Equal(pair[1], right) {
+				return
+			}
+		}
+		fn.equalArities = append(fn.equalArities, [2][]string{left, right})
+	} else if len(left) != len(right) {
+		c.addErr(path, span, fmt.Sprintf("index tuples require equal arity, got %d and %d", len(left), len(right)))
+	}
+}
+
 func (c *checker) bodyShape(axes []string, body syntax.Expr, env map[string]*Shape, path string, report bool, consumed []string) *Shape {
-	outer := c.bound
+	outer, implied := c.bound, c.implied
 	c.bound = strSet(axes)
 	maps.Copy(c.bound, outer)
+	c.implied = maps.Clone(implied)
+	if c.implied == nil {
+		c.implied = map[string]string{}
+	}
 	for _, a := range axes {
 		for _, p := range c.parents[a] {
+			if !c.bound[p] && c.implied[p] == "" {
+				c.implied[p] = a
+			}
 			c.bound[p] = true
 		}
 	}
+	for _, a := range axes {
+		delete(c.implied, a)
+	}
 	sh := c.inferConsumed(body, env, path, report, consumed, valueRead)
-	c.bound = outer
+	c.bound, c.implied = outer, implied
 	return sh
 }
 
@@ -910,6 +1070,15 @@ const (
 
 func (c *checker) inferConsumed(expr syntax.Expr, env map[string]*Shape, path string, emitErrors bool, consumed []string, mode readMode) *Shape {
 	renaming := mode == renameRead
+	if emitErrors && mode == valueRead && len(c.implied) > 0 {
+		read := expr
+		if size, ok := expr.(*syntax.SizeExpr); ok {
+			read = size.Expr
+		}
+		if nm, ok := read.(*syntax.Name); ok && c.implied[nm.ID] != "" {
+			c.addErr(path, expr.GetSpan(), fmt.Sprintf("'%s' is ambiguous here because '%s' depends on it. Bind %[1]s too, then read %[1]s for the coordinate or |%[1]s| for the length", nm.ID, c.implied[nm.ID]))
+		}
+	}
 	sh := c.inferExprInner(expr, env, path, emitErrors)
 	if sh != nil {
 		if ix, ok := expr.(*syntax.IndexExpr); ok && len(c.parents) > 0 && !renaming {
@@ -946,13 +1115,8 @@ func (c *checker) inferConsumed(expr syntax.Expr, env map[string]*Shape, path st
 				c.renameDependencies(op, path, emitErrors)
 			}
 		}
-		switch expr.(type) {
-		case *syntax.ReduceExpr, *syntax.Contract, *syntax.AxisOp, *syntax.CallExpr:
+		if c.needsParentCheck(expr, sh) {
 			c.checkParents(sh, path, expr.GetSpan(), emitErrors)
-		case *syntax.StructLit, *syntax.Binary, *syntax.IfExpr, *syntax.IndexExpr:
-			if c.an.Types[sh.Elem] != nil {
-				c.checkParents(sh, path, expr.GetSpan(), emitErrors)
-			}
 		}
 	}
 	return sh
@@ -961,6 +1125,10 @@ func (c *checker) inferConsumed(expr syntax.Expr, env map[string]*Shape, path st
 func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path string, emitErrors bool) *Shape {
 	switch e := expr.(type) {
 	case *syntax.Coordinate:
+		c.currentFunc.requireSingle(e.ID, "a scalar coordinate")
+		if c.curPackDims[e.ID] {
+			return &Shape{Axes: []string{e.ID}, Elem: "int", Pack: e.ID}
+		}
 		parents := c.parents[e.ID]
 		if len(parents) > 0 {
 			c.dependentData = true
@@ -968,7 +1136,6 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		return &Shape{Axes: append(slices.Clone(parents), e.ID), Elem: "int"}
 	case *syntax.Typed:
 		sh, _ := typeToShape(e.Type)
-		c.checkParents(sh, path, e.Span, emitErrors)
 		if e.Values == nil && syntax.Literal(e.Value) == "" {
 			got := c.inferExpr(e.Value, env, path, emitErrors)
 			if emitErrors && (got == nil || got.Elem != sh.Elem || strings.Join(got.Axes, " ") != strings.Join(sh.Axes, " ")) {
@@ -976,6 +1143,20 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 			}
 		}
 		return sh
+	case *syntax.Block:
+		local := maps.Clone(env)
+		outer := c.curIntervals
+		c.curIntervals = maps.Clone(outer)
+		defer func() { c.curIntervals = outer }()
+		for _, b := range e.Bindings {
+			shape := c.inferExpr(b.Init, local, path, emitErrors)
+			if shape == nil {
+				return nil
+			}
+			c.curIntervals[b.Name] = c.inferInterval(b.Init, c.curIntervals, path)
+			local[b.Name] = shape
+		}
+		return c.inferExpr(e.Result, local, path, emitErrors)
 	case *syntax.Broadcast:
 		body := c.bodyShape(e.Axes, e.Body, env, path, emitErrors, nil)
 		if body == nil {
@@ -983,6 +1164,9 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		}
 		var axes []string
 		for _, a := range e.Axes {
+			if emitErrors && slices.Contains(e.Packs, a) != c.curPackDims[a] {
+				c.addErr(path, e.Span, fmt.Sprintf("use '(%s)' for an ordered index tuple and '%s' for a single index", a, a))
+			}
 			_, global := c.an.DomainsByFile[path][a]
 			parents, declared := c.parents[a]
 			if emitErrors && !global && !declared && !c.curLocalDims[a] {
@@ -996,18 +1180,28 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		}
 		if emitErrors {
 			c.checkDistinct(e.Axes, path, e.Span, "broadcast")
+			if body.Pack != "" {
+				c.addErr(path, e.Span, "expected a tensor in broadcast")
+			}
 		}
-		sh := body.lead(append(axes, e.Axes...))
-		for _, part := range append([]*Shape{sh}, sh.SubShapes...) {
-			c.checkParents(part, path, e.Span, emitErrors)
-		}
-		return sh
+		return body.lead(append(axes, e.Axes...))
 	case *syntax.Num:
 		if isDigits(e.Text) {
 			return &Shape{Elem: "int"}
 		}
 		return &Shape{Elem: "float"}
 	case *syntax.Name:
+		if c.curLocalVars[e.ID] {
+			defs := c.currentFunc.SingleUseDefs
+			if _, seen := defs[e.ID]; seen {
+				defs[e.ID] = nil
+			} else {
+				defs[e.ID] = c.extents.assignments[e.ID]
+			}
+		}
+		if !emitErrors && c.curLocalVars[e.ID] && c.extents.assignments[e.ID] == nil {
+			c.extents.earlyReads[e.ID] = env[e.ID]
+		}
 		if sh, ok := env[e.ID]; ok {
 			return sh
 		}
@@ -1019,29 +1213,19 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 				return sh
 			}
 		}
-		if parents, ok := c.parents[e.ID]; ok {
-			if !c.bound[e.ID] && c.extents.isIndexValue(e.ID) {
-				return &Shape{Axes: parents, Elem: "int"}
-			}
-			if len(parents) > 0 {
-				c.dependentData = true
-			}
-			return &Shape{Axes: dedup(append(append([]string{}, parents...), e.ID)), Elem: "int"}
-		}
-		if fd := c.an.DomainsByFile[path]; fd != nil {
-			if _, ok := fd[e.ID]; ok {
-				return &Shape{Axes: []string{e.ID}, Elem: "int"}
-			}
-		}
-		base := strings.TrimRight(e.ID, "'\"")
 		if c.curPackDims[e.ID] {
 			if emitErrors {
 				c.addErr(path, e.Span, fmt.Sprintf("index tuple '%s' cannot be used directly as a coordinate; use 'ravel(%s)' for explicit linear order", e.ID, e.ID))
 			}
 			return &Shape{Axes: []string{e.ID}, Elem: "int"}
 		}
-		if c.curLocalDims[e.ID] || c.curLocalDims[base] {
-			return &Shape{Axes: []string{e.ID}, Elem: "int"}
+		// A local result can introduce indices the parser has never seen.
+		// Only an explicit coordinate binder enumerates their positions.
+		parents, dependent := c.parents[e.ID]
+		_, global := c.an.DomainsByFile[path][e.ID]
+		if c.curLocalDims[e.ID] || dependent || global {
+			c.currentFunc.requireSingle(e.ID, "a scalar length")
+			return &Shape{Axes: parents, Elem: "int"}
 		}
 		if e.ID == "inf" || e.ID == "pi" || e.ID == "e" {
 			return &Shape{Elem: "float"}
@@ -1049,9 +1233,17 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		if e.ID == "true" || e.ID == "false" {
 			return &Shape{Elem: "bool"}
 		}
+		// A compile-time function argument has no tensor shape.
+		if emitErrors && c.an.Funcs[e.ID] == nil && c.an.FuncAliases[e.ID] == nil && !BuiltinScalarFns[e.ID] && !syntax.IsReduction(e.ID) {
+			c.addErr(path, e.Span, "unknown name '"+e.ID+"'")
+		}
 		return nil
 	case *syntax.SizeExpr:
 		if nm, ok := e.Expr.(*syntax.Name); ok {
+			c.currentFunc.requireSingle(nm.ID, "a scalar length")
+			if c.curPackDims[nm.ID] {
+				return &Shape{Elem: "int", Pack: nm.ID}
+			}
 			return &Shape{Axes: c.parents[nm.ID], Elem: "int"}
 		}
 		return &Shape{Elem: "int"}
@@ -1081,11 +1273,16 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		}
 		if emitErrors {
 			c.checkRecordOp(e.Op, sh.Elem, "", path, e.Span)
+			if e.Op == "not" && c.an.Types[sh.Elem] == nil {
+				c.needBool("not", sh.Elem, path, e.Span)
+			}
 		}
+		out := *sh
+		out.Elem = NumberElem(sh.Elem)
 		if e.Op == "not" {
-			return &Shape{Axes: sh.Axes, Elem: "bool", HasEllipsis: sh.HasEllipsis}
+			out.Elem = "bool"
 		}
-		return sh
+		return &out
 	case *syntax.Binary:
 		ls := c.inferExpr(e.Left, env, path, emitErrors)
 		rs := c.inferExpr(e.Right, env, path, emitErrors)
@@ -1097,6 +1294,12 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		}
 		axes := dedup(append(append([]string{}, ls.Axes...), rs.Axes...))
 		hasEll := ls.HasEllipsis || rs.HasEllipsis
+		pack := ls.Pack
+		if pack == "" {
+			pack = rs.Pack
+		} else if emitErrors && rs.Pack != "" {
+			c.equalArity([]string{pack}, []string{rs.Pack}, path, e.Span)
+		}
 		if emitErrors && ls.Elem != rs.Elem && c.an.Numeric[ls.Elem] != "" && c.an.Numeric[rs.Elem] != "" {
 			c.addErr(path, e.Span, fmt.Sprintf("incompatible numeric types '%s' and '%s'", ls.Elem, rs.Elem))
 		}
@@ -1104,14 +1307,17 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		case "==", "!=", "<", "<=", ">", ">=", "and", "or":
 			if emitErrors && (c.an.Types[ls.Elem] != nil || c.an.Types[rs.Elem] != nil) {
 				c.addErr(path, e.Span, "project a field before comparing records")
+			} else if emitErrors && (e.Op == "and" || e.Op == "or") {
+				c.needBool(e.Op, ls.Elem, path, e.Left.GetSpan())
+				c.needBool(e.Op, rs.Elem, path, e.Right.GetSpan())
 			}
-			return &Shape{Axes: axes, Elem: "bool", HasEllipsis: hasEll}
+			return &Shape{Axes: axes, Elem: "bool", Pack: pack, HasEllipsis: hasEll}
 		}
 		elem := c.operatorElem(e.Op, ls, rs, path, e.Span, emitErrors)
-		if e.Op == "/" && (elem == "int" || c.an.Numeric[elem] == "int" || strings.HasPrefix(elem, "&")) {
+		if e.Op == "/" && (elem == "int" || c.an.Numeric[elem] == "int") {
 			elem = "float"
 		}
-		return &Shape{Axes: axes, Elem: elem, HasEllipsis: hasEll}
+		return &Shape{Axes: axes, Elem: elem, Pack: pack, HasEllipsis: hasEll}
 	case *syntax.Contract:
 		ls := c.inferExpr(e.Left, env, path, emitErrors)
 		rs := c.inferExpr(e.Right, env, path, emitErrors)
@@ -1140,8 +1346,14 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		es := c.inferExpr(e.ElseExpr, env, path, emitErrors)
 		var axes []string
 		hasEll := false
+		pack := ""
 		for _, s := range []*Shape{cs, ts, es} {
 			if s != nil {
+				if pack == "" {
+					pack = s.Pack
+				} else if emitErrors && s.Pack != "" {
+					c.equalArity([]string{pack}, []string{s.Pack}, path, e.Span)
+				}
 				axes = append(axes, s.Axes...)
 				hasEll = hasEll || s.HasEllipsis
 			}
@@ -1154,382 +1366,9 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		} else if es != nil {
 			elem = es.Elem
 		}
-		return &Shape{Axes: dedup(axes), Elem: elem, HasEllipsis: hasEll}
+		return &Shape{Axes: dedup(axes), Elem: elem, HasEllipsis: hasEll, Pack: pack}
 	case *syntax.LoopExpr:
-		// Fresh seed renames are scalar in a step. The scan collects their
-		// extents over its index, restoring the outer bindings on exit.
-		outerParents := c.parents
-		var stepAxes []string
-		stepFn, pattern := c.stepSignature(e)
-		var slots []string
-		if e.Kind == "scan" && c.currentFunc != nil && len(e.Binds) == 1 {
-			available := func(axis string) bool {
-				_, fixed := c.an.DomainSizesByFile[path][axis]
-				_, selected := c.extents.selections[axis]
-				return axis != e.AxisVar && !containsStr(c.currentFunc.InDims, axis) && !fixed && !selected && !c.extents.bounds[axis]
-			}
-			fresh := func(axis string) bool {
-				if _, declared := outerParents[axis]; declared || !available(axis) {
-					return false
-				}
-				// Later assignments can still be in env from the preceding pass.
-				for name := range c.extents.versions {
-					if sh := env[name]; sh != nil && containsStr(sh.Axes, axis) {
-						return false
-					}
-				}
-				return true
-			}
-			bind := func(axis string, site syntax.Span, rebound bool) {
-				if rebound && fresh(axis) {
-					outerParents[axis] = []string{e.AxisVar}
-					if emitErrors && !c.checkCycle(axis, path, site) {
-						c.checkParents(&Shape{Axes: outerParents[axis], Elem: "int"}, path, site, true)
-					}
-				}
-				if available(axis) && slices.Equal(outerParents[axis], []string{e.AxisVar}) {
-					stepAxes = append(stepAxes, axis)
-				}
-			}
-			switch init := e.Binds[0].Init.(type) {
-			case *syntax.Name:
-				if stepFn != nil && scanSlots(env[init.ID], pattern, stepFn.ReturnShape.Axes, fresh) &&
-					!slices.Contains(env[init.ID].Axes, e.AxisVar) && c.declaredSeed(init.ID, len(pattern)) {
-					slots = pattern
-					for i, axis := range slots {
-						if axis != env[init.ID].Axes[i] {
-							bind(axis, init.Span, true)
-						}
-					}
-				}
-			case *syntax.AxisOp:
-				rebound := scanOutputs(e)
-				for _, op := range init.Ops {
-					if op.Mode == "rename" && op.Source.Kind == "ident" && op.Target.Kind == "ident" && op.Source.Name != op.Target.Name {
-						bind(op.Target.Name, op.Target.Span, rebound[op.Target.Name])
-					}
-				}
-			}
-		}
-		if len(stepAxes) > 0 {
-			c.dependentData = true
-			c.parents = maps.Clone(outerParents)
-			defer func() { c.parents = outerParents }()
-			for _, axis := range stepAxes {
-				delete(c.parents, axis)
-			}
-		}
-		initShapes := make([]*Shape, len(e.Binds))
-		for i, b := range e.Binds {
-			initShapes[i] = c.inferExpr(b.Init, env, path, emitErrors)
-		}
-		if slots != nil {
-			seed := *initShapes[0]
-			seed.Axes = slots
-			initShapes[0] = &seed
-		}
-		implicit := e.Kind == "for" && e.Mode == "index" && len(initShapes) == 1 && hasAnonymous(initShapes[0])
-		if implicit {
-			// A saved seed is distinct from the evolving carry.
-			seed := *initShapes[0]
-			seed.Axes = slices.Clone(seed.Axes)
-			for i, a := range seed.Axes {
-				if anonymous(a) {
-					seed.Axes[i] = fmt.Sprintf("%s@%d.%d", a, e.Span.Line, e.Span.Col)
-				}
-			}
-			initShapes[0] = &seed
-		}
-		if e.Mode == "of" {
-			if e.Pack.Kind == "ident" && !c.curPackDims[e.Pack.Name] && emitErrors {
-				c.addErr(path, e.Pack.Span, fmt.Sprintf("'%s' is not an ordered index tuple; declare it as '[(%s) ...]' in the signature", e.Pack.Name, e.Pack.Name))
-			}
-			subEnv := map[string]*Shape{}
-			for k, v := range env {
-				subEnv[k] = v
-			}
-			for i, b := range e.Binds {
-				subEnv[b.Name] = initShapes[i]
-			}
-			// Expose the current component while the pack represents the rest.
-			components := e.Pack.Expand()
-			for name, value := range subEnv {
-				if value == nil || len(components) == 0 {
-					continue
-				}
-				hasPack := true
-				for _, a := range components {
-					if !containsStr(value.Axes, a) {
-						hasPack = false
-						break
-					}
-				}
-				if hasPack && !containsStr(value.Axes, e.AxisVar) {
-					step := *value
-					step.Axes = append(append([]string{}, value.Axes...), e.AxisVar)
-					subEnv[name] = &step
-				}
-			}
-			subEnv[e.AxisVar] = &Shape{Axes: []string{e.AxisVar}, Elem: "int"}
-			outer, parents := c.extents, c.parents
-			c.parents = maps.Clone(parents)
-			c.extents = c.newExtentScope(e.Body, path, emitErrors)
-			c.declareExtents(e.Body, subEnv, path, emitErrors)
-			var bodySh *Shape
-			for _, st := range e.Body {
-				switch bs := st.(type) {
-				case *syntax.AssignStmt:
-					vsh := c.inferExpr(bs.Value, subEnv, path, emitErrors)
-					for _, binding := range lhsNames(bs.Target) {
-						c.extents.versions[binding] = bs.Span.Line
-					}
-					if tup, ok := bs.Target.(*syntax.TupleExpr); ok && vsh != nil && len(vsh.SubShapes) > 0 {
-						for i := 0; i < len(tup.Items) && i < len(vsh.SubShapes); i++ {
-							if nm := lhsName(tup.Items[i]); nm != "" {
-								subEnv[nm] = vsh.SubShapes[i]
-							}
-						}
-					} else if nm := lhsName(bs.Target); nm != "" && vsh != nil {
-						subEnv[nm] = vsh
-					}
-				case *syntax.ExprStmt:
-					bodySh = c.inferExpr(bs.Expr, subEnv, path, emitErrors)
-				}
-			}
-			changed := containsStr(c.extents.derived[e.AxisVar], e.AxisVar)
-			c.extents, c.parents = outer, parents
-			if changed {
-				for _, a := range components {
-					c.recordExtent(e, a, a, path, emitErrors)
-				}
-			}
-			if emitErrors && len(e.Binds) > 1 && (bodySh == nil || len(bodySh.SubShapes) != len(e.Binds)) {
-				c.addErr(path, e.Span, "tuple fold must return one value per carry")
-			}
-			stripAx := func(s *Shape) *Shape {
-				if s == nil {
-					return nil
-				}
-				if len(s.SubShapes) > 0 {
-					subs := make([]*Shape, len(s.SubShapes))
-					parts := make([]string, len(s.SubShapes))
-					for i, ss := range s.SubShapes {
-						subs[i] = &Shape{Axes: removeStr(ss.Axes, e.AxisVar), Elem: ss.Elem, HasEllipsis: ss.HasEllipsis}
-						parts[i] = subs[i].Format()
-					}
-					return &Shape{Elem: "(" + strings.Join(parts, ", ") + ")", SubShapes: subs, HasEllipsis: s.HasEllipsis}
-				}
-				return &Shape{Axes: dedup(removeStr(s.Axes, e.AxisVar)), Elem: s.Elem, HasEllipsis: s.HasEllipsis}
-			}
-			if bodySh != nil {
-				return stripAx(bodySh)
-			}
-			if len(initShapes) == 1 {
-				return initShapes[0]
-			}
-			return tupleShapeOf(initShapes)
-		}
-
-		// Mode == "index": runtime ordered fold (`for`) or scan (`scan`) over an index.
-		if e.Bound != nil {
-			bSh := c.inferExpr(e.Bound, env, path, emitErrors)
-			if emitErrors && bSh != nil && len(bSh.Axes) > 0 {
-				c.addErr(path, e.Bound.GetSpan(), fmt.Sprintf("'to' bound for '%s' must be a scalar int, got %s", e.AxisVar, bSh.Format()))
-			}
-		}
-		subEnv := map[string]*Shape{}
-		for k, v := range env {
-			subEnv[k] = v
-		}
-		for i, b := range e.Binds {
-			subEnv[b.Name] = initShapes[i]
-			if c.curNestedLocals != nil && initShapes[i] != nil {
-				c.curNestedLocals[b.Name] = initShapes[i]
-			}
-		}
-		subEnv[e.AxisVar] = &Shape{Elem: "int"}
-		outerSteps := c.steps
-		c.steps = append(c.steps, e.AxisVar)
-		defer func() { c.steps = outerSteps }()
-
-		hadLocalDim := c.curLocalDims[e.AxisVar]
-		c.curLocalDims[e.AxisVar] = true
-		savedLocDom, hadLocDom := c.curLocalDomains[e.AxisVar]
-		savedIv, hadIv := c.curIntervals[e.AxisVar]
-		var hiPoly *Poly
-		if e.Bound != nil {
-			if p := EvalSize(e.Bound, func(s string) *Poly { return c.curSizeFacts[s] }); p != nil {
-				hiPoly = p.Sub(ConstInt(1))
-			}
-		}
-		if hiPoly == nil {
-			hiPoly = c.extentPoly(e.AxisVar, path).Sub(ConstInt(1))
-		}
-		c.curIntervals[e.AxisVar] = &Interval{Lo: ConstInt(0), Hi: hiPoly}
-		defer func() {
-			if !hadLocalDim {
-				delete(c.curLocalDims, e.AxisVar)
-			}
-			if hadLocDom {
-				c.curLocalDomains[e.AxisVar] = savedLocDom
-			} else {
-				delete(c.curLocalDomains, e.AxisVar)
-			}
-			if hadIv {
-				c.curIntervals[e.AxisVar] = savedIv
-			} else {
-				delete(c.curIntervals, e.AxisVar)
-			}
-		}()
-
-		var bodySh *Shape
-		outer, parents := c.extents, c.parents
-		defer func() { c.extents, c.parents = outer, parents }()
-		for pass := 0; pass < 2; pass++ {
-			rep := emitErrors && pass == 1
-			c.parents = maps.Clone(parents)
-			c.extents = c.newExtentScope(e.Body, path, rep)
-			c.declareExtents(e.Body, subEnv, path, rep)
-			bodySh = nil
-			for _, st := range e.Body {
-				switch bs := st.(type) {
-				case *syntax.DomainDecl:
-					for _, n := range bs.Names {
-						c.curLocalDims[n] = true
-						if nm, ok := bs.Domain.(*syntax.Name); ok {
-							c.curLocalDomains[n] = nm.ID
-						}
-					}
-				case *syntax.AssignStmt:
-					vsh := c.inferExpr(bs.Value, subEnv, path, rep)
-					for _, binding := range lhsNames(bs.Target) {
-						c.extents.versions[binding] = bs.Span.Line
-					}
-					if tup, ok := bs.Target.(*syntax.TupleExpr); ok && vsh != nil && len(vsh.SubShapes) > 0 {
-						for i := 0; i < len(tup.Items) && i < len(vsh.SubShapes); i++ {
-							if nm := lhsName(tup.Items[i]); nm != "" {
-								subEnv[nm] = vsh.SubShapes[i]
-								if c.curNestedLocals != nil && vsh.SubShapes[i] != nil {
-									c.curNestedLocals[nm] = vsh.SubShapes[i]
-								}
-							}
-						}
-					} else if nm := lhsName(bs.Target); nm != "" {
-						if iv := c.inferInterval(bs.Value, c.curIntervals, path); iv != nil {
-							c.curIntervals[nm] = iv
-						}
-						if vsh != nil {
-							subEnv[nm] = vsh
-							if c.curNestedLocals != nil {
-								c.curNestedLocals[nm] = vsh
-							}
-						}
-					}
-				case *syntax.AssertStmt:
-					c.inferExpr(bs.Expr, subEnv, path, rep)
-				case *syntax.LogStmt:
-					if bs.Value != nil {
-						c.inferExpr(bs.Value, subEnv, path, rep)
-					}
-					if bs.Cond != nil {
-						c.inferExpr(bs.Cond, subEnv, path, rep)
-					}
-				case *syntax.ExprStmt:
-					bodySh = c.inferExpr(bs.Expr, subEnv, path, rep)
-				}
-			}
-			// Refine carry shapes from body output (e.g. `m = 0` promoted to `GptW` on pass 0).
-			if bodySh != nil {
-				if slots != nil && !slices.Equal(bodySh.Axes, stepFn.ReturnShape.Axes) {
-					if rep {
-						c.addErr(path, e.Span, "scan step must return its declared axes without broadcasting")
-					}
-				} else if slots != nil {
-					result := *bodySh
-					result.Axes = slots
-					bodySh = &result
-				}
-				if implicit {
-					seed := initShapes[0]
-					matches := func(a, b string) bool {
-						return a == b || anonymous(a) && (anonymous(b) || slices.Equal(c.parents[b], []string{e.AxisVar}) ||
-							stepFn != nil && slices.Contains(stepFn.ReturnShape.Axes, b) && !slices.Contains(stepFn.InDims, b))
-					}
-					if rep && (bodySh.Elem != seed.Elem || !slices.EqualFunc(seed.Axes, bodySh.Axes, matches)) {
-						c.addErr(path, e.Span, "fold result must match the named and anonymous carry axes")
-					}
-					bodySh = seed
-				}
-				if len(e.Binds) == 1 {
-					subEnv[e.Binds[0].Name] = bodySh
-					if c.curNestedLocals != nil {
-						c.curNestedLocals[e.Binds[0].Name] = bodySh
-					}
-				} else if len(bodySh.SubShapes) == len(e.Binds) {
-					for i, b := range e.Binds {
-						subEnv[b.Name] = bodySh.SubShapes[i]
-						if c.curNestedLocals != nil && bodySh.SubShapes[i] != nil {
-							c.curNestedLocals[b.Name] = bodySh.SubShapes[i]
-						}
-					}
-				}
-			}
-		}
-
-		res := bodySh
-		if res == nil {
-			if len(initShapes) == 1 {
-				res = initShapes[0]
-			} else {
-				res = tupleShapeOf(initShapes)
-			}
-		}
-		if res == nil {
-			return nil
-		}
-		if e.Kind == "scan" {
-			if e.Exclusive {
-				if len(initShapes) != 1 || len(res.SubShapes) > 0 || initShapes[0] == nil {
-					if emitErrors {
-						c.addErr(path, e.Span, "exclusive scan requires one carry")
-					}
-					return nil
-				}
-				seed := initShapes[0]
-				if emitErrors && (!sameParents(seed.Axes, res.Axes) || seed.Elem != res.Elem || containsStr(seed.Axes, e.AxisVar)) {
-					c.addErr(path, e.Span, "exclusive scan must preserve a carry independent of its loop axis")
-				}
-				history := *seed
-				history.Axes = append([]string{e.AxisVar}, seed.Axes...)
-				final := *seed
-				final.Axes = slices.Clone(seed.Axes)
-				for i, a := range final.Axes {
-					if slices.Equal(outerParents[a], []string{e.AxisVar}) {
-						final.Axes[i] = fmt.Sprintf("$%s@%d.%d", a, e.Span.Line, e.Span.Col)
-					}
-				}
-				return tupleShapeOf([]*Shape{&history, &final})
-			}
-			if len(stepAxes) > 0 && emitErrors && initShapes[0] != nil {
-				seed := initShapes[0]
-				if !sameParents(seed.Axes, res.Axes) || seed.Elem != res.Elem {
-					c.addErr(path, e.Span, "scan step must preserve carry axes and element type")
-				}
-			}
-			if len(res.SubShapes) > 0 {
-				subs := make([]*Shape, len(res.SubShapes))
-				parts := make([]string, len(res.SubShapes))
-				for i, ss := range res.SubShapes {
-					ax := dedup(append([]string{e.AxisVar}, ss.Axes...))
-					subs[i] = &Shape{Axes: ax, Elem: ss.Elem, HasEllipsis: ss.HasEllipsis}
-					parts[i] = subs[i].Format()
-				}
-				return &Shape{Elem: "(" + strings.Join(parts, ", ") + ")", SubShapes: subs, HasEllipsis: res.HasEllipsis}
-			}
-			ax := dedup(append([]string{e.AxisVar}, res.Axes...))
-			return &Shape{Axes: ax, Elem: res.Elem, HasEllipsis: res.HasEllipsis}
-		}
-		return res
+		return c.inferLoop(e, env, path, emitErrors)
 	case *syntax.ReduceExpr:
 		// Parallel axis-pack reduction: `min{p of s} expr` / `sum{p of (h w)} expr`
 		if len(e.Dims) == 1 && e.Dims[0].Kind == "pack_of" {
@@ -1554,7 +1393,8 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 					out = append(out, a)
 				}
 			}
-			return &Shape{Axes: out, Elem: bs.Elem, HasEllipsis: bs.HasEllipsis}
+			elem := c.reductionElem(e.Op, bs, nil, path, e.Span, emitErrors)
+			return &Shape{Axes: out, Elem: elem, HasEllipsis: bs.HasEllipsis}
 		}
 		var redAxes []string
 		hasStar := false
@@ -1582,6 +1422,9 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		if bs == nil {
 			return nil
 		}
+		if emitErrors && bs.Pack != "" {
+			c.addErr(path, e.Span, "consume tuple components with a gather, all or any before reducing tensor axes")
+		}
 		if !hasStar && c.an.Types[bs.Elem] == nil {
 			var missing []string
 			for _, a := range redAxes {
@@ -1599,13 +1442,10 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 				}
 			}
 		}
-		if emitErrors && BuiltinReduceFns[e.Op] && c.an.Funcs[e.Op] == nil {
-			c.checkRecordOp(e.Op, bs.Elem, "", path, e.Span)
-		}
+		elem := c.reductionElem(e.Op, bs, redAxes, path, e.Span, emitErrors)
 		if hasStar {
-			elem := bs.Elem
-			if e.Op == "mean" || e.Op == "lse" || e.Op == "var" {
-				elem = "float"
+			if syntax.IsPredicateReduction(e.Op) {
+				elem = "bool"
 			}
 			return &Shape{Axes: nil, Elem: elem, HasEllipsis: false}
 		}
@@ -1628,13 +1468,9 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 				out = append(out, a)
 			}
 		}
-		elem := bs.Elem
-		if c.an.Types[elem] == nil && (e.Op == "mean" || e.Op == "lse" || e.Op == "var") {
-			elem = "float"
-		}
 		return c.reduction(redAxes, &Shape{Axes: out, Elem: elem, HasEllipsis: bs.HasEllipsis}, emitErrors)
 	case *syntax.AxisOp:
-		if nm, ok := e.Tensor.(*syntax.Name); ok {
+		if nm, ok := e.Tensor.(*syntax.Name); ok && env[nm.ID] == nil {
 			if _, isFn := c.an.Funcs[nm.ID]; isFn {
 				return &Shape{Elem: "__fn_val"}
 			}
@@ -1656,6 +1492,13 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		for _, op := range e.Ops {
 			src := op.Source.Expand()
 			dst := op.Target.Expand()
+			if emitErrors && (op.Mode == "group" || op.Mode == "rename" && c.curPackDims[op.Source.Name] && !c.curPackDims[op.Target.Name]) {
+				group := strings.Join(src, " ")
+				c.addErr(path, op.Span, fmt.Sprintf("pass (%s) directly to a function or use %s=ravel(%s) for a linear sequence", group, dst[0], group))
+			}
+			for _, a := range slices.Concat(src, dst) {
+				c.currentFunc.requireSingle(a, "an index transformation")
+			}
 			if bounded && len(src) == 1 && src[0] == target && len(dst) == 1 && slices.ContainsFunc(c.parents[target], func(p string) bool { return selected[p] != nil }) {
 				elem = "&" + dst[0]
 				if !containsStr(axes, target) {
@@ -1715,6 +1558,9 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 		for _, item := range e.Items {
 			if item.Target != nil {
 				tgtAxes := item.Target.Expand()
+				for _, a := range tgtAxes {
+					c.currentFunc.requireSingle(a, "a gather")
+				}
 				valSh := c.inferExpr(item.Expr, env, path, emitErrors)
 				if valSh != nil {
 					hasEll = hasEll || valSh.HasEllipsis
@@ -1737,7 +1583,13 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 					}
 					continue
 				}
-				if len(tgtAxes) > 1 && emitErrors && valSh != nil {
+				if emitErrors && valSh != nil && (valSh.Pack != "" || slices.ContainsFunc(tgtAxes, func(a string) bool { return c.curPackDims[a] })) {
+					if item.Target.Kind != "tuple" || valSh.Pack == "" || valSh.Elem != "int" {
+						c.addErr(path, item.Span, "expected integer tuple coordinates in x[(s)=q]")
+					} else {
+						c.equalArity(tgtAxes, []string{valSh.Pack}, path, item.Span)
+					}
+				} else if len(tgtAxes) > 1 && emitErrors && valSh != nil {
 					parts := valSh.tupleParts()
 					if len(parts) != len(tgtAxes) || len(strSet(tgtAxes)) != len(tgtAxes) {
 						c.addErr(path, item.Span, "expected one coordinate per distinct gather axis")
@@ -1759,27 +1611,18 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 							idxDom = c.elemDomain(valSh.Elem, path)
 						}
 						if idxDom == "" {
-							if nm, ok := item.Expr.(*syntax.Name); ok {
-								if _, isVar := env[nm.ID]; !isVar {
-									idxDom = c.domainOf(nm.ID, path)
-								}
+							if nm, ok := item.Expr.(*syntax.Coordinate); ok {
+								idxDom = c.domainOf(nm.ID, path)
 							}
 						}
 						if axDom != "" && idxDom != "" && axDom != idxDom {
 							c.addErr(path, item.Span, fmt.Sprintf("domain mismatch indexing '%s' (domain '%s') with domain '%s'", tgtAxes[0], axDom, idxDom))
 						}
 					}
-					proof := c.proveInDomain(item.Expr, tgtAxes[0], c.curIntervals, path)
-					if proof == BoundsProvenIn {
+					if c.proveInDomain(item.Expr, tgtAxes[0], c.curIntervals, path) == BoundsProvenIn {
 						c.an.ProvenInBounds[item.Expr] = true
-					} else if proof == BoundsProvenOut && emitErrors {
-						c.addErr(path, item.Span, fmt.Sprintf("index for '%s' is statically out of bounds", tgtAxes[0]))
 					} else if emitErrors {
-						if lit, ok := evalIntLit(item.Expr); ok {
-							if bnd, ok := c.sizeOfAxis(tgtAxes[0], path); ok && (lit < 0 || lit >= bnd) {
-								c.addErr(path, item.Span, fmt.Sprintf("index %d is out of bounds for '%s' (size %d)", lit, tgtAxes[0], bnd))
-							}
-						}
+						c.checkInside(item.Expr, tgtAxes[0], path, item.Span)
 					}
 				}
 				tset := strSet(tgtAxes)
@@ -1806,8 +1649,6 @@ func (c *checker) inferExprInner(expr syntax.Expr, env map[string]*Shape, path s
 				next = append(next, ins...)
 				next = append(next, rem[firstPos:]...)
 				axes = next
-			} else if _, ok := item.Expr.(*syntax.Num); ok && e.Positional && len(axes) > 0 {
-				axes = axes[1:]
 			}
 		}
 		return &Shape{Axes: dedup(axes), Elem: ts.Elem, HasEllipsis: hasEll, FieldRenames: ts.FieldRenames}
@@ -1917,9 +1758,6 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 	hasArrow := false
 	callee := e.Callee
 	if db, ok := callee.(*syntax.DimBind); ok {
-		if e.Positional && emitErrors {
-			c.addErr(path, e.Span, "cannot combine positional '@' call with named index binding '{...}'")
-		}
 		inDims = db.InDims
 		namedDims = append([]syntax.NamedDim{}, db.NamedDims...)
 		outDims = db.OutDims
@@ -1950,9 +1788,18 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 			for _, a := range e.Args {
 				if nm, ok := a.(*syntax.Name); ok {
 					axes = append(axes, nm.ID)
+					c.currentFunc.requireSingle(nm.ID, "ravel")
+					_, global := c.an.DomainsByFile[path][nm.ID]
+					_, declared := c.parents[nm.ID]
+					if emitErrors && !global && !declared && !c.curLocalDims[nm.ID] {
+						c.addErr(path, nm.Span, "unknown index '"+nm.ID+"' in ravel")
+					}
 				} else if emitErrors {
 					c.addErr(path, a.GetSpan(), "ravel(...) arguments must be index names")
 				}
+			}
+			if emitErrors {
+				c.checkDistinct(axes, path, e.Span, "ravel")
 			}
 			return &Shape{Axes: dedup(axes), Elem: "int"}
 		}
@@ -1965,6 +1812,9 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 	argShapes := make([]*Shape, len(e.Args))
 	for i, a := range e.Args {
 		argShapes[i] = c.inferExpr(a, env, path, emitErrors)
+		if sh := argShapes[i]; emitErrors && sh != nil && sh.Pack != "" && (!syntax.IsReduction(fname) || c.an.Funcs[fname] != nil) {
+			c.addErr(path, e.Span, "consume tuple components with a gather, all or any before passing a tensor")
+		}
 	}
 
 	// Compile-time function parameter call (`f{p=v}(xb, w)` inside `blocked(f(x[p], w), ...)`).
@@ -1991,29 +1841,41 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 		return &Shape{Axes: dedup(axes), Elem: elem, HasEllipsis: hasEll}
 	}
 
-	if BuiltinReduceFns[fname] && c.an.Funcs[fname] == nil {
-		if len(argShapes) == 0 || argShapes[0] == nil {
-			return &Shape{Elem: "float"}
+	if syntax.IsReduction(fname) && c.an.Funcs[fname] == nil {
+		if len(argShapes) != 1 || argShapes[0] == nil {
+			if emitErrors && len(argShapes) != 1 {
+				c.addErr(path, e.Span, fname+" expects one operand")
+			}
+			return nil
 		}
 		base := argShapes[0]
-		if emitErrors {
-			c.checkRecordOp(fname, base.Elem, "", path, e.Span)
-		}
-		if len(inDims) > 0 {
-			var red []string
-			for _, d := range inDims {
-				red = append(red, d.Expand()...)
+		if base.Pack != "" {
+			if emitErrors && (len(inDims) != 0 || !syntax.IsPredicateReduction(fname) || base.Elem != "bool") {
+				c.addErr(path, e.Span, "expected all or any of boolean tuple components")
 			}
-			rset := strSet(red)
-			var rem []string
-			for _, a := range base.Axes {
-				if !rset[a] {
-					rem = append(rem, a)
-				}
-			}
-			return c.reduction(red, &Shape{Axes: rem, Elem: base.Elem, HasEllipsis: base.HasEllipsis}, emitErrors)
+			return &Shape{Axes: base.Axes, Elem: "bool", HasEllipsis: base.HasEllipsis}
 		}
-		return &Shape{Elem: base.Elem, HasEllipsis: base.HasEllipsis}
+		var red []string
+		for _, d := range inDims {
+			red = append(red, d.Expand()...)
+		}
+		if len(inDims) == 0 {
+			red = base.Axes
+		}
+		elem := c.reductionElem(fname, base, red, path, e.Span, emitErrors)
+		if len(red) == 1 && red[0] == "*" {
+			if syntax.IsPredicateReduction(fname) {
+				elem = "bool"
+			}
+			return &Shape{Elem: elem}
+		}
+		var rem []string
+		for _, a := range base.Axes {
+			if !slices.Contains(red, a) {
+				rem = append(rem, a)
+			}
+		}
+		return c.reduction(red, &Shape{Axes: rem, Elem: elem, HasEllipsis: base.HasEllipsis}, emitErrors)
 	}
 
 	var finfo *FuncInfo
@@ -2052,6 +1914,13 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 	for _, local := range finfo.InDims {
 		dimMap[local] = []string{local}
 	}
+	for local, i := range finfo.RefInputs {
+		if argShapes[i] != nil {
+			if target, ok := IxTarget(argShapes[i].Elem); ok {
+				dimMap[local] = []string{target}
+			}
+		}
+	}
 	if len(inDims) > 0 {
 		if len(inDims) != len(finfo.InDims) && len(namedDims) == 0 && emitErrors {
 			c.addErr(path, e.Span, fmt.Sprintf("'%s' expects %d index arg(s) (%s), got %d",
@@ -2071,8 +1940,26 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 		dimMap[nd.Slot] = nd.Arg.Expand()
 	}
 
-	if slices.ContainsFunc(argShapes, hasAnonymous) {
-		explicit := map[string]bool{}
+	if emitErrors && len(finfo.equalArities) > 0 {
+		expand := func(group []string) []string {
+			var axes []string
+			for _, a := range group {
+				if mapped, ok := dimMap[a]; ok {
+					axes = append(axes, mapped...)
+				} else {
+					axes = append(axes, a)
+				}
+			}
+			return axes
+		}
+		for _, pair := range finfo.equalArities {
+			c.equalArity(expand(pair[0]), expand(pair[1]), path, e.Span)
+		}
+	}
+	hasSlices := slices.ContainsFunc(argShapes, hasAnonymous)
+	var explicit map[string]bool
+	if hasSlices || len(finfo.ShapeInputs) > 0 {
+		explicit = map[string]bool{}
 		for i, slot := range finfo.InDims {
 			if i < len(inDims) {
 				explicit[slot] = true
@@ -2081,12 +1968,25 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 		for _, nd := range namedDims {
 			explicit[nd.Slot] = true
 		}
-		if !c.bindSlices(e, finfo, argShapes, dimMap, explicit, path, emitErrors) {
+		if hasSlices && !c.bindSlices(e, finfo, argShapes, dimMap, explicit, path, emitErrors) {
 			return nil
 		}
 	}
 
 	if emitErrors {
+		for _, slot := range finfo.ShapeInputs {
+			if !explicit[slot] {
+				c.addErr(path, e.Span, fmt.Sprintf("no argument supplies '(%s)' to '%s'. Bind it explicitly, e.g. %s{%s=%s}(...)", slot, fname, fname, slot, slot))
+				continue
+			}
+			for _, a := range dimMap[slot] {
+				_, global := c.an.DomainsByFile[path][a]
+				_, declared := c.parents[a]
+				if !global && !declared && !c.curLocalDims[a] {
+					c.addErr(path, e.Span, fmt.Sprintf("'%s' needs the length of '%s' for result tuple '(%s)'", fname, a, slot))
+				}
+			}
+		}
 		for local, wantDom := range finfo.ParamDomains {
 			if mapped := dimMap[local]; len(mapped) == 1 {
 				gotDom := c.domainOf(mapped[0], path)
@@ -2105,13 +2005,24 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 			continue
 		}
 		if emitErrors {
-			if (c.an.Types[ps.Elem] != nil || c.an.Numeric[ps.Elem] != "") && ash.Elem != ps.Elem {
+			if param.IsLength {
+				if n, ok := evalIntLit(e.Args[i]); ok && n < 0 {
+					c.addErr(path, e.Args[i].GetSpan(), fmt.Sprintf("length '%s' must be nonnegative", param.Name))
+				}
+			}
+			if (param.IsLength || c.an.Types[ps.Elem] != nil || c.an.Numeric[ps.Elem] != "") && ash.Elem != ps.Elem {
 				c.addErr(path, e.Span, fmt.Sprintf("call to '%s': argument for '%s' has type '%s', expected '%s'", fname, param.Name, ash.Elem, ps.Elem))
 			} else if _, argRec := c.an.Types[ash.Elem]; argRec && PrimitiveTypes[ps.Elem] && (param.TypeExpr != nil || param.Shape != nil) {
 				c.addErr(path, e.Span, fmt.Sprintf("call to '%s': argument for '%s' has type '%s', expected '%s'", fname, param.Name, ash.Elem, ps.Elem))
 			} else if ixAx, ok := IxTarget(ps.Elem); ok {
-				if mapped := dimMap[ixAx]; len(mapped) == 1 {
-					c.checkIx(mapped[0], ash.Elem, path, e.Span)
+				mapped := dimMap[ixAx]
+				_, refOnly := finfo.RefInputs[ixAx]
+				if len(mapped) != 1 {
+					c.addErr(path, e.Span, fmt.Sprintf("reference '&%s' requires a single target index", ixAx))
+				} else if ash.Elem != "&"+mapped[0] && (strings.HasPrefix(ash.Elem, "&") || refOnly) {
+					c.addErr(path, e.Span, fmt.Sprintf("call to '%s': expected &%s, got %s", fname, mapped[0], ash.Elem))
+				} else {
+					c.checkInside(e.Args[i], mapped[0], path, e.Args[i].GetSpan())
 					wantDom := c.domainOf(mapped[0], path)
 					gotDom := c.elemDomain(ash.Elem, path)
 					if wantDom != "" && gotDom != "" && wantDom != gotDom {
@@ -2150,7 +2061,12 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 				extras = append(extras, a)
 			}
 		}
-		extraAxes = append(extraAxes, extras...)
+		// A function argument that lists this parameter uses up its axes.
+		if !slices.ContainsFunc(finfo.Node.Params, func(f *syntax.Param) bool {
+			return slices.ContainsFunc(f.FnParams, func(p *syntax.Param) bool { return p.Name == param.Name })
+		}) {
+			extraAxes = append(extraAxes, extras...)
+		}
 		free := slices.DeleteFunc(extras, func(a string) bool { return c.bound[a] })
 		if len(free) > 0 && !ps.HasEllipsis && emitErrors {
 			c.addErr(path, e.Span, fmt.Sprintf("call to '%s': argument for '%s' has extra index/indices [%s], but '%s' does not opt in to broadcasting with '...'",
@@ -2169,62 +2085,70 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 		if callHasEll {
 			dimMap["..."] = append(dimMap["..."], "...")
 		}
-		c.reductionCalls = append(c.reductionCalls, reductionCall{c.currentFunc, finfo, dimMap, c.parents, path, e})
+		c.indexCalls = append(c.indexCalls, indexCall{c.currentFunc, finfo, dimMap, c.parents, path, e})
 	}
 	ret := finfo.ReturnShape
 	if ret == nil {
 		return &Shape{Axes: dedup(extraAxes), Elem: "float", HasEllipsis: callHasEll}
 	}
+	// Only storage axes take output names. References retain their input binding.
+	mapResult := func(sh *Shape, renames []syntax.DimArg) ([]string, string) {
+		elem, ref := sh.Elem, ""
+		if target, ok := IxTarget(elem); ok && len(dimMap[target]) == 1 {
+			ref = dimMap[target][0]
+			elem = "&" + ref
+		}
+		var axes []string
+		for i, axis := range sh.Axes {
+			sources := dimMap[axis]
+			expected := sources
+			if expected == nil {
+				expected = []string{axis}
+			}
+			names := expected
+			if i < len(renames) {
+				names = renames[i].Expand()
+			}
+			if source := finfo.PackSources[axis]; source != "" {
+				expected = dimMap[source]
+				if len(names) == 1 && len(expected) == 1 && c.curPackDims[expected[0]] && !c.curLocalDims[names[0]] {
+					c.currentFunc.derivePack(names[0], expected[0])
+				}
+			}
+			if emitErrors && !slices.Equal(expected, names) {
+				c.equalArity(expected, names, path, e.Span)
+				for _, a := range slices.Concat(expected, names) {
+					c.currentFunc.requireSingle(a, "a result rename")
+				}
+			}
+			for j, name := range names {
+				if emitErrors && name == ref && (j >= len(sources) || sources[j] != ref) {
+					c.addErr(path, e.Span, fmt.Sprintf("result of '%s' would capture reference '&%s'", fname, ref))
+				}
+			}
+			axes = append(axes, names...)
+		}
+		return axes, elem
+	}
 	if len(ret.SubShapes) > 0 {
 		subs := make([]*Shape, len(ret.SubShapes))
 		parts := make([]string, len(ret.SubShapes))
 		for i, sub := range ret.SubShapes {
-			var subOut []string
-			for _, a := range sub.Axes {
-				if mapped, ok := dimMap[a]; ok {
-					subOut = append(subOut, mapped...)
-				} else {
-					subOut = append(subOut, a)
-				}
-			}
+			subOut, elem := mapResult(sub, nil)
 			if emitErrors {
 				c.checkDistinct(append(dedup(extraAxes), subOut...), path, e.Span, "result of '"+fname+"'")
 			}
-			subs[i] = &Shape{Axes: dedup(append(append([]string{}, extraAxes...), subOut...)), Elem: sub.Elem, HasEllipsis: callHasEll}
+			subs[i] = &Shape{Axes: dedup(append(append([]string{}, extraAxes...), subOut...)), Elem: elem, HasEllipsis: callHasEll}
 			parts[i] = subs[i].Format()
 		}
 		return &Shape{Axes: dedup(extraAxes), Elem: "(" + strings.Join(parts, ", ") + ")", SubShapes: subs, HasEllipsis: callHasEll}
 	}
 
-	var outAxes []string
-	if hasArrow {
-		if len(outDims) > len(ret.Axes) && emitErrors {
-			c.addErr(path, e.Span, fmt.Sprintf("'%s' returns %d index/indices (%s), got %d after '->'",
-				fname, len(ret.Axes), strings.Join(ret.Axes, " "), len(outDims)))
-		}
-		for i, a := range ret.Axes {
-			if i < len(outDims) {
-				names := outDims[i].Expand()
-				if emitErrors && finfo.PackDims[a] && len(names) != len(dimMap[a]) {
-					c.addErr(path, e.Span, fmt.Sprintf("ordered tuple '%s' needs %d output names", a, len(dimMap[a])))
-				}
-				outAxes = append(outAxes, names...)
-			} else if mapped, ok := dimMap[a]; ok {
-				outAxes = append(outAxes, mapped...)
-			} else {
-				outAxes = append(outAxes, a)
-			}
-		}
-	} else {
-		for _, a := range ret.Axes {
-			if mapped, ok := dimMap[a]; ok {
-				outAxes = append(outAxes, mapped...)
-			} else {
-				outAxes = append(outAxes, a)
-			}
-		}
+	if hasArrow && len(outDims) > len(ret.Axes) && emitErrors {
+		c.addErr(path, e.Span, fmt.Sprintf("'%s' returns %d index/indices (%s), got %d after '->'",
+			fname, len(ret.Axes), strings.Join(ret.Axes, " "), len(outDims)))
 	}
-
+	outAxes, retElem := mapResult(ret, outDims)
 	for i, axis := range ret.Axes {
 		targets, ok := dimMap[axis]
 		if !ok {
@@ -2242,25 +2166,26 @@ func (c *checker) inferCall(e *syntax.CallExpr, env map[string]*Shape, path stri
 				}
 			}
 		}
-		for _, origin := range finfo.resizedFrom[axis] {
-			sources := dimMap[origin]
-			for j, target := range targets {
-				if len(sources) == len(targets) {
-					c.recordExtent(e, target, sources[j], path, emitErrors)
+		for j, target := range targets {
+			var inputs []string
+			for _, origin := range slices.Sorted(slices.Values(finfo.resizedFrom[axis])) {
+				if sources := dimMap[origin]; len(sources) == len(targets) {
+					inputs = append(inputs, sources[j])
 				} else {
-					for _, source := range sources {
-						c.recordExtent(e, target, source, path, emitErrors)
-					}
+					inputs = append(inputs, sources...)
 				}
+			}
+			// An explicit output name states that the lengths agree.
+			if old := c.extents.unrelated(target, inputs); old != "" && emitErrors && !hasArrow {
+				c.addErr(path, e.Span, fmt.Sprintf("'%s' already names a length derived from %s. Name this result yourself, as in %s{%s → new}(...)",
+					target, old, fname, inputs[0]))
+			}
+			for _, source := range inputs {
+				c.recordExtent(e, target, source, path, emitErrors)
 			}
 		}
 	}
 
-	retElem := ret.Elem
-	// The element references an input extent, independently of the result axes.
-	if target, ok := IxTarget(retElem); ok && len(dimMap[target]) == 1 {
-		retElem = "&" + dimMap[target][0]
-	}
 	if retElem == "float" && finfo.Node.ReturnType == nil && len(finfo.Node.Params) > 0 &&
 		finfo.Node.Params[0].TypeExpr == nil && finfo.Node.Params[0].Shape == nil &&
 		len(argShapes) > 0 && argShapes[0] != nil {
@@ -2338,6 +2263,45 @@ func (c *checker) inferGradApply(e, gc *syntax.CallExpr, env map[string]*Shape, 
 	return pair
 }
 
+func (c *checker) reductionElem(op string, base *Shape, axes []string, path string, span syntax.Span, report bool) string {
+	elem := base.Elem
+	if syntax.IsIndexReduction(op) {
+		if len(axes) != 1 || axes[0] == "*" || !slices.Contains(base.Axes, axes[0]) {
+			if report {
+				c.addErr(path, span, op+" requires exactly one index of its operand")
+			}
+			return "int"
+		}
+		c.currentFunc.requireSingle(axes[0], op)
+		if report && c.curPackDims[axes[0]] {
+			c.addErr(path, span, op+" requires exactly one index of its operand")
+		}
+		if report && elem != "int" && elem != "float" && c.an.Numeric[elem] == "" {
+			c.addErr(path, span, op+" requires numeric values, got "+elem)
+		}
+		return "&" + axes[0]
+	}
+	if c.an.Types[elem] != nil {
+		if report && syntax.IsReduction(op) && c.an.Funcs[op] == nil {
+			c.checkRecordOp(op, elem, "", path, span)
+		}
+		return elem
+	}
+	if syntax.IsPredicateReduction(op) {
+		if report {
+			c.needBool(op, elem, path, span)
+		}
+		return "bool"
+	}
+	if op == "mean" || op == "lse" || op == "var" {
+		return "float"
+	}
+	if (op == "max" || op == "min") && strings.HasPrefix(elem, "&") {
+		return elem
+	}
+	return NumberElem(elem)
+}
+
 // ---- Helpers ----
 
 // A fieldwise operation must preserve every declared leaf type.
@@ -2379,7 +2343,11 @@ func (c *checker) checkRecordOp(op, left, right, path string, sp syntax.Span) {
 		widen := base == "int" && (arg == "float" || op == "/" || op == "mean" || op == "lse" || op == "var")
 		mask := arg == "bool" && (op == "+" || op == "-" || op == "*")
 		numeric := (base == "float" || base == "int") && (arg == "float" || arg == "int" || mask)
-		if numeric && op != "not" && !mismatch && !widen {
+		if syntax.IsPredicateReduction(op) {
+			if elem == "bool" {
+				return true
+			}
+		} else if numeric && op != "not" && !mismatch && !widen {
 			return true
 		}
 		a, b := elem, other
@@ -2402,23 +2370,53 @@ func (c *checker) operatorElem(op string, left, right *Shape, path string, sp sy
 	} else if report && op != "" {
 		c.checkRecordOp(op, left.Elem, right.Elem, path, sp)
 	}
-	return c.combineElem(left.Elem, right.Elem)
+	if op == "" {
+		return c.an.JoinElem(left.Elem, right.Elem)
+	}
+	return c.an.JoinElem(NumberElem(left.Elem), NumberElem(right.Elem))
 }
 
-func (c *checker) combineElem(a, b string) string {
-	if _, ok := c.an.Types[a]; ok {
+// NumberElem reads a boolean as 0 or 1 and a reference as its position.
+func NumberElem(elem string) string {
+	if elem == "bool" || strings.HasPrefix(elem, "&") {
+		return "int"
+	}
+	return elem
+}
+
+// JoinElem gives the element type of a value that can come from either operand.
+func (an *Analysis) JoinElem(a, b string) string {
+	switch {
+	case a == b || an.Types[a] != nil:
 		return a
-	}
-	if _, ok := c.an.Types[b]; ok {
+	case an.Types[b] != nil:
 		return b
-	}
-	if a == "float" || b == "float" {
+	case a == "float" || b == "float":
 		return "float"
-	}
-	if a == "int" || b == "int" {
+	case NumberElem(a) == "int" || NumberElem(b) == "int":
 		return "int"
 	}
 	return a
+}
+
+// A declared type keeps the value. Integers widen to floats, and an integer
+// can promise to be a reference.
+func (c *checker) holds(want, got string) bool {
+	if want == got || strings.HasPrefix(want, "(") && strings.HasPrefix(got, "(") {
+		return true
+	}
+	base := got
+	if b := c.an.Numeric[got]; b != "" {
+		base = b
+	}
+	integer := base != "bool" && NumberElem(base) == "int"
+	return want == "float" && (integer || base == "float") || want == "int" && integer || strings.HasPrefix(want, "&") && base == "int"
+}
+
+func (c *checker) needBool(op, elem, path string, sp syntax.Span) {
+	if elem != "bool" {
+		c.addErr(path, sp, op+" requires bool values, got "+elem)
+	}
 }
 
 func (c *checker) sizeOfAxis(ax, path string) (int, bool) {

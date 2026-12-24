@@ -17,6 +17,7 @@ from .infer import (
     Shape,
 )
 from .lexer import KEYWORDS, split_comment
+from .semantic import call_shape
 
 # LSP CompletionItemKind constants
 KIND_FUNCTION = 3
@@ -271,6 +272,8 @@ def completions(analysis: Analysis, path: str, text: str, line: int, col: int) -
     prog = _program_for(analysis, path)
     fn = _enclosing_func_for_completion(prog, lines, line) if prog is not None else None
     finfo = analysis.funcs.get(fn.name) if fn is not None else None
+    if finfo:
+        finfo = replace(finfo, local_shapes=analysis.symbols.local_shapes(path, line, finfo))
 
     # Extract trailing partial identifier right before cursor
     m_part = IDENT_PART_RE.search(prefix)
@@ -304,7 +307,7 @@ def completions(analysis: Analysis, path: str, text: str, line: int, col: int) -
         m_recv = CHAIN_RE.search(before_delim)
         receiver = m_recv.group(1) if m_recv else None
         is_type_shape = bool(re.search(r"(?::|->|→)\s*$", before_delim))
-        if ch == "[":
+        if ch == "[" and "=" not in before_part[idx:]:
             # In a type shape `[...]`, parameter pattern, or tensor indexing `x[...]`
             is_param_or_type = is_type_shape or (fn is not None and line + 1 == fn.span.line)
             return _axis_completions(
@@ -334,16 +337,17 @@ def completions(analysis: Analysis, path: str, text: str, line: int, col: int) -
     # 5a. Local variables & parameters of enclosing function
     if finfo is not None:
         param_names = {p.name for p in finfo.node.params}
-        for p in finfo.node.params:
-            if p.name not in seen and _matches(p.name, partial):
-                seen.add(p.name)
-                sh = finfo.local_shapes.get(p.name)
-                detail = f"{sh.format()} (param)" if sh else "param"
-                items.append(_item(p.name, KIND_VARIABLE, detail=detail, sort="0_"))
         for lname, lsh in finfo.local_shapes.items():
-            if lname not in param_names and lname not in seen and _matches(lname, partial):
+            if _matches(lname, partial):
                 seen.add(lname)
-                items.append(_item(lname, KIND_VARIABLE, detail=lsh.format(), sort="0_"))
+                shape, _ = call_shape(analysis, path, line + 1, col, lsh)
+                detail = shape.format() + (" (param)" if lname in param_names else "")
+                items.append(_item(lname, KIND_VARIABLE, detail=detail, sort="0_"))
+
+        for axis, detail in _in_scope_axes(analysis, path, finfo):
+            if axis not in seen and axis not in analysis.domains_by_file.get(path, {}) and _matches(axis, partial):
+                seen.add(axis)
+                items.append(_item(axis, KIND_TYPE_PARAM, detail=detail, sort="0_"))
 
     # 5b. Functions & first-class dim-bound aliases
     for fname, info in sorted(analysis.funcs.items()):

@@ -23,6 +23,7 @@ class Binding:
     parents: tuple[str, ...] = ()
     contractions: tuple[str, ...] = ()
     use_shape: Optional[Shape] = None
+    history: Optional[tuple[str, str]] = None  # exclusive scan axis and saved carry
 
 
 def extent_at(analysis, path, name, line):
@@ -38,6 +39,22 @@ def extent_at(analysis, path, name, line):
         if not best or not best.scope or (scope and scope.line >= best.scope.line):
             best = binding
     return best
+
+
+def call_shape(analysis, path, line, col, shape=None):
+    """Name anonymous axes only within the call that matched them to parameters."""
+    if shape and not shape.has_anonymous():
+        return shape, {}
+    for (file, span), bindings in analysis.implicit_calls.items():
+        if file != path or not (span.line, span.col) <= (line, col) < (span.end_line, span.end_col):
+            continue
+        if shape is None:
+            return None, bindings
+        matched = {slot: axis for slot, axis in bindings.items() if axis in shape.axes}
+        if matched:
+            roles = {axis: slot for slot, axis in matched.items()}
+            return replace(shape, axes=tuple(roles.get(a, a) for a in shape.axes)), matched
+    return shape, {}
 
 
 def _targets(expr):
@@ -56,6 +73,8 @@ class SymbolIndex:
     def __init__(self, analysis: Analysis):
         self._analysis = analysis
         self._rows = defaultdict(list)
+        self._scopes = {}
+        self._block_locals = defaultdict(dict)
         self._refs = defaultdict(list)
         self._pending = {p.path: p for p in analysis.programs}
         self._tokens = defaultdict(list)
@@ -90,7 +109,6 @@ class SymbolIndex:
         an, path = self._analysis, prog.path
         fields = dict(prog.field_labels)
         reads = {}
-        locals_by_row = {}
         indices = {}
         implicit = {}
         file_indices = {}
@@ -109,17 +127,29 @@ class SymbolIndex:
                     site = self._site(path, param.span, param.name)
                     scope[param.name] = Binding(param.name, "parameter", site,
                                                 Shape(axes, elem, has_ellipsis=ell), stmt.name)
-                for item in nodes(stmt.params):
-                    if isinstance(item, A.AxisItem) and item.kind == "ident":
+                for item in nodes([*stmt.params, stmt.return_type]):
+                    if isinstance(item, A.AxisItem) and item.kind == "ident" and item.name in fn.in_dims:
                         site = self._site(path, item.span, item.name)
                         indices.setdefault((stmt.name, item.name),
                                            Binding(item.name, "index parameter", site, Shape((), "int"), stmt.name))
-                self._block(path, fn, stmt.span, stmt.body, scope, locals_by_row, explicit)
+                for name, i in fn.ref_inputs.items():
+                    end = stmt.params[i].type_expr.span
+                    site = path, end.end_line - 1, end.end_col - len(name), end.end_col
+                    indices[stmt.name, name] = Binding(name, "index parameter", site, Shape((), "int"), stmt.name)
+                self._block(path, fn, stmt.span, stmt.body, scope, explicit)
             # An undeclared axis in a record or expression has no separate
             # declaration. Its first written occurrence anchors navigation.
             names = set()
             for expr in nodes(stmt):
-                if isinstance(expr, A.MemberExpr):
+                if isinstance(expr, A.Block):
+                    for b in expr.bindings:
+                        site = self._site(path, b.span, b.name)
+                        local = Binding(b.name, "local", site, an.expr_shapes.get(id(b.init)),
+                                        getattr(stmt, "name", ""))
+                        explicit[b.span.line, b.span.col] = local
+                        for row in range(b.init.span.end_line, expr.span.end_line):
+                            self._block_locals[path, row][b.name] = local
+                elif isinstance(expr, A.MemberExpr):
                     key = expr.span.end_line, expr.span.end_col - len(expr.attr)
                     receiver = an.expr_shapes.get(id(expr.obj))
                     fields[key] = receiver.elem if receiver else ""
@@ -154,7 +184,7 @@ class SymbolIndex:
         for token in prog.identifiers:
             name, line, col = token.value, token.line, token.col
             key = line, col
-            scope, fn = locals_by_row.get(line, ({}, None))
+            scope, fn, _ = self._scopes.get((path, line - 1), ({}, None, ()))
             if key in explicit:
                 symbol = explicit[key]
             elif key in fields and key not in wildcards:
@@ -176,20 +206,27 @@ class SymbolIndex:
                 self._rows[path, line - 1].append((loc, symbol))
                 self._refs[symbol.definition, symbol.name].append(loc)
 
-    def _block(self, path, fn, span, stmts, scope, rows, explicit):
+    def _block(self, path, fn, span, stmts, scope, explicit, loops=()):
         # A loop's initializers see the outer environment. Its body sees the carry.
         for line in range(span.line, span.end_line + 1):
-            rows[line] = scope, fn
+            self._scopes[path, line - 1] = scope, fn, loops
         for stmt in stmts:
+            assigned = {}
             if isinstance(stmt, A.AssignStmt):
                 value = stmt.value
                 contracted = tuple(dict.fromkeys(a for n in nodes(value) if isinstance(n, A.Contract)
                                                  for a in n.axes)) if not isinstance(value, A.LoopExpr) else ()
-                for target in _targets(stmt.target):
+                result = self._analysis.expr_shapes.get(id(value))
+                parts = result.tuple_parts() if result and isinstance(stmt.target, A.TupleExpr) else (result,)
+                for i, target in enumerate(_targets(stmt.target)):
                     site = self._site(path, target.span, target.id)
-                    shape = self._analysis.expr_shapes.get(id(value)) if target is stmt.target else None
-                    scope[target.id] = Binding(target.id, "local", site, shape or fn.local_shapes.get(target.id),
-                                               fn.node.name, contractions=contracted)
+                    shape = parts[i] if i < len(parts) else None
+                    history = None
+                    if (i == 0 and isinstance(value, A.LoopExpr) and value.exclusive
+                            and len(parts) == 2 and len(value.binds) == 1):
+                        history = value.axis_var, value.binds[0].name
+                    assigned[target.id] = Binding(target.id, "local", site, shape or fn.local_shapes.get(target.id),
+                                                  fn.node.name, contractions=contracted, history=history)
             elif isinstance(stmt, A.ExprStmt):
                 value = stmt.expr
             elif isinstance(stmt, (A.TypeDecl, A.DomainDecl)):
@@ -208,17 +245,19 @@ class SymbolIndex:
                     explicit[site[1] + 1, site[2]] = axis
                 for bind in value.binds:
                     site = self._site(path, bind.span, bind.name)
-                    shape = self._analysis.expr_shapes.get(id(bind.init))
-                    if shape and value.span in fn.scan_axes:
-                        shape = replace(shape, axes=fn.scan_axes[value.span])
+                    shape = self._analysis.expr_shapes.get(id(bind))
                     carry = Binding(bind.name, "local", site, shape, fn.node.name)
                     inner[bind.name] = carry
                     explicit[site[1] + 1, site[2]] = carry
                 self._block(path, fn, A.Span(value.body[0].span.line, 0, value.span.end_line, 0),
-                            value.body, inner, rows, explicit)
+                            value.body, inner, explicit, loops + (value,))
+            scope.update(assigned)
 
     def _resolve(self, path, line, name, scope, fn, indices):
         an = self._analysis
+        local = self._block_locals.get((path, line - 1), {}).get(name)
+        if local:
+            return local
         extent = extent_at(an, path, name, line)
         if extent:
             if extent.inferred:
@@ -241,6 +280,20 @@ class SymbolIndex:
         for table in (an.funcs, an.types, an.func_aliases):
             if name in table:
                 return self._globals.get((table[name].path, name))
+
+    def loops_at(self, path, row):
+        self._ensure(path)
+        return self._scopes.get((path, row), ({}, None, ()))[2]
+
+    def local_shapes(self, path, row, fn):
+        """Project visible bindings as bare reads, including shadowed loop carries."""
+        self._ensure(path)
+        scope, owner, loops = self._scopes.get((path, row), ({}, None, ()))
+        if owner is not fn:  # Incomplete line beyond the last parsed statement.
+            return fn.local_shapes
+        axes = tuple(loop.axis_var for loop in loops if loop.mode == "index")
+        visible = scope | self._block_locals.get((path, row), {})
+        return {name: b.shape.at_step(axes) for name, b in visible.items() if b.shape}
 
     def at(self, path, row, col):
         """Return the use location and its declaration, or None off an identifier."""

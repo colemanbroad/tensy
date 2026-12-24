@@ -211,10 +211,10 @@ func TestBenchGoPJRTSuite(t *testing.T) {
 			dims: map[string]int64{"v": 256, "e": 1024, "m": 64, "m'": 64, "k": 3, "j": 64}, repeats: 30},
 
 		// 10. 3D Connected Components (2 scales)
-		{model: "components (3D)", config: "S: 8x8x8 I=24", fn: "components", files: []string{"components.tensy"},
-			dims: map[string]int64{"z": 8, "h": 8, "w": 8, "i": 24}, repeats: 30},
-		{model: "components (3D)", config: "L: 16x16x16 I=48", fn: "components", files: []string{"components.tensy"},
-			dims: map[string]int64{"z": 16, "h": 16, "w": 16, "i": 48}, repeats: 20},
+		{model: "components (3D)", config: "S: 8x8x8 steps=24", fn: "components", files: []string{"components.tensy"},
+			dims: map[string]int64{"z": 8, "h": 8, "w": 8}, statics: map[string]int64{"steps": 24}, repeats: 30},
+		{model: "components (3D)", config: "L: 16x16x16 steps=48", fn: "components", files: []string{"components.tensy"},
+			dims: map[string]int64{"z": 16, "h": 16, "w": 16}, statics: map[string]int64{"steps": 48}, repeats: 20},
 
 		// 11. DQN with ring replay buffer + Go AD grad (2 scales)
 		{model: "dqn (train+AD)", config: "S: F=16 A=4 M=8 S=16 C=32", fn: "dqn", expand: true, files: []string{"dqn.tensy"},

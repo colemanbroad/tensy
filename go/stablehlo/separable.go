@@ -207,8 +207,8 @@ func matchSamePadShift(ex syntax.Expr, pAx string, redSet map[string]bool, e *em
 	if !ok || add.Op != "+" {
 		return "", 0, false
 	}
-	lNm, ok1 := add.Left.(*syntax.Name)
-	rNm, ok2 := add.Right.(*syntax.Name)
+	lNm, ok1 := add.Left.(*syntax.Coordinate)
+	rNm, ok2 := add.Right.(*syntax.Coordinate)
 	if !ok1 || !ok2 {
 		return "", 0, false
 	}

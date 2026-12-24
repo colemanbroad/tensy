@@ -1,18 +1,32 @@
 """Compare the stage-indexed U-Net against the four-level unrolled model."""
+import argparse
+import json
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from diamond import ROOT, time_ms
+from tensy.inspection import inspect_shapes
 from tensy.tojax import translate_files
 from tests.test_tojax import make_unet_weights, stage_weights
 
 
 def main():
-    ns = {}
-    exec(translate_files([str(ROOT / "examples" / f"{name}.tensy")
-                          for name in ("stdlib", "unet", "unet_levels")]), ns)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inspect", action="store_true", help="print a two-level JAX shape snapshot for the editor")
+    args = parser.parse_args()
+    paths = [str(ROOT / "examples" / f"{name}.tensy") for name in ("stdlib", "unet", "unet_levels")]
     rng = np.random.default_rng(42)
+    if args.inspect:
+        w = stage_weights(make_unet_weights(rng))
+        w["stages"] = w["stages"][:2]
+        x = jax.ShapeDtypeStruct((2, 8, 2), np.float32)
+        print(json.dumps(inspect_shapes(paths, "unet_levels", x, w), indent=2))
+        return
+
+    ns = {}
+    exec(translate_files(paths), ns)
     weights = make_unet_weights(rng, c=4, ws=(16, 32, 64, 64, 128), k=4)
     x, w, dy = jax.device_put(jax.tree.map(
         lambda v: v.astype(np.float32),

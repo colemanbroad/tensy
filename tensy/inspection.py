@@ -12,6 +12,46 @@ def _digest(text):
     return sha256(text.encode()).hexdigest()
 
 
+def inspect_shapes(paths, entry, *args, **kwargs):
+    """Trace a JAX entry on the host and return a JSON-ready editor snapshot."""
+    import jax
+    from .semantic import call_shape
+    from .tojax import _compiler, py_name
+
+    compiler = _compiler([str(Path(p).absolute()) for p in paths], inspect_entry=entry)
+    analysis = compiler.an
+    info = analysis.funcs[entry]
+    path = info.path
+    bindings = []
+
+    def observe(line, col, axes, value, level=None, index=None):
+        match = analysis.symbols.at(path, line - 1, col)
+        if not match:
+            return
+        loc, symbol = match
+        if isinstance(value, tuple) and axes:
+            # A level-major sequence holds one dense tensor per level.
+            for i, item in enumerate(value):
+                observe(line, col, axes[1:], item, axes[0], i)
+            return
+        if not hasattr(value, "shape") or len(axes) != value.ndim:
+            return
+        shape, roles = call_shape(analysis, path, line, col, symbol.use_shape or symbol.shape)
+        if roles and shape and len(shape.axes) == len(axes):
+            axes = shape.axes
+        context = entry if level is None else f"{level}={index}"
+        bindings.append(dict(Source=path, Line=line, Col=loc[2], Name=symbol.name, Context=context,
+                             Axes=["_" if a.startswith("$") else a for a in axes],
+                             Dims=list(value.shape), DType=str(value.dtype)))
+
+    namespace = {"_observe": observe}
+    exec(compiler.compile(), namespace)
+    lengths = tuple(py_name(p.name) for p in info.node.params if p.is_length)
+    jax.jit(namespace[py_name(entry)], static_argnames=lengths).eval_shape(*args, **kwargs)
+    return dict(Backend="JAX", Entry=entry, Bindings=bindings,
+                Inputs={p: _digest(s) for p, s in analysis.sources.items()})
+
+
 def _stamp(path):
     stat = path.stat()
     return stat.st_mtime_ns, stat.st_size, stat.st_ino
@@ -36,7 +76,7 @@ def _current(report, sources, folder):
         if path in sources:
             if _digest(sources[path]) != digest:
                 return False
-        elif path in (report["PrecisionFile"], report["ScheduleFile"]):
+        elif path in (report.get("PrecisionFile"), report.get("ScheduleFile")):
             # Never follow arbitrary paths from a workspace JSON file. External
             # policy origins describe the saved run only.
             policy = Path(path)
@@ -60,6 +100,8 @@ def _describe(report, binding):
     if dtype:
         shape = " ".join(f"{axis}={size}" for axis, size in zip(axes, dims))
         description.append(f"[{shape}] {dtype}" if shape else dtype)
+    if report.get("Backend") == "JAX":
+        return "  ".join(description)
     if not dtype or dtype in ("bf16", "f32", "f64"):
         mode = binding["Mode"]
         settings = ("Storage",) if binding["StorageOnly"] else ("Storage", "Compute", "Accumulate")
@@ -78,7 +120,8 @@ def inspection_hover(analysis, path, row, col):
         if not match:
             return ""
         loc, symbol = match
-        bindings = sites.get((*symbol.definition[:3], symbol.name))
+        # A selected history has a different shape and order at its use site.
+        bindings = sites.get((*loc[:3], symbol.name)) or sites.get((*symbol.definition[:3], symbol.name))
         if not bindings:
             return ""
         if symbol.kind == "func" and loc != symbol.definition:
@@ -90,15 +133,17 @@ def inspection_hover(analysis, path, row, col):
         shown = blocks[:4]
         if len(blocks) > len(shown):
             shown.append(f"{len(blocks) - len(shown)} more contexts in the snapshot")
-        if symbol.kind == "func" and symbol.name == report["Entry"]:
+        if symbol.kind == "func" and symbol.name == report["Entry"] and "Schedule" in report:
             schedule = []
             for setting, decision in report["Schedule"].items():
                 source = _origin(report["ScheduleFile"], decision["Line"], "run default")
                 schedule.append(f"{setting:<16} {decision['Value']}  {source}")
             shown.append("\n".join(schedule))
         # Keep paths, names and values in a plain code block.
-        body = "\n\n".join(shown).replace("`", "'")
-        return "\n\n**Compiled snapshot**\n\n```text\n" + body + "\n```"
+        traced = report.get("Backend") == "JAX"
+        title = "JAX shape trace" if traced else "Compiled snapshot"
+        body = ("\n" if traced else "\n\n").join(shown).replace("`", "'")
+        return f"\n\n**{title}**\n\n```text\n" + body + "\n```"
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         # An absent or partially written snapshot must not break static hovers.
         return ""

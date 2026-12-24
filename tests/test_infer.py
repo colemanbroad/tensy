@@ -8,6 +8,12 @@ from tensy.infer import Shape, analyze
 
 
 class TestInferAndCheck(unittest.TestCase):
+    def test_reduction_reports_dependency_at_use_once(self):
+        src = "bad(x[v e])\n    e : [v]int\n    sum{v} x\n"
+        error, = analyze([("graph.tensy", src)]).diags
+        self.assertEqual((error.line, error.col), (3, 4))
+        self.assertIn("length of 'e' depends on 'v'", error.message)
+
     def test_extent_cycle_path(self):
         src = "a = b + 1\nb = c\nc = a\nf(x[a b c]) = x\n"
         result = analyze([("cycle.tensy", src)])
@@ -103,7 +109,7 @@ r = f(a, c)
         src = """gram(u[i k ...]) -> [i j ...] = u *k u{j=i}
 concat(x[p ...], y[q ...]) -> [r ...]
     r = p + q
-    x[p=r] if r < p else y[q=r - p]
+    for r. x[p=r] if r < p else y[q=r - p]
 softmax(x[i ...]) = exp(x) / sum{i} exp(x)
 
 u : [b tok dim]float
@@ -125,13 +131,11 @@ x : [a b]float
 w : [c d]float
 e1 = softmax{a b}(x)
 e2 = x *a w
-e3 = @softmax{a}(x)
 """
         res = analyze([("t.tensy", src)])
         msgs = [d.message for d in res.diags]
         self.assertTrue(any("expects 1 index arg" in m for m in msgs), msgs)
         self.assertTrue(any("right operand" in m and "lacks index 'a'" in m for m in msgs), msgs)
-        self.assertTrue(any("cannot combine positional '@'" in m for m in msgs), msgs)
 
     def test_ravel_unravel_and_tuple_gather(self):
         src = """x : [b ch vz vy vx]float
@@ -139,7 +143,7 @@ t = x{(gz pz)=vz (gy py)=vy (gx px)=vx}
 tl : [tgt b gz gy gx proto]float
 ti : [b gz gy gx](&gz, &gy, &gx)
 tg = tl[(gz gy gx) = ti]
-flat = tg{tok=(gz gy gx)}
+flat = tg{tok=ravel(gz gy gx)}
 """
         res = analyze([("t.tensy", src)])
         self.assertEqual(res.diags, [])
@@ -150,7 +154,7 @@ flat = tg{tok=(gz gy gx)}
     def test_first_class_dim_bound_aliases(self):
         src = """upconv_nb(x[o c ...], w[r c d]) -> [q d ...]
     q = o * 2
-    sum{c} x[o = q // 2] * w[r = q % 2]
+    for q. sum{c} x[o = q // 2] * w[r = q % 2]
 
 upp = upconv_nb{-> p d}
 tok = upconv_nb{n m r d -> p d}
@@ -172,7 +176,7 @@ y2 = tok(z, tw)
     def test_named_dim_binds_aliases_ravel_and_log(self):
         src = """up(x[o c ...], w[r c d]) -> [q d ...]
     q = o * 2
-    sum{c} x[o = q // 2] * w[r = q % 2]
+    for q. sum{c} x[o = q // 2] * w[r = q % 2]
 
 upd = up{c=e d=m}
 x : [b p1 e]float
@@ -220,8 +224,7 @@ bad2 = z[l=-1]
         res = analyze([("a.tensy", src)])
         errs = [d.message for d in res.diags if d.severity == "error"]
         self.assertEqual(len(errs), 2, errs)
-        self.assertTrue(any("12 is out of bounds" in m for m in errs), errs)
-        self.assertTrue(any("-1 is out of bounds" in m for m in errs), errs)
+        self.assertEqual(sum("always out of bounds" in m for m in errs), 2, errs)
 
     def test_unused_reduction_axis_warning(self):
         src = """x : [b c]float
@@ -242,7 +245,7 @@ y = sum{c} bs
         self.assertEqual(res.funcs["gpt2"].return_shape, Shape(("pos", "vo"), "float", has_ellipsis=True))
         self.assertEqual(res.funcs["gpttrain"].return_shape, Shape((), "GptW"))
         self.assertEqual(res.funcs["patchembed"].return_shape, Shape(("gz", "gy", "gx", "dim"), "float", has_ellipsis=True))
-        self.assertEqual(res.funcs["residreg"].return_shape, Shape(("l", "tok", "dim"), "float", has_ellipsis=True))
+        self.assertEqual(res.funcs["residreg"].return_shape, Shape(("l", "grid", "dim"), "float", has_ellipsis=True))
         self.assertEqual(res.funcs["jem"].return_shape, Shape((), "float"))
         self.assertEqual(res.funcs["jem2"].return_shape, Shape((), "float"))
         self.assertEqual(res.funcs["jem_ema"].return_shape, Shape((), "TeachW"))

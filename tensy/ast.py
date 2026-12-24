@@ -55,6 +55,7 @@ class Param:
     type_expr: Optional[TypeExpr] = None
     is_fn_param: bool = False
     fn_params: List[Param] = field(default_factory=list)
+    is_length: bool = False  # scalar argument used as an index length
 
 
 # ---- Statements ----
@@ -116,6 +117,8 @@ class FuncDef(Stmt):
     params: List[Param]
     return_type: Optional[TypeExpr]
     body: List[Stmt]           # statements ending with ExprStmt (or AssignStmt)
+    callees: List[str] = field(default_factory=list, repr=False, compare=False)
+    forward_reads: bool = field(default=False, repr=False, compare=False)
 
 
 @dataclass
@@ -153,6 +156,7 @@ class Comprehension(Expr):
     axes: tuple
     names: tuple
     body: Expr
+    packs: tuple = ()
 
 
 @dataclass
@@ -167,7 +171,7 @@ class Name(Expr):
 
 @dataclass
 class Coordinate(Name):
-    """A bound coordinate shadowing a numeric value of the same name."""
+    """A coordinate bound by a comprehension or a reduction."""
 
 
 @dataclass
@@ -261,7 +265,6 @@ class IndexItem:
 class IndexExpr(Expr):
     tensor: Expr
     items: List[IndexItem]
-    positional: bool = False   # True for `x@[...]`
 
 
 @dataclass
@@ -274,7 +277,6 @@ class MemberExpr(Expr):
 class CallExpr(Expr):
     callee: Expr
     args: List[Expr]
-    positional: bool = False   # True for `@fn(...)`
 
 
 @dataclass
@@ -288,20 +290,27 @@ class Broadcast(Expr):
     """Internal named broadcast, with the requested axes leading the result."""
     axes: Tuple[str, ...]
     body: Expr
+    packs: tuple = ()
 
 
 @dataclass
 class ReduceExpr(Expr):
-    op: str                    # "sum", "prod", "mean", "max", "min", "lse", "var"
+    op: str
     dims: List[DimArg]
     body: Expr
 
 
 @dataclass
-class LoopBind:
+class Binding:
     span: Span
     name: str
     init: Expr
+
+
+@dataclass
+class Block(Expr):
+    bindings: List[Binding]
+    result: Expr
 
 
 @dataclass
@@ -311,7 +320,7 @@ class LoopExpr(Expr):
     axis_var: str
     pack: Optional[DimArg]     # when mode == "of"
     bound: Optional[Expr]      # optional `to <int>` when mode == "index"
-    binds: List[LoopBind]
+    binds: List[Binding]
     body: List[Stmt]
     reverse: bool = False
     exclusive: bool = False

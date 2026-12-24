@@ -13,7 +13,7 @@ import (
 // Val represents a compile-time value in StableHLO emission:
 // either a concrete SSA tensor, a struct of Vals, a tuple of Vals, or a compile-time function value.
 type Val struct {
-	Kind        string            // "tensor", "struct", "tuple", "func"
+	Kind        string            // "tensor", "struct", "tuple", "components", "func"
 	SSA         string            // for "tensor"
 	Axes        []string          // axis names (for tensor, or outer axes for struct)
 	Dims        []int64           // axis sizes matching Axes
@@ -21,7 +21,7 @@ type Val struct {
 	TypeName    string            // struct type name for "struct"
 	FieldOrd    []string          // deterministic field order for "struct"
 	Fields      map[string]*Val   // for "struct"
-	TupleVals   []*Val            // for "tuple"
+	TupleVals   []*Val            // for "tuple" or "components"
 	FnInfo      *check.FuncInfo   // for "func" (compile-time function argument)
 	FnInDims    []syntax.DimArg   // pre-bound positional dims on a function value
 	FnNamedDims []syntax.NamedDim // pre-bound named dims on a function value

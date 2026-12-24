@@ -10,7 +10,7 @@ decoder_step(x[b p1 c1], skip[b p c], w[join proj]) → [b p proj]
 mini_unet(x[b p0 c0], down[l cin cout], up[l join proj]) → [b p' out]
     cin cout join proj : [l]int
     assert l > 0
-    (skips, bottom) = scan l exclusive with state = x
+    skips, bottom = scan l exclusive with state = x
         pool_project(state, down{c=cin c'=cout})
     for l in reverse with state = bottom
         decoder_step(state, skips, up)

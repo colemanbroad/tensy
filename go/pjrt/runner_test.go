@@ -626,6 +626,15 @@ b = 3
 t : [b]Time = [1,14,9]
 u : [3]&t = [0,2,1]
 refs() = u
+trim(x : [p]int) → [p']int
+    p' = p - 1
+    for p'. x[p=p']
+widths()
+    x = for b. b
+    y = trim{b}(x)
+    for i to 2 with acc = p'
+        z = trim{b → q}(x)
+        acc + q
 total()
     for b with acc = 0
         acc + u * t
@@ -639,12 +648,14 @@ digits()
 grid()
     i = 3
     j = 2
-    for i j. i^2 - 2 * j + 3
+    for i j.
+        offset = 2 * j
+        i^2 - offset + 3
 `}})
 	if len(an.Diags) > 0 {
 		t.Fatal(an.Diags)
 	}
-	for _, name := range []string{"refs", "grid", "total", "digits", "prefix"} {
+	for _, name := range []string{"refs", "grid", "total", "digits", "prefix", "widths"} {
 		mod, err := stablehlo.Compile(an, name, stablehlo.Options{})
 		if err != nil {
 			t.Fatal(err)
@@ -659,6 +670,13 @@ grid()
 			t.Fatal(err)
 		}
 		defer out[0].Destroy()
+		if name == "widths" {
+			got, dims, err := BufferToArrayI64(out[0])
+			if err != nil || len(dims) != 0 || !slices.Equal(got, []int64{6}) {
+				t.Fatalf("local lengths %v %v %v", dims, got, err)
+			}
+			continue
+		}
 		if name == "prefix" {
 			got, _, err := BufferToArrayI64(out[0])
 			if err != nil || !slices.Equal(got, []int64{14, 15, 17}) {

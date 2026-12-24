@@ -2,6 +2,7 @@ package pjrt
 
 import (
 	"math"
+	"os"
 	"strings"
 	"testing"
 
@@ -15,28 +16,12 @@ func TestPJRTAxisPackFoldAndCompileTimeFnArgs(t *testing.T) {
 	src := `z : int
 h : int
 w : int
-i : int
 p : int
 k : int
 kz : int
 
 bg = 1e9
 lmin(a[...], b[...]) = a if a < b else b
-
-# ---- 1. True dimensionality-independent N-D connected components via ordered axis tuple + for fold ----
-ccstep1(lb[p ...], fg[p ...])
-    lm[p] = lb[p = p - 1] if p > 0 else bg
-    lp[p] = lb[p = p + 1] if p < |p| - 1 else bg
-    lmin(lb, lmin(lm, lp)) if fg else bg
-
-components_nd(fg : [(s) ...]bool)
-    init = ravel(s) if fg else bg
-    for i with lb = init
-        for p of s with x = lb
-            ccstep1{p}(x, fg)
-
-components2d(fg : [h w]bool) = components_nd{(h w)}(fg)
-components3d(fg : [z h w]bool) = components_nd{(z h w)}(fg)
 
 # ---- 2. N-D Jacobi parallel axis reduction (` + "`min{p of (h w)}`" + `) ----
 nbr1(lb[p ...])
@@ -74,7 +59,11 @@ run_blocked_bound(x[p], w[kz]) -> [p]float
 run_whole(x[p], w[k]) -> [p]float
     blur1(x, w)
 `
-	an := check.Analyze([]check.SourceFile{{Path: "exp.tensy", Src: src}})
+	components, err := os.ReadFile("../../examples/components.tensy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	an := check.Analyze([]check.SourceFile{{Path: "exp.tensy", Src: src}, {Path: "components.tensy", Src: string(components)}})
 	if len(an.Diags) > 0 {
 		t.Fatalf("check errors: %v", an.Diags)
 	}
@@ -85,11 +74,11 @@ run_whole(x[p], w[k]) -> [p]float
 	}
 	defer client.Destroy()
 
-	// Test 1A: 2D connected components via components_nd{(h w)}!
+	// 2D connected components from the example.
 	{
 		sc, _ := schedule.Parse("out: layout h w\n")
 		mod, err := stablehlo.Compile(an, "components2d", stablehlo.Options{
-			FloatDType: "f64", Dims: map[string]int64{"h": 4, "w": 4, "i": 10}, Schedule: sc,
+			FloatDType: "f64", Dims: map[string]int64{"h": 4, "w": 4}, StaticArgs: map[string]int64{"steps": 10}, Schedule: sc,
 		})
 		if err != nil {
 			t.Fatalf("compile components2d: %v", err)
@@ -99,54 +88,25 @@ run_whole(x[p], w[k]) -> [p]float
 			t.Fatalf("pjrt components2d: %v", err)
 		}
 		defer ex.Destroy()
-		// Two disjoint 2D components: L-shape {(0,0),(0,1),(1,1)} -> id 0; pair {(3,2),(3,3)} -> id 14.
+		// The two regions touch only at a corner.
 		fg := make([]bool, 16)
 		fg[0], fg[1], fg[5] = true, true, true
-		fg[14], fg[15] = true, true
+		fg[10], fg[11] = true, true
 		bFg, _ := xla.ArrayToBuffer(client, fg, 4, 4)
 		defer bFg.Destroy()
 		outs, err := ex.Execute(bFg).Done()
 		if err != nil {
 			t.Fatalf("exec components2d: %v", err)
 		}
-		vals, _, _ := BufferToArrayF64(outs[0])
+		vals, _, err := BufferToArrayI64(outs[0])
 		_ = outs[0].Destroy()
-		if vals[0] != 0 || vals[1] != 0 || vals[5] != 0 || vals[14] != 14 || vals[15] != 14 || vals[6] != 1e9 {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vals[0] != 1 || vals[1] != 1 || vals[5] != 1 || vals[10] != 11 || vals[11] != 11 || vals[6] != 0 {
 			t.Fatalf("components2d unexpected labels: %v", vals)
 		}
-		t.Logf("components_nd{(h w)} (2D) on PJRT: exact labels verified!")
-	}
-
-	// Test 1B: 3D connected components via the EXACT SAME components_nd{(z h w)}!
-	{
-		sc, _ := schedule.Parse("out: layout z h w\n")
-		mod, err := stablehlo.Compile(an, "components3d", stablehlo.Options{
-			FloatDType: "f64", Dims: map[string]int64{"z": 3, "h": 3, "w": 3, "i": 10}, Schedule: sc,
-		})
-		if err != nil {
-			t.Fatalf("compile components3d: %v", err)
-		}
-		ex, err := CompileStableHLO(client, mod.MLIR)
-		if err != nil {
-			t.Fatalf("pjrt components3d: %v", err)
-		}
-		defer ex.Destroy()
-		fg := make([]bool, 27)
-		fg[0], fg[9], fg[10] = true, true, true // 3D connected via z then w -> id 0
-		fg[25], fg[26] = true, true             // disjoint -> id 25
-		bFg, _ := xla.ArrayToBuffer(client, fg, 3, 3, 3)
-		defer bFg.Destroy()
-		outs, err := ex.Execute(bFg).Done()
-		if err != nil {
-			t.Fatalf("exec components3d: %v", err)
-		}
-		vals, _, _ := BufferToArrayF64(outs[0])
-		_ = outs[0].Destroy()
-		if vals[0] != 0 || vals[9] != 0 || vals[10] != 0 || vals[25] != 25 || vals[26] != 25 || vals[13] != 1e9 {
-			t.Fatalf("components3d unexpected labels: [0]=%g [9]=%g [10]=%g [25]=%g [26]=%g [13]=%g",
-				vals[0], vals[9], vals[10], vals[25], vals[26], vals[13])
-		}
-		t.Logf("components_nd{(z h w)} (3D) on PJRT: exact labels verified!")
+		t.Logf("components2d on PJRT: exact labels verified!")
 	}
 
 	// Test 2 & 3: Jacobi `min{p in (h w)}` and N-D `blur_nd{(h w)}` (emits 2 native 1D convs!)
@@ -228,5 +188,63 @@ run_whole(x[p], w[k]) -> [p]float
 			t.Fatalf("blocked fn-arg mismatch vs whole: direct=%.3e bound=%.3e\nwhole=%v\nblk  =%v", maxD1, maxD2, rW, rB)
 		}
 		t.Logf("blocked(blur1) and blocked(blur1{k=kz}) vs whole blur1 on PJRT: max diff = %.2e / %.2e", maxD1, maxD2)
+	}
+}
+
+func TestReduceWeightedPatches(t *testing.T) {
+	src, err := os.ReadFile("../../examples/patches.tensy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const entry = `
+detail(x[h w], a[u v], b[i j]) = bandpass{(h w) (u v) (i j)}(x, a, b)
+`
+	an := check.Analyze([]check.SourceFile{{Path: "patches.tensy", Src: string(src) + entry}})
+	if len(an.Diags) != 0 {
+		t.Fatal(an.Diags)
+	}
+	mod, err := stablehlo.Compile(an, "detail", stablehlo.Options{
+		FloatDType: "f64",
+		Dims:       map[string]int64{"h": 2, "w": 3, "u": 1, "v": 1, "i": 2, "j": 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(mod.MLIR, "stablehlo.while") != 2 || strings.Contains(mod.MLIR, "tensor<2x3x2x3x") {
+		t.Fatal("expected one kernel position per iteration")
+	}
+	client, err := NewClient("cpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Destroy()
+	exec, err := CompileStableHLO(client, mod.MLIR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exec.Destroy()
+	input, err := ArrayToBufferF64(client, []float64{1, 2, 3, 4, 5, 6}, 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Destroy()
+	identity, err := ArrayToBufferF64(client, []float64{1}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer identity.Destroy()
+	out, err := exec.Execute(input, identity, input).Done()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out[0].Destroy()
+	got, _, err := BufferToArrayF64(out[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, wide := range []float64{17, 32, 23, 58, 91, 58} {
+		if got[i] != float64(i+1)-wide {
+			t.Fatalf("bandpass: %v", got)
+		}
 	}
 }

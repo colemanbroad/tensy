@@ -5,20 +5,32 @@ import (
 	"strings"
 )
 
-var reduceOps = map[string]bool{
-	"sum": true, "prod": true, "mean": true,
-	"max": true, "min": true, "lse": true, "var": true,
+func IsPredicateReduction(op string) bool { return op == "any" || op == "all" }
+func IsIndexReduction(op string) bool     { return op == "argmin" || op == "argmax" }
+
+func IsPrimitiveReduction(op string) bool {
+	switch op {
+	case "sum", "prod", "mean", "max", "min":
+		return true
+	}
+	return IsPredicateReduction(op) || IsIndexReduction(op)
 }
+
+func IsReduction(op string) bool {
+	return IsPrimitiveReduction(op) || op == "lse" || op == "var"
+}
+
+const reductionSpace = "put a space before '('. A reduction covers the whole product after it, as in sum{i} (x + y) * z"
 
 type syntaxAbort struct{}
 
 type parser struct {
-	tokens    []Token
-	lines     []string
-	path      string
-	pos       int
-	errors    []ParseError
-	sizeEdits map[Span]string
+	tokens      []Token
+	lines       []string
+	path        string
+	pos         int
+	errors      []ParseError
+	formatEdits map[Span]string
 }
 
 // Parse lexes and parses a Tensy source file.
@@ -209,12 +221,12 @@ func (p *parser) parseStmt() Stmt {
 		}
 	}
 	start := p.cur()
-	lhs := p.parseExpr()
+	lhs := p.parseExprList(false)
 	if _, ok := p.match("EQ"); ok {
 		if _, ok := lhs.(*SizeExpr); ok {
 			p.addErr(start, "assign to the length name directly")
 		}
-		val := p.parseExpr()
+		val := p.parseExprList(false)
 		return &AssignStmt{Span: p.spanFrom(start), Target: lhs, Value: val}
 	}
 	return &ExprStmt{Span: lhs.GetSpan(), Expr: lhs}
@@ -424,7 +436,7 @@ func (p *parser) parseFuncDef() *FuncDef {
 	var body []Stmt
 	eqTok, hasEq := p.match("EQ")
 	if hasEq && !p.at("NEWLINE") {
-		e := p.parseExpr()
+		e := p.parseExprList(false)
 		body = append(body, &ExprStmt{Span: e.GetSpan(), Expr: e})
 	} else {
 		if hasEq {
@@ -581,31 +593,106 @@ func (p *parser) parseAxisItem() AxisItem {
 
 // ---- Expressions ----
 
+// Commas form tuples at statement boundaries and inside grouping
+// parentheses. Calls, indices and loop bindings own their separators.
+func (p *parser) parseExprList(grouped bool) Expr {
+	begin := p.pos
+	start := p.cur()
+	if grouped {
+		p.eat("LPAREN", "")
+	}
+	first := p.parseExpr()
+	if !p.at("COMMA") {
+		if grouped {
+			p.eat("RPAREN", "")
+		} else if p.formatEdits != nil {
+			p.simplifyTuple(begin, first)
+		}
+		return first
+	}
+	items := []Expr{first}
+	for p.at("COMMA") {
+		p.pos++
+		if grouped && p.at("RPAREN") {
+			break
+		}
+		items = append(items, p.parseExpr())
+	}
+	if grouped {
+		p.eat("RPAREN", "")
+	}
+	return &TupleExpr{Span: p.spanFrom(start), Items: items}
+}
+
 func (p *parser) parseExpr() Expr {
 	if p.at("FOR") {
 		end := 1
-		for p.peek(end).Kind == "IDENT" {
-			end++
-		}
-		if end > 1 && p.peek(end).Kind == "DOT" {
-			start := p.eat("FOR", "")
-			var axes []string
-			for p.at("IDENT") {
-				axes = append(axes, p.eat("IDENT", "").Value)
+		var axes, packs []string
+		for {
+			if p.peek(end).Kind == "IDENT" {
+				axes = append(axes, p.peek(end).Value)
+				end++
+			} else if p.peek(end).Kind == "LPAREN" && p.peek(end+1).Kind == "IDENT" && p.peek(end+2).Kind == "RPAREN" {
+				id := p.peek(end + 1).Value
+				axes = append(axes, id)
+				packs = append(packs, id)
+				end += 3
+			} else {
+				break
 			}
-			p.eat("DOT", "")
+		}
+		if len(axes) > 0 && p.peek(end).Kind == "DOT" {
+			start := p.cur()
+			p.pos += end + 1
 			names := axes
-			if len(axes) == 3 && axes[1] == "in" {
+			if len(packs) == 0 && len(axes) == 3 && axes[1] == "in" {
 				names, axes = axes[:1], axes[2:]
 			}
-			body := p.parseExpr()
-			return &Broadcast{Span: p.spanFrom(start), Names: names, Axes: axes, Body: body}
+			var body Expr
+			if p.at("NEWLINE") {
+				body = p.comprehensionBlock()
+			} else {
+				body = p.parseExpr()
+			}
+			end := body.GetSpan()
+			return &Broadcast{Span: Span{start.Line, start.Col, end.EndLine, end.EndCol}, Names: names, Axes: axes, Body: body, Packs: packs}
 		}
 	}
 	if p.at("FOR", "SCAN") {
 		return p.parseLoopExpr()
 	}
 	return p.parseConditional()
+}
+
+func (p *parser) comprehensionBlock() Expr {
+	stmts := p.parseBlock("expected indented comprehension body")
+	if len(stmts) == 0 {
+		p.addErr(p.cur(), "comprehension must end with an expression")
+		panic(syntaxAbort{})
+	}
+	last := stmts[len(stmts)-1]
+	result, ok := last.(*ExprStmt)
+	if !ok {
+		p.problem(last.GetSpan(), "comprehension must end with an expression")
+		panic(syntaxAbort{})
+	}
+	var bindings []Binding
+	for _, st := range stmts[:len(stmts)-1] {
+		if a, ok := st.(*AssignStmt); ok {
+			name, simple := a.Target.(*Name)
+			_, typed := a.Value.(*Typed)
+			if simple && !typed {
+				bindings = append(bindings, Binding{Span: name.Span, Name: name.ID, Init: a.Value})
+				continue
+			}
+		}
+		p.problem(st.GetSpan(), "expected 'name = expression' before the comprehension result")
+	}
+	if len(bindings) == 0 {
+		return result.Expr
+	}
+	start, end := bindings[0].Span, result.Expr.GetSpan()
+	return &Block{Span: Span{start.Line, start.Col, end.EndLine, end.EndCol}, Bindings: bindings, Result: result.Expr}
 }
 
 func (p *parser) parseLoopExpr() *LoopExpr {
@@ -638,12 +725,12 @@ func (p *parser) parseLoopExpr() *LoopExpr {
 
 	}
 	p.eat("WITH", fmt.Sprintf("expected 'with' in '%s' header", kind))
-	var binds []LoopBind
+	var binds []Binding
 	for {
 		accTok := p.eat("IDENT", "expected state variable after 'with'")
 		p.eat("EQ", "expected '=' after state variable in 'with'")
 		initExpr := p.parseConditional()
-		binds = append(binds, LoopBind{
+		binds = append(binds, Binding{
 			Span: Span{accTok.Line, accTok.Col, initExpr.GetSpan().EndLine, initExpr.GetSpan().EndCol},
 			Name: accTok.Value,
 			Init: initExpr,
@@ -773,7 +860,7 @@ func (p *parser) parseUnary() Expr {
 }
 
 func (p *parser) looksLikePrefixReduce() bool {
-	if !p.at("IDENT") || !reduceOps[p.cur().Value] {
+	if !p.at("IDENT") || !IsReduction(p.cur().Value) {
 		return false
 	}
 	if p.peek(1).Kind == "UNDERSCORE" && !p.peek(1).SpaceBefore {
@@ -792,8 +879,11 @@ func (p *parser) looksLikePrefixReduce() bool {
 			} else if t.Kind == "RBRACE" {
 				depth--
 				if depth == 0 {
-					nxt := p.peek(k + 1)
-					return nxt.Kind != "LPAREN" || nxt.SpaceBefore
+					if nxt := p.peek(k + 1); nxt.Kind == "LPAREN" && !nxt.SpaceBefore {
+						p.addErr(nxt, reductionSpace)
+						panic(syntaxAbort{})
+					}
+					return true
 				}
 			}
 			k++
@@ -880,14 +970,6 @@ func (p *parser) parsePostfix() Expr {
 			}
 			endTok := p.eat("RPAREN", "")
 			expr = &CallExpr{Span: Span{expr.GetSpan().Line, expr.GetSpan().Col, endTok.Line, endTok.EndCol}, Callee: expr, Args: args}
-			continue
-		}
-
-		// Positional indexing: `x@[...]`
-		if p.at("AT") && !p.cur().SpaceBefore && p.peek(1).Kind == "LBRACK" {
-			p.eat("AT", "")
-			items, endTok := p.parseIndexBrackets()
-			expr = &IndexExpr{Span: Span{expr.GetSpan().Line, expr.GetSpan().Col, endTok.Line, endTok.EndCol}, Tensor: expr, Items: items, Positional: true}
 			continue
 		}
 
@@ -1106,36 +1188,7 @@ func (p *parser) parsePrimary() Expr {
 		endTok := p.eat("BAR", "expected closing '|' after coordinate name, use abs(x) for absolute value")
 		return &SizeExpr{Span: Span{tok.Line, tok.Col, endTok.Line, endTok.EndCol}, Expr: inner}
 	case "LPAREN":
-		p.pos++
-		first := p.parseExpr()
-		if _, ok := p.match("COMMA"); ok {
-			items := []Expr{first}
-			if !p.at("RPAREN") {
-				items = append(items, p.parseExpr())
-				for {
-					if _, ok := p.match("COMMA"); !ok {
-						break
-					}
-					if p.at("RPAREN") {
-						break
-					}
-					items = append(items, p.parseExpr())
-				}
-			}
-			endTok := p.eat("RPAREN", "")
-			return &TupleExpr{Span: Span{tok.Line, tok.Col, endTok.Line, endTok.EndCol}, Items: items}
-		}
-		p.eat("RPAREN", "")
-		return first
-	case "AT":
-		p.pos++
-		callee := p.parsePostfix()
-		if c, ok := callee.(*CallExpr); ok {
-			c.Positional = true
-			c.Span = Span{tok.Line, tok.Col, c.Span.EndLine, c.Span.EndCol}
-			return c
-		}
-		return &Unary{Span: Span{tok.Line, tok.Col, callee.GetSpan().EndLine, callee.GetSpan().EndCol}, Op: "@", Operand: callee}
+		return p.parseExprList(true)
 	}
 	p.addErr(tok, fmt.Sprintf("unexpected token %s (%q) in expression", tok.Kind, tok.Value))
 	panic(syntaxAbort{})
