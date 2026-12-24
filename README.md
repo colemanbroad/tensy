@@ -34,11 +34,11 @@ Batch, layer, instance and group norm do the same arithmetic over different
 axes. In Tensy the axes are the only thing that changes.
 
 ```tensy
-batch_norm(x[b c h w])    → [b c h w] = znorm{(b h w)}(x, 1e-5)
-layer_norm(x[b c h w])    → [b c h w] = znorm{(c h w)}(x, 1e-5)
-instance_norm(x[b c h w]) → [b c h w] = znorm{(h w)}(x, 1e-5)
+batch_norm(x[b c h w])    = znorm{(b h w)}(x, 1e-5)
+layer_norm(x[b c h w])    = znorm{(c h w)}(x, 1e-5)
+instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
 
-group_norm(x[b c h w]) → [b c h w]
+group_norm(x[b c h w])
     g = 32
     y = znorm{(k h w)}(x{(g k)=c}, 1e-5)
     y{c=(g k)}
@@ -275,8 +275,10 @@ from tensy.tojax import load_files
 attn = jax.jit(load_files(["examples/stdlib.tensy"])["attn"])
 ```
 
-Arrays go in and out by position, in the order of the signature. Write the
-result shape, like `→ [b t dim]` above, when your Python code depends on it.
+Arrays go in by position, in the order of the signature. Tensy picks the axis
+order of a result unless you declare it: `batch_norm` above returns `[c b h w]`.
+Write the result shape, like `→ [b t dim]` on `attention`, when your Python code
+depends on it.
 
 **Coming from PyTorch?** Tensy runs on JAX. DLPack moves tensors between the
 two, but PyTorch's autograd won't follow them, so take gradients on the
