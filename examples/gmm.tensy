@@ -47,4 +47,4 @@ em_full(data[n d], mu[k d], cov[k d d'], weight[k], steps : int)
         mu'   = resp *n data / count
         diff  = for n k. data - mu'
         ridge = for d d'. 1e-6 if d == d' else 0
-        mu', (resp * diff) *n diff{d'=d} / count + ridge, count / |n|
+        mu', (resp * diff) *n diff{d → d'} / count + ridge, count / |n|

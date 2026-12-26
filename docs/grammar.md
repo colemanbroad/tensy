@@ -82,9 +82,10 @@ Without one, they follow the order of the parameters.
 | `x[i=0]` | one entry along `i`, so `i` is gone |
 | `x[i=pick]` | an entry for each value of `pick`, with the indices of `pick` |
 | `x[h=row w=col]` | both at once, one entry per pair of positions |
-| `x{j=i}` | the same tensor with `i` called `j` |
-| `x{e=(h w)}` | `h` and `w` joined into one index, with `w` moving fastest |
-| `x{(h w)=e}` | the reverse. All but one of the lengths must be known |
+| `x{i → j}` | the same tensor with `i` called `j` |
+| `x{(h w) → e}` | `h` and `w` joined into one index, with `w` moving fastest |
+| `x{e → (h w)}` | the reverse. All but one of the lengths must be known |
+| `x{i j → j i}` | several renames at once, paired by their order. This one swaps two names |
 
 Positions outside the range read the nearest entry. Mask them if you want
 another value there. It is an error if all the positions are known to be
@@ -102,7 +103,8 @@ blur(x[p], k[u])
 `&i` is the type of a position along `i`. Results of `argmax{i}` and
 `argsort{i}` have it, and so do parameters such as token numbers. It can only
 select along `i`. A coordinate, as in `m[j=i]` above, is a plain integer and can
-select along any index. So is the result of arithmetic on a position.
+select along any index. So is the result of arithmetic on a position, but
+`if` and `max` of positions still give a position.
 
 ```tensy
 lookup(table[word dim], text : [t]&word) = table[word=text]
@@ -227,10 +229,13 @@ Files say `float` and leave the format to the compiler. See
 
 ## Checking
 
-`tensy check` evaluates every function with two sets of made-up lengths. It
-finds mistakes in names, types and indices, and lengths and positions that are
-wrong whatever the input. A mistake that depends on real lengths, such as
-`x[i=5]` when `i` has 3 entries, is reported when you compile.
+`tensy check` evaluates every function with several sets of made-up lengths. It
+finds mistakes in names, types and indices, and assertions, lengths and
+positions that are wrong whatever the input. A mistake that depends on real
+lengths, such as `x[i=5]` when `i` has 3 entries, is reported when you compile.
+
+It also shows what a function returns and which lengths have to match although
+their names differ, as in `f(x[p], y[q]) → [p]float where |p| = |q|`.
 
 ## Syntax
 
@@ -256,7 +261,7 @@ or, and, not, compare, sum, product            # as in Python, loosest first
 product   = unary (("*" | "/" | "//" | "%" | contract) unary)*
 contract  = "*" NAME | "*{" NAME+ "}"          # a space before, none after the star
 unary     = "-" unary | REDUCTION "{" NAME+ "}" product | postfix ["^" unary]
-postfix   = primary ("." NAME | "[" (NAME "=" expr)+ "]" | "{" (names "=" names)+ "}")*
+postfix   = primary ("." NAME | "[" (NAME "=" expr)+ "]" | "{" names+ "→" names+ "}")*
 primary   = NUMBER | NAME | "|" NAME "|" | "(" values ")" | call | loop
 call      = NAME ["{" names* ["→" names*] "}"] "(" [arg ("," arg)*] ")"
           | ("grad" | "value_and_grad") "{" NAME "}" "(" NAME ")" "(" [arg ("," arg)*] ")"

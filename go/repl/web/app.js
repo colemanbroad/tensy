@@ -44,7 +44,7 @@ triangle() → [i d]
 
 # The distance between every pair of points.
 distances(x[i d])
-    y = x{j=i}
+    y = x{i → j}
     sqrt(for i j. sum{d} (x - y)^2)
 
 main() = distances(triangle())

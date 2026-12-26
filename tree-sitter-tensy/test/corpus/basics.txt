@@ -73,7 +73,7 @@ f(x) = -x^2 *{h c} y *d z
 Calls, selections and renames
 ==================
 
-f(x) = g{a (h w) → c}(x[i=0 j=k + 1], w.p.q){e=(f g)}
+f(x) = g{a (h w) → c}(x[i=0 j=k + 1], w.p.q){(f g) → e}
 
 ---
 
@@ -87,7 +87,7 @@ f(x) = g{a (h w) → c}(x[i=0 j=k + 1], w.p.q){e=(f g)}
             (select (index) (number))
             (select (index) (binary_expression (identifier) (number))))
           (member (member (identifier) (identifier)) (identifier))))
-      (swap (index) (group (index) (index))))))
+      (index_list (group (index) (index)) (index)))))
 
 ==================
 Gradients and records

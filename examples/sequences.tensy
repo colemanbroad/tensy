@@ -17,7 +17,7 @@ pool(x[b t d], lengths : [b]int, q[d]) → [b d]
 # A recurrent network that keeps its state once a sequence has ended.
 rnn(x[b t d], lengths : [b]int, w[d h], u[h h']) → [b h]
     for t with s = (for b h. 0)
-        tanh(x *d w + (s *h u){h=h'}) if t < lengths else s
+        tanh(x *d w + (s *h u){h' → h}) if t < lengths else s
 
 pool_loss(q[d], x[b t d], lengths : [b]int, y[b d]) = mse{(b d)}(pool(x, lengths, q), y)
 

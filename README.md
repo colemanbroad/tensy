@@ -41,8 +41,8 @@ instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
 
 group_norm(x[b c h w])
     |g| = 32
-    y   = znorm{(k h w)}(x{(g k)=c}, 1e-5)
-    y{c=(g k)}
+    y   = znorm{(k h w)}(x{c → (g k)}, 1e-5)
+    y{(g k) → c}
 ```
 
 `znorm` is an ordinary function from the [standard library](examples/stdlib.tensy).
@@ -64,12 +64,12 @@ Forget that second `.T` and it still runs. You just train one direction twice.
 
 ```tensy
 clip_loss(img[i d], txt[i d], scale)
-    z    = scale * img *d txt{j=i}
+    z    = scale * img *d txt{i → j}
     logp = logsoftmax{j}(z) + logsoftmax{i}(z)
     -(mean{i} for i. logp[j=i]) / 2
 ```
 
-`txt{j=i}` renames the captions' axis to `j`, so every image meets every
+`txt{i → j}` renames the captions' axis to `j`, so every image meets every
 caption. `*d` means multiply and sum over `d`. Then `logsoftmax{j}` compares
 captions, `logsoftmax{i}` compares images, and `logp[j=i]` keeps the matching
 pairs. Both directions are right there on one line.
@@ -96,8 +96,8 @@ Here it is in Tensy, weights included.
 attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
     z    = x *dim qkv
     q    = z[j=0]
-    k    = z[j=1]{s=t}
-    v    = z[j=2]{s=t}
+    k    = z[j=1]{t → s}
+    v    = z[j=2]{t → s}
     mask = for t s. s ≤ t
     a    = softmax{s}(q *d k / sqrt(|d|) if mask else -inf)
     a *s v *{h d} out
@@ -122,8 +122,8 @@ and here it is applied to time, then to every pixel in the frame.
 
 ```tensy
 video_block(x[b t h w d]) → [b t h w d]
-    y = x + attn{d s d}(x, x{s=t}, x{s=t})
-    y + attn{d (h' w') d}(y, y{h'=h w'=w}, y{h'=h w'=w})
+    y = x + attn{d s d}(x, x{t → s}, x{t → s})
+    y + attn{d (h' w') d}(y, y{h w → h' w'}, y{h w → h' w'})
 ```
 
 The braces fill in `d s e` from the definition, in order. Everything else
@@ -226,9 +226,9 @@ along with the shape of any variable you hover over.
 | `softmax(z, -1)` | `softmax{s}(z)` |
 | `einsum("btd,bsd->bts", q, k)` | `q *d k` |
 | `x - mu[None, :, None, None]` | `x - mu` |
-| `x[:, None] - x[None, :]` | `for i j. x - y`, where `y = x{j=i}` |
+| `x[:, None] - x[None, :]` | `for i j. x - y`, where `y = x{i → j}` |
 | `emb[tokens]` | `emb[vocab=tokens]` |
-| `x.view(B, T, H, C // H)` | `x{(h d)=c}` |
+| `x.view(B, T, H, C // H)` | `x{c → (h d)}` |
 | `F.one_hot(y, n)` | `for c. y == c` |
 | `lax.scan(step, x0, layers)` | `for l with x = x0` |
 | `tree_map(lambda p, g: p - lr * g, params, grads)` | `params - lr * grads` |
@@ -250,11 +250,11 @@ from the presets. The first run may download XLA for your CPU.
 
 ```tensy
 distances(x[i d])
-    y = x{j=i}
+    y = x{i → j}
     sqrt(for i j. sum{d} (x - y)^2)
 ```
 
-`x{j=i}` is `x` with its rows called `j`. `for i j.` asks for every pair of
+`x{i → j}` is `x` with its rows called `j`. `for i j.` asks for every pair of
 rows, like `x[:, None] - x[None, :]`, while `d` keeps the coordinates aligned.
 The corners of a 3–4–5 triangle give
 

@@ -3,7 +3,9 @@ package compile
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"tensy/graph"
 	"tensy/syntax"
@@ -86,13 +88,32 @@ func (r *Report) constants(files []*syntax.File, f *syntax.File) (err *syntax.Er
 	return nil
 }
 
-// function evaluates f with two sets of lengths, since one set could fit by accident.
+// function evaluates f with two sets of lengths, since one set could fit by
+// accident. A third set tells mistakes from bad luck.
 func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 	first := newSampler(nil)
 	if err := r.fitted(files, f, first); err != nil {
 		return err
 	}
-	return r.fitted(files, f, newSampler(first))
+	second := newSampler(first)
+	if err := r.fitted(files, f, second); err != nil {
+		return err
+	}
+	needs := slices.DeleteFunc(first.needs(), func(s string) bool { return !slices.Contains(second.needs(), s) })
+	if n := len(needs); n > 3 {
+		needs = append(needs[:3], fmt.Sprintf("%d more", n-3))
+	}
+	if len(needs) > 0 {
+		r.Shown[f.ID] += " where " + strings.Join(needs, " and ")
+	}
+	if len(second.misses) == 0 {
+		return nil
+	}
+	third := newSampler(second)
+	if err := (&Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}}).fitted(files, f, third); third.certain {
+		return err
+	}
+	return nil
 }
 
 // fitted repeats the evaluation until the made-up lengths fit all requirements.
@@ -100,7 +121,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 	for range 100 {
 		c := newCompiler(files)
 		c.sample, c.report = t, r
-		t.changed, t.integers = false, 0
+		t.changed, t.integers, t.certain = false, 0, false
 		clear(t.same)
 		clear(t.misses)
 		v, err := c.attempt(f)
@@ -155,35 +176,49 @@ type sampler struct {
 	same     map[int64]int64 // made equal during this evaluation
 	changed  bool
 	integers int
-	misses   map[string]bool // positions outside their index, and by how much
-	first    *sampler        // the lengths used before these
+	misses   map[string]bool // what went wrong, and by how much, with these lengths and all earlier ones
+	earlier  *sampler
+	round    int
+	certain  bool // an error that every round has
 }
 
-func newSampler(first *sampler) *sampler {
-	return &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, misses: map[string]bool{}, first: first}
+func newSampler(earlier *sampler) *sampler {
+	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, misses: map[string]bool{}, earlier: earlier}
+	if earlier != nil {
+		t.round = earlier.round + 1
+	}
+	return t
 }
 
-// missed notes a position outside its index. It reports whether that also happened with the first lengths.
-func (t *sampler) missed(where string) bool {
-	t.misses[where] = true
-	return t.first != nil && t.first.misses[where]
+// missed notes that something is wrong with these lengths. It reports whether three rounds agree.
+func (t *sampler) missed(what string) bool {
+	if t.earlier == nil || t.earlier.misses[what] {
+		t.misses[what] = true
+		t.certain = t.certain || t.round == 2
+		return t.round == 2
+	}
+	return false
 }
 
-// Every sample is 192 times its own prime, so it can be halved and split.
+// Every sample is 192 times its own prime, so it can be halved and split. In
+// the third round it is just a prime, so that not every length is even.
 func (t *sampler) length(key string) int64 {
 	if n, ok := t.value[key]; ok {
 		return n
 	}
-	p, n := int64(5), len(t.value)
-	if t.first != nil {
+	p, n, scale := int64(5), len(t.value), int64(192)
+	switch t.round {
+	case 1:
 		n = 2*n + 3
+	case 2:
+		p, scale = 199, 1
 	}
 	for ; n >= 0; n-- {
 		for p += 2; !prime(p); p += 2 {
 		}
 	}
-	t.value[key] = 192 * p
-	return 192 * p
+	t.value[key] = scale * p
+	return scale * p
 }
 
 func prime(p int64) bool {
@@ -195,14 +230,32 @@ func prime(p int64) bool {
 	return true
 }
 
+// needs lists what callers cannot see: indices with different names that must
+// have equal lengths, or one particular length.
+func (t *sampler) needs() []string {
+	var out []string
+	first := map[int64]string{}
+	for _, key := range slices.Sorted(maps.Keys(t.value)) {
+		v, name := t.value[key], strings.ReplaceAll(key, "/", ".")
+		short := name[strings.LastIndex(name, ".")+1:]
+		switch old := first[v]; {
+		case strings.HasPrefix(key, "…"), strings.HasPrefix(key, "-"), v%192 == 0 && v < 192*7:
+			// An unnamed index, a negative length, or what splitting a made-up length left over.
+		case old == "":
+			if first[v] = name; t.moves[key] > 0 && v%192 != 0 {
+				out = append(out, fmt.Sprintf("|%s| = %d", name, v))
+			}
+		case old[strings.LastIndex(old, ".")+1:] != short:
+			out = append(out, fmt.Sprintf("|%s| = |%s|", old, name))
+		}
+	}
+	return out
+}
+
 // integer is the value of an int parameter that sets lengths.
 func (t *sampler) integer() int64 {
 	t.integers++
-	values := []int64{2, 4, 3, 6, 8, 12}
-	if t.first != nil {
-		values = []int64{12, 3, 6, 2, 4, 8}
-	}
-	return values[(t.integers-1)%6]
+	return [][]int64{{2, 4, 3, 6, 8, 12}, {12, 3, 6, 2, 4, 8}, {5, 7, 11, 13, 17, 19}}[t.round][(t.integers-1)%6]
 }
 
 func (t *sampler) find(n int64) int64 {

@@ -167,11 +167,11 @@ func (b *builder) expr(e syntax.Expr, hint string) string {
 		}
 		return id
 	case *syntax.Rename:
-		var items []string
+		var from, to []string
 		for _, it := range e.Items {
-			items = append(items, strings.Join(it.New, " ")+"="+strings.Join(it.Old, " "))
+			from, to = append(from, group(it.Old)), append(to, group(it.New))
 		}
-		return add("{"+strings.Join(items, ", ")+"}", "op", nil, one(e.X))
+		return add("{"+strings.Join(from, " ")+" → "+strings.Join(to, " ")+"}", "op", nil, one(e.X))
 	case *syntax.For:
 		return add("for "+strings.Join(e.Over, " "), "op", nil, b.block(e.Body))
 	case *syntax.Loop:
@@ -292,4 +292,11 @@ func (g *Graph) ASCII() string {
 		out += fmt.Sprintf("  %-24s %s %-18s %s> %s\n", labels[e.From], line, "["+e.label()+"]", line, labels[e.To])
 	}
 	return out
+}
+
+func group(names []string) string {
+	if len(names) == 1 {
+		return names[0]
+	}
+	return "(" + strings.Join(names, " ") + ")"
 }

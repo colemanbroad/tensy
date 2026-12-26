@@ -2204,6 +2204,16 @@
     "type": "rename",
     "named": true,
     "fields": {
+      "indices": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "index_list",
+            "named": true
+          }
+        ]
+      },
       "value": {
         "multiple": false,
         "required": true,
@@ -2278,16 +2288,6 @@
           }
         ]
       }
-    },
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "swap",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -2519,40 +2519,6 @@
           "named": true
         }
       ]
-    }
-  },
-  {
-    "type": "swap",
-    "named": true,
-    "fields": {
-      "new": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "group",
-            "named": true
-          },
-          {
-            "type": "index",
-            "named": true
-          }
-        ]
-      },
-      "old": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "group",
-            "named": true
-          },
-          {
-            "type": "index",
-            "named": true
-          }
-        ]
-      }
     }
   },
   {

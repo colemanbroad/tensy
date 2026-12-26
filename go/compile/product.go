@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"math"
 	"slices"
 
 	"tensy/graph"
@@ -49,6 +50,13 @@ func (c *Compiler) factors(v *Val, over []string, guards bool) (up, down []*Val)
 			up, down = c.factors(part(1), over, guards)
 			return append(c.guards(part(0)), up...), down
 		}
+	case n.Op == "and" && guards:
+		return both(part(0), part(1))
+	case n.Op == "exponential" && guards && n.In[0].Op == "select":
+		// exp(x if m else -inf) is 0 where m is false.
+		if z, ok := n.In[0].In[2].Value(); ok && math.IsInf(z, -1) {
+			return append(c.guards(&Val{Node: n.In[0].In[0], Axes: v.Axes}), c.strip(&Val{Node: c.g.Un(n.Op, n.In[0].In[1]), Axes: v.Axes})), nil
+		}
 	case n.Op == "convert" && !graph.Float(n.In[0].DT):
 		return c.factors(part(0), over, guards)
 	case n.Op == "divide":
@@ -73,15 +81,24 @@ func (s *scope) times(at syntax.Pos, dt string, vs ...*Val) *Val {
 	out := vs[0]
 	out = &Val{Node: s.g.Convert(out.Node, dt), Axes: out.Axes}
 	for _, v := range vs[1:] {
-		axes, dims := s.join(at, out, v)
-		a, b := s.arrange(out, axes, dims), s.arrange(v, axes, dims)
 		if v.guard {
-			out = &Val{Node: s.g.Select(b, a, s.g.Fill(0, dims, dt)), Axes: axes}
+			out = s.where(at, v, out, 0)
 		} else {
-			out = &Val{Node: s.g.Bin("multiply", a, s.g.Convert(b, dt)), Axes: axes}
+			out = s.both(at, "multiply", out, &Val{Node: s.g.Convert(v.Node, dt), Axes: v.Axes})
 		}
 	}
 	return out
+}
+
+func (s *scope) both(at syntax.Pos, op string, a, b *Val) *Val {
+	axes, dims := s.join(at, a, b)
+	return &Val{Node: s.g.Bin(op, s.arrange(a, axes, dims), s.arrange(b, axes, dims)), Axes: axes}
+}
+
+// where is x if m else fill.
+func (s *scope) where(at syntax.Pos, m, x *Val, fill float64) *Val {
+	axes, dims := s.join(at, x, m)
+	return &Val{Node: s.g.Select(s.arrange(m, axes, dims), s.arrange(x, axes, dims), s.g.Fill(fill, dims, x.Node.DT)), Axes: axes}
 }
 
 // sum adds up a product of tensors over some axes. sizes gives their lengths.
@@ -133,11 +150,10 @@ func (s *scope) sum(at syntax.Pos, vs []*Val, over []string, sizes []int64) *Val
 	if dt != "i64" {
 		dt = s.mode.Accumulate
 	}
-	slices.SortStableFunc(out, func(a, b *Val) int { return guarded(a) - guarded(b) })
+	slices.SortStableFunc(out, byGuard)
 	r = s.times(at, dt, out...)
 	for _, d := range down {
-		axes, dims := s.join(at, r, d)
-		r = &Val{Node: s.g.Bin("divide", s.arrange(r, axes, dims), s.g.Convert(s.arrange(d, axes, dims), dt)), Axes: axes}
+		r = s.both(at, "divide", r, &Val{Node: s.g.Convert(d.Node, dt), Axes: d.Axes})
 	}
 	return r
 }
@@ -154,7 +170,7 @@ func (s *scope) special(at syntax.Pos, fs []*Val, over []string, dt string) *Val
 	if r := s.scatter(at, "add", fs, over, dt); r != nil {
 		return r
 	}
-	return s.convolve(fs, over, dt)
+	return s.convolve(at, fs, over, dt)
 }
 
 func (s *scope) contract(at syntax.Pos, fs []*Val, over []string, dt string) *Val {
@@ -208,21 +224,23 @@ func (s *scope) reduce(op string, v *Val, over []string, dt string) *Val {
 	return &Val{Node: s.g.Reduce(op, s.g.Convert(x, dt), ax), Axes: axes}
 }
 
+// alone adds up x over the axes that nothing else has.
+func (s *scope) alone(x *Val, others, over []string, dt string) *Val {
+	var own []string
+	for _, a := range over {
+		if slices.Contains(x.Axes, a) && !slices.Contains(others, a) {
+			own = append(own, a)
+		}
+	}
+	if len(own) == 0 {
+		return x
+	}
+	return s.reduce("add", x, own, dt)
+}
+
 func (s *scope) dot(at syntax.Pos, a, b *Val, over []string, dt string) *Val {
 	s.join(at, a, b)
-	only := func(x, y *Val) *Val {
-		var own []string
-		for _, o := range over {
-			if slices.Contains(x.Axes, o) && !slices.Contains(y.Axes, o) {
-				own = append(own, o)
-			}
-		}
-		if len(own) == 0 {
-			return x
-		}
-		return s.reduce("add", x, own, dt)
-	}
-	a, b = only(a, b), only(b, a)
+	a, b = s.alone(a, b.Axes, over, dt), s.alone(b, a.Axes, over, dt)
 	var batchA, batchB, overA, overB []int
 	var axes []string
 	for i, n := range a.Axes {
@@ -254,172 +272,218 @@ func (s *scope) dot(at syntax.Pos, a, b *Val, over []string, dt string) *Val {
 	return &Val{Node: s.g.Dot(x, y, batchA, batchB, overA, overB, dt), Axes: axes}
 }
 
-// scatter turns a sum of x * (at == v) into updates of position `at` along v.
-func (s *scope) scatter(at syntax.Pos, op string, fs []*Val, over []string, dt string) *Val {
-	for i, f := range fs {
-		if f.Node.Op != "compare" || f.Node.S != "EQ" || f.Node.In[0].DT != "i64" {
+// terms splits an integer into what it adds and what it subtracts.
+func (c *Compiler) terms(v *Val, minus bool) (more, less []*Val) {
+	v = c.strip(v)
+	n := v.Node
+	if n.Op == "add" || n.Op == "subtract" {
+		a, b := c.terms(&Val{Node: n.In[0], Axes: v.Axes}, minus)
+		d, e := c.terms(&Val{Node: n.In[1], Axes: v.Axes}, minus != (n.Op == "subtract"))
+		return append(a, d...), append(b, e...)
+	}
+	if minus {
+		return nil, []*Val{v}
+	}
+	return []*Val{v}, nil
+}
+
+// solve turns a condition such as at - 1 == v into the position along v where
+// it holds. v is an index that is not summed over.
+func (s *scope) solve(at syntax.Pos, m *Val, over []string) (line, pos *Val) {
+	if m.Node.Op != "compare" || m.Node.S != "EQ" || m.Node.In[0].DT != "i64" {
+		return nil, nil
+	}
+	more, less := s.terms(&Val{Node: m.Node.In[0], Axes: m.Axes}, false)
+	a, b := s.terms(&Val{Node: m.Node.In[1], Axes: m.Axes}, true)
+	more, less = append(more, a...), append(less, b...)
+	for range 2 {
+		for i, line := range more {
+			rest := slices.Delete(slices.Clone(more), i, i+1)
+			if line.Node.Op != "iota" || !disjoint(line.Axes, over) ||
+				slices.ContainsFunc(slices.Concat(rest, less), func(o *Val) bool { return !disjoint(line.Axes, o.Axes) }) {
+				continue
+			}
+			pos := &Val{Node: s.g.Int(0)}
+			for _, x := range less {
+				pos = s.both(at, "add", pos, x)
+			}
+			for _, x := range rest {
+				pos = s.both(at, "subtract", pos, x)
+			}
+			return line, s.strip(pos)
+		}
+		more, less = less, more
+	}
+	return nil, nil
+}
+
+// best is the largest or smallest x among the entries where m holds, one per
+// v if m has a part such as at == v. Otherwise it returns nil.
+func (s *scope) best(at syntax.Pos, op string, m, x *Val, over []string, dt string) *Val {
+	parts := s.guards(m)
+	for i, p := range parts {
+		if line, _ := s.solve(at, p, over); line == nil {
 			continue
 		}
-		for side := range 2 {
-			line := s.strip(&Val{Node: f.Node.In[side], Axes: f.Axes})
-			idx := s.strip(&Val{Node: f.Node.In[1-side], Axes: f.Axes})
-			if line.Node.Op != "iota" || slices.Contains(over, line.Axes[0]) || slices.Contains(idx.Axes, line.Axes[0]) {
-				continue
+		y := s.strip(x)
+		for j, o := range parts {
+			if i != j {
+				y = s.where(at, o, y, graph.Start(op, y.Node.DT))
 			}
-			target := line.Axes[0]
-			others := slices.Delete(slices.Clone(fs), i, i+1)
-			if slices.ContainsFunc(others, func(o *Val) bool { return slices.Contains(o.Axes, target) }) {
-				continue
-			}
-			var batch, free, rest []string
-			for _, a := range idx.Axes {
-				if slices.Contains(over, a) {
-					free = append(free, a)
-				} else {
-					batch = append(batch, a)
-				}
-			}
-			for _, a := range over {
-				if !slices.Contains(free, a) {
-					rest = append(rest, a)
-				}
-			}
-			val := &Val{Node: s.g.Const(1, dt)}
-			slices.SortStableFunc(others, func(a, b *Val) int { return guarded(a) - guarded(b) })
-			if len(others) > 0 && others[0].guard {
-				others = slices.Insert(others, 0, val)
-			}
-			if len(others) > 0 {
-				if g := slices.IndexFunc(others, func(o *Val) bool { return o.guard }); g > 0 && len(rest) > 0 && op == "add" {
-					others = []*Val{s.times(at, dt, others...)}
-				}
-				if len(rest) > 0 && op == "add" && slices.ContainsFunc(others, func(o *Val) bool {
-					return slices.ContainsFunc(rest, func(a string) bool { return slices.Contains(o.Axes, a) })
-				}) {
-					val = s.contract(at, others, rest, dt)
-				} else {
-					val = s.times(at, dt, others...)
-				}
-			}
-			if graph.Float(dt) && op == "add" {
-				dt = s.mode.Accumulate
-				val = &Val{Node: s.g.Convert(val.Node, dt), Axes: val.Axes}
-			}
-			lead := slices.Concat(batch, free)
-			var dims []int64
-			for _, a := range lead {
-				dims = append(dims, idx.dim(a))
-			}
-			ids := s.arrange(idx, lead, dims)
-			val = s.order(val, lead, dims)
-			window := val.Axes[len(lead):]
-			shape := slices.Concat(dims[:len(batch)], line.Node.Dims, val.Node.Dims[len(lead):])
-			zero := s.g.Fill(graph.Start(op, dt), shape, dt)
-			return &Val{Node: s.g.Scatter(op, zero, []*graph.Node{ids}, val.Node, len(batch)), Axes: slices.Concat(batch, []string{target}, window)}
+		}
+		if r := s.scatter(at, op, []*Val{p, y}, over, dt); r != nil {
+			return r
 		}
 	}
 	return nil
 }
 
-// convolve recognizes a weighted sum over sliding windows, such as
-// sum{u c} (0 ≤ p + u - r < |p|) * w * x[p = p + u - r].
-func (s *scope) convolve(fs []*Val, over []string, dt string) *Val {
-	at := slices.IndexFunc(fs, func(f *Val) bool { return f.Node.Op == "gather" && f.Node.Ax[0] == 0 })
-	if at < 0 || !graph.Float(dt) {
-		return nil
-	}
-	x := fs[at]
-	k := x.Node.Ax[1]
-	free := x.Axes[:len(x.Node.In[1].Dims)]
-	rest := x.Axes[len(free):]
-	src := s.g.Transpose(x.Node.In[0], x.Node.Ax[2:])
-	conv := graph.Conv{}
-	var places, windows []string
-	var sizes []int64
-	idx := make([]*Val, k)
-	for t := range k {
-		n := x.Node.In[1+t]
-		coef, c, ok := n.Affine()
-		if !ok {
-			return nil
-		}
-		place, window := -1, -1
-		for i, v := range coef {
-			switch {
-			case v == 0:
-			case v > 0 && slices.Contains(over, free[i]) && window < 0:
-				window = i
-			case v > 0 && !slices.Contains(over, free[i]) && place < 0:
-				place = i
-			default:
-				return nil
-			}
-		}
-		if place < 0 || window < 0 {
-			return nil
-		}
-		places, windows = append(places, free[place]), append(windows, free[window])
-		sizes = append(sizes, n.Dims[window])
-		stride, gap := coef[place], coef[window]
-		conv.Stride, conv.DilA, conv.DilB = append(conv.Stride, stride), append(conv.DilA, 1), append(conv.DilB, gap)
-		conv.Lo = append(conv.Lo, -c)
-		conv.Hi = append(conv.Hi, stride*(n.Dims[place]-1)+gap*(n.Dims[window]-1)+1-src.Dims[t]+c)
-		idx[t] = s.strip(&Val{Node: n, Axes: free})
-	}
-	if len(slices.Compact(slices.Sorted(slices.Values(slices.Concat(places, windows))))) != len(free) || len(free) != 2*k {
-		return nil
-	}
-	// Positions outside x must be masked to zero.
-	low, high := make([]bool, k), make([]bool, k)
-	for t := range k {
-		lo, hi, _ := idx[t].Node.Range()
-		low[t], high[t] = lo >= 0, hi < src.Dims[t]
-	}
-	var kernels []*Val
+// scatter turns a sum of x * (at == v) into updates of position `at` along v.
+func (s *scope) scatter(at syntax.Pos, op string, fs []*Val, over []string, dt string) *Val {
 	for i, f := range fs {
-		switch {
-		case i == at:
-		case f.Node.DT == "i1" && subset(f.Axes, free):
-			if !s.inside(f, idx, src.Dims, low, high) {
-				return nil
-			}
-		default:
-			kernels = append(kernels, f)
+		line, idx := s.solve(at, f, over)
+		if line == nil {
+			continue
 		}
+		target := line.Axes[0]
+		others := slices.Delete(slices.Clone(fs), i, i+1)
+		if slices.ContainsFunc(others, func(o *Val) bool { return slices.Contains(o.Axes, target) }) {
+			continue
+		}
+		var batch, free, rest []string
+		for _, a := range idx.Axes {
+			if slices.Contains(over, a) {
+				free = append(free, a)
+			} else {
+				batch = append(batch, a)
+			}
+		}
+		for _, a := range over {
+			if !slices.Contains(free, a) {
+				rest = append(rest, a)
+			}
+		}
+		val := &Val{Node: s.g.Const(1, dt)}
+		slices.SortStableFunc(others, byGuard)
+		if len(others) > 0 && others[0].guard {
+			others = slices.Insert(others, 0, val)
+		}
+		if len(others) > 0 {
+			if g := slices.IndexFunc(others, func(o *Val) bool { return o.guard }); g > 0 && len(rest) > 0 && op == "add" {
+				others = []*Val{s.times(at, dt, others...)}
+			}
+			if len(rest) > 0 && op == "add" && slices.ContainsFunc(others, func(o *Val) bool {
+				return slices.ContainsFunc(rest, func(a string) bool { return slices.Contains(o.Axes, a) })
+			}) {
+				val = s.contract(at, others, rest, dt)
+			} else {
+				val = s.times(at, dt, others...)
+			}
+		}
+		if graph.Float(dt) && op == "add" {
+			dt = s.mode.Accumulate
+			val = &Val{Node: s.g.Convert(val.Node, dt), Axes: val.Axes}
+		}
+		lead := slices.Concat(batch, free)
+		var dims []int64
+		for _, a := range lead {
+			dims = append(dims, idx.dim(a))
+		}
+		ids := s.arrange(idx, lead, dims)
+		val = s.order(val, lead, dims)
+		window := val.Axes[len(lead):]
+		shape := slices.Concat(dims[:len(batch)], line.Node.Dims, val.Node.Dims[len(lead):])
+		zero := s.g.Fill(graph.Start(op, dt), shape, dt)
+		return &Val{Node: s.g.Scatter(op, zero, []*graph.Node{ids}, val.Node, len(batch)), Axes: slices.Concat(batch, []string{target}, window)}
 	}
-	if len(kernels) == 0 || slices.Contains(low, false) || slices.Contains(high, false) {
+	return nil
+}
+
+// convolve finds a weighted sum over sliding windows, such as
+// sum{u c} (0 ≤ p + u - r < |p|) * w * x[p = p + u - r]. The factors that
+// depend on p form a signal, however they are written, and the others a kernel.
+func (s *scope) convolve(at syntax.Pos, fs []*Val, over []string, dt string) *Val {
+	if !graph.Float(dt) {
 		return nil
 	}
-	w := kernels[0]
+	fs = slices.Clone(fs)
+	for i, f := range fs {
+		fs[i] = &Val{Node: f.Node, Axes: f.Axes, guard: f.Node.DT == "i1"}
+	}
+	slices.SortStableFunc(fs, byGuard)
+	var places, windows []string
+	for _, f := range fs {
+		if places, windows = sliding(f, over); places != nil {
+			break
+		}
+	}
+	if places == nil {
+		return nil
+	}
+	var signal, kernels []*Val
+	for _, f := range fs {
+		if disjoint(f.Axes, places) {
+			kernels = append(kernels, f)
+		} else {
+			signal = append(signal, f)
+		}
+	}
+	// A kernel may be a product of several. Each filters on its own if they share no axes.
+	slices.SortStableFunc(kernels, func(a, b *Val) int { return len(b.Axes) - len(a.Axes) })
+	for i := len(kernels) - 1; i > 0; i-- {
+		if j := slices.IndexFunc(kernels[:i], func(o *Val) bool { return subset(kernels[i].Axes, o.Axes) }); j >= 0 {
+			pair := []*Val{kernels[j], kernels[i]}
+			slices.SortStableFunc(pair, byGuard)
+			kernels[j] = s.times(at, dt, pair...)
+			kernels = slices.Delete(kernels, i, i+1)
+		}
+	}
+	if len(kernels) == 0 {
+		return nil
+	}
+	x := s.strip(s.times(at, dt, signal...))
+	if places, windows = sliding(x, over); places == nil {
+		return nil
+	}
+	steps := graph.Reads(x.Node)
+	k, free := len(steps), x.Axes[:len(steps[0])]
 	if len(kernels) > 1 {
-		// A product of kernels, each over its own windows, filters one after the other.
 		var all []string
 		for _, f := range kernels {
 			all = append(all, f.Axes...)
 		}
-		if slices.Sort(all); !slices.Equal(all, slices.Sorted(slices.Values(windows))) || !disjoint(over, rest) {
+		if slices.Sort(all); !slices.Equal(all, slices.Sorted(slices.Values(moving(windows)))) {
 			return nil
 		}
-	} else if !subset(windows, w.Axes) {
+	} else if !subset(moving(windows), kernels[0].Axes) {
 		return nil
 	}
+	kernels[0] = s.alone(kernels[0], x.Axes, over, dt)
+	w := kernels[0]
+	sig := s.g.Signal(x.Node, steps)
+	if sig == nil {
+		return nil
+	}
+	space, ax := make([]string, k), make([]int, k)
+	for t := range space {
+		space[t], ax[t] = "space#"+string(rune('0'+t)), t
+	}
+	sig, lo, hi := s.g.Unpad(sig, ax)
+	y := s.alone(&Val{Node: sig, Axes: slices.Concat(space, x.Axes[len(free):])}, w.Axes, over, dt)
+	// Axes only in the signal are batches, and those only in the kernel are results.
 	var batch, in, out []string
-	for _, a := range rest {
-		switch {
-		case slices.Contains(over, a) && slices.Contains(w.Axes, a):
-			in = append(in, a)
-		case slices.Contains(over, a) || slices.Contains(w.Axes, a):
-			return nil
-		default:
+	for _, a := range y.Axes[k:] {
+		switch shared := slices.Contains(w.Axes, a); {
+		case !shared:
 			batch = append(batch, a)
+		case slices.Contains(over, a):
+			in = append(in, a)
+		default:
+			return nil
 		}
 	}
 	for _, a := range w.Axes {
-		switch {
-		case slices.Contains(windows, a) || slices.Contains(in, a):
-		case slices.Contains(over, a) || slices.Contains(places, a):
-			return nil
-		default:
+		if !slices.Contains(windows, a) && !slices.Contains(in, a) {
 			out = append(out, a)
 		}
 	}
@@ -431,74 +495,80 @@ func (s *scope) convolve(fs []*Val, over []string, dt string) *Val {
 		}
 		return
 	}
-	space := make([]string, k)
-	for t := range space {
-		space[t] = "space#" + string(rune('0'+t))
-	}
-	a := &Val{Node: src, Axes: slices.Concat(space, rest)}
 	batchDims, batchAll := lens(x, batch)
 	inDims, inAll := lens(x, in)
 	outDims, outAll := lens(w, out)
 	wide := func(n *graph.Node) *graph.Node {
 		return s.g.Convert(s.g.Convert(n, dt), s.mode.Accumulate)
 	}
-	y := s.arrange(a, slices.Concat(batch, space, in), slices.Concat(batchDims, src.Dims[:k], inDims))
-	y = s.g.Reshape(wide(y), slices.Concat([]int64{batchAll}, src.Dims[:k], []int64{inAll}))
-	for _, w := range kernels {
-		one, shape := conv, slices.Clone(sizes)
-		one.Stride, one.DilB, one.Lo, one.Hi = slices.Clone(conv.Stride), slices.Clone(conv.DilB), slices.Clone(conv.Lo), slices.Clone(conv.Hi)
+	size := y.Node.Dims[:k]
+	n := s.arrange(y, slices.Concat(batch, space, in), slices.Concat(batchDims, size, inDims))
+	n = s.g.Reshape(wide(n), slices.Concat([]int64{batchAll}, size, []int64{inAll}))
+	step := func(t int, a string) int64 { return steps[t][slices.Index(free, a)] }
+	for i, w := range kernels {
+		one := graph.Conv{DilA: slices.Repeat([]int64{1}, k), Stride: slices.Repeat([]int64{1}, k), DilB: slices.Repeat([]int64{1}, k), Lo: make([]int64, k), Hi: make([]int64, k)}
+		shape := slices.Repeat([]int64{1}, k)
 		var own []string
+		var turned []int
 		for t, a := range windows {
-			if slices.Contains(w.Axes, a) {
-				own = append(own, a)
-			} else {
-				shape[t], one.Stride[t], one.DilB[t], one.Lo[t], one.Hi[t] = 1, 1, 1, 0, 0
+			slides := slices.Contains(w.Axes, a)
+			if slides || a == "" && i == 0 {
+				one.Stride[t], one.Lo[t], one.Hi[t] = abs(step(t, places[t])), lo[t], hi[t]
+			}
+			if slides {
+				own, shape[t], one.DilB[t] = append(own, a), w.dim(a), abs(step(t, a))
+				if step(t, a) < 0 {
+					turned = append(turned, t)
+				}
 			}
 		}
 		ownDims, _ := lens(w, own)
 		kernel := s.arrange(w, slices.Concat(own, in, out), slices.Concat(ownDims, inDims, outDims))
-		y = s.g.Convolve(y, s.g.Reshape(wide(kernel), slices.Concat(shape, []int64{inAll, outAll})), one)
+		kernel = s.g.Reshape(wide(kernel), slices.Concat(shape, []int64{inAll, outAll}))
+		n = s.g.Convolve(n, s.g.Reverse(kernel, turned), one)
 	}
-	y = s.g.Reshape(y, slices.Concat(batchDims, y.Dims[1:k+1], outDims))
-	return &Val{Node: y, Axes: slices.Concat(batch, places, out)}
+	var turned []int
+	for t, a := range places {
+		if step(t, a) < 0 {
+			turned = append(turned, t+1)
+		}
+	}
+	n = s.g.Reverse(n, turned)
+	n = s.g.Reshape(n, slices.Concat(batchDims, n.Dims[1:k+1], outDims))
+	return &Val{Node: n, Axes: slices.Concat(batch, places, out)}
 }
+
+// sliding names the place that moves each position read by x, and the window
+// that moves it too or "". It returns nil if this is not a sliding window.
+func sliding(x *Val, over []string) (places, windows []string) {
+	for t, k := range graph.Reads(x.Node) {
+		places, windows = append(places, ""), append(windows, "")
+		for i, v := range k {
+			kind := &places[t]
+			if slices.Contains(over, x.Axes[i]) {
+				kind = &windows[t]
+			}
+			if v != 0 && *kind != "" {
+				return nil, nil
+			} else if v != 0 {
+				*kind = x.Axes[i]
+			}
+		}
+	}
+	if slices.Contains(places, "") || len(moving(windows)) == 0 {
+		return nil, nil
+	}
+	return places, windows
+}
+
+func moving(windows []string) []string {
+	return slices.DeleteFunc(slices.Clone(windows), func(a string) bool { return a == "" })
+}
+
+func byGuard(a, b *Val) int { return guarded(a) - guarded(b) }
+
+func abs(x int64) int64 { return max(x, -x) }
 
 func disjoint(a, b []string) bool {
 	return !slices.ContainsFunc(a, func(x string) bool { return slices.Contains(b, x) })
-}
-
-// inside accepts a mask made only of bounds checks on the window positions.
-func (s *scope) inside(mask *Val, idx []*Val, dims []int64, low, high []bool) bool {
-	mask = s.strip(mask)
-	n := mask.Node
-	if n.Op == "and" {
-		return s.inside(&Val{Node: n.In[0], Axes: mask.Axes}, idx, dims, low, high) &&
-			s.inside(&Val{Node: n.In[1], Axes: mask.Axes}, idx, dims, low, high)
-	}
-	if n.Op != "compare" {
-		return false
-	}
-	a, b, dir := n.In[0], n.In[1], n.S
-	if _, ok := a.Value(); ok {
-		a, b, dir = b, a, map[string]string{"LT": "GT", "LE": "GE", "GT": "LT", "GE": "LE"}[dir]
-	}
-	v, ok := b.Value()
-	if !ok {
-		return false
-	}
-	p := s.strip(&Val{Node: a, Axes: mask.Axes})
-	for t := range idx {
-		if p.Node != idx[t].Node || !slices.Equal(p.Axes, idx[t].Axes) {
-			continue
-		}
-		switch {
-		case dir == "GE" && v == 0 || dir == "GT" && v == -1:
-			low[t] = true
-			return true
-		case dir == "LT" && int64(v) == dims[t] || dir == "LE" && int64(v) == dims[t]-1:
-			high[t] = true
-			return true
-		}
-	}
-	return false
 }

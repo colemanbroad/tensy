@@ -114,7 +114,7 @@ type (
 		Index string
 		X     Expr
 	}
-	// Rename is x{new=old}, x{e=(f g)} or x{(f g)=e}.
+	// Rename is x{old → new}, x{(f g) → e} or x{e → (f g)}.
 	Rename struct {
 		Pos
 		X     Expr
@@ -122,7 +122,7 @@ type (
 	}
 	Swap struct {
 		Pos
-		New, Old []string
+		Old, New []string
 	}
 	Field struct {
 		Pos

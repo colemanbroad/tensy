@@ -126,6 +126,11 @@ func (t *tape) rule(n, d *Node) {
 		if t.active[in(1)] {
 			t.give(in(1), neg(div(mul(d, n), in(1))))
 		}
+	case "remainder": // a - b * trunc(a / b)
+		t.give(in(0), d)
+		if t.active[in(1)] {
+			t.give(in(1), neg(mul(d, div(g.Bin("subtract", in(0), n), in(1)))))
+		}
 	case "power":
 		if t.active[in(0)] {
 			t.give(in(0), mul(d, mul(in(1), g.Bin("power", in(0), g.Bin("subtract", in(1), fill(1, n))))))

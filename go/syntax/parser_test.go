@@ -55,7 +55,7 @@ func show(e Expr) string {
 	case *Rename:
 		out := show(e.X) + "{"
 		for _, it := range e.Items {
-			out += fmt.Sprint(it.New, "=", it.Old, " ")
+			out += fmt.Sprint(it.Old, "→", it.New, " ")
 		}
 		return strings.TrimRight(out, " ") + "}"
 	case *Field:
@@ -81,8 +81,8 @@ func TestExpressions(t *testing.T) {
 		"not a and b or c":          "(((not a) and b) or c)",
 		"0 ≤ i < n":                 "((0 <= i) and (i < n))",
 		"x[i=a + 1 j=b]":            "x[i=(a + 1) j=b]",
-		"x{i=j}":                    "x{[i]=[j]}",
-		"x{e=(f g)}{(f g)=e}":       "x{[e]=[f g]}{[f g]=[e]}",
+		"x{j → i}":                  "x{[j]→[i]}",
+		"x{(f g) → e}{e → (f g)}":   "x{[f g]→[e]}{[e]→[f g]}",
 		"f{a (h w) → c}(x, y)":      "f{a; h w → c}(x, y)",
 		"f{→ t}()":                  "f{ → t}()",
 		"grad{w}(f)(w, x)":          "grad{w}(f)(w, x)",

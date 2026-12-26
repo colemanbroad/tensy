@@ -17,7 +17,7 @@ lev(x[b p c]) → [b]Lev = Lev(data=x, bias=x[b=0 p=0])
 half(x[p ...]) → [p' ...]
     |p'| = |p| // 2
     for p'. x[p=2 * p']
-down(x : [b]Lev) → [b]Lev = Lev(data=half(x.data){p=p'}, bias=x.bias)
+down(x : [b]Lev) → [b]Lev = Lev(data=half(x.data){p' → p}, bias=x.bias)
 soft(x[(i) ...]) = exp(x) / sum{i} exp(x)
 sq(x[n]) = x^2
 `
@@ -46,14 +46,14 @@ func TestRejects(t *testing.T) {
 		{"f(x[b]) = 1 if x else 2", "1", "bool"},
 		{"f(x[b]) = x and true", "1", "bool"},
 		{"f(x[b]) = sum{b} x[b=0.5]", "1", "integer"},
-		{"f(x[b c]) = grad{x}(sq{n=b})(x[c=0])", "1", ""},
+		{"f(x[b c]) = grad{x}(sq{b → n})(x[c=0])", "1", ""},
 		{"f(x[n]) = grad{x}(sq)(x)", "1", "single number"},
 		{"f(x : [b]Lev) = x.dat", "1", "dat"},
 		{"f(x : [b]Lev)\n    y = down(x)\n    x.data + y.data", "3", "Rename one"},
 		{"f(x[p c]) = Lev(data=x)", "1", "bias"},
 		{"f(x[p]) = sq{p q}(x)", "1", ""},
 		{"f(x[p q]) = sq{(p q)}(x)", "1", "(n)"},
-		{"f(x[p]) = x{q=r}", "1", "r"},
+		{"f(x[p]) = x{r → q}", "1", "r"},
 		{"f(x[p]) = for p with s = 0. s", "2", "indented body"},
 		{"f(x)\n    |q| = 3\n    |q| = 4\n    for q. x", "3", "q"},
 		{"f(x) = for q. x", "1", "has no length"},
@@ -67,8 +67,22 @@ func TestRejects(t *testing.T) {
 		{"f(x[p]) = for p. x[p=p + |p|]", "1", "always outside index 'p'"},
 		{"f(x[p])\n    |q| = 3\n    y = for q. x[p=q]\n    y[q=5]", "4", "always outside index 'q'"},
 		{"f(x[p]) → &p = |p| + 3", "1", "always outside index 'p'"},
-		{"f(a : int, b : int, c : int, d : int)\n    |p| = a * c\n    |q| = d\n    x = for p. 1.0\n    y = for q. 2.0\n    x + y{p=q}", "6", "two different lengths"},
+		{"f(a : int, b : int, c : int, d : int)\n    |p| = a * c\n    |q| = d\n    x = for p. 1.0\n    y = for q. 2.0\n    x + y{q → p}", "6", "two different lengths"},
 		{"scale(x[p], a) = x * a\nf(x[p], a[p]) = scale(x, a)", "2", "List it in the signature"},
+		{"f(x[p]) = x{q=p}", "1", "a rename looks like x{old → new}"},
+		{"f(x[p]) = x{q}", "1", "a rename looks like x{old → new}"},
+		{"f(x[p q]) = x{p q → r}", "1", "renames 2 indices to 1"},
+		{"f(x[p]) = x{p → q r}", "1", "renames 1 indices to 2"},
+		{"f(x[p]) = x{→ q}", "1", "renames 0 indices to 1"},
+		{"f(x[p]) = x{q → r}", "1", "no index 'q' to rename"},
+		{"f(x[p])\n    assert 1 == 2\n    x", "2", "always fails"},
+		{"f(x[p])\n    assert |p| > |p| + 1\n    x", "2", "always fails"},
+		{"f(x[p])\n    assert false\n    x", "2", "always fails"},
+		{"f(x[p])\n    |q| = -5\n    for q. 1.0", "2", "always negative"},
+		{"f(x[p])\n    |q| = |p| - |p| - 1\n    for q. 1.0", "2", "always negative"},
+		{"f(at : [p]&n, y[q]) = y[q=max{p} at]", "1", "not 'q'"},
+		{"f(a : [p]&n, b : [p]&m) = a if a > b else b", "1", "mixes positions along 'n' and 'm'"},
+		{"f(a : [p]&n, b[m])\n    best = for p with best = 0\n        a if a > best else best\n    b[m=best]", "4", "not 'm'"},
 		{"f(x[p], a[...]) = x * a", "1", "write `for p.` in front"},
 		{"f(x[p])\n    assert x > 0\n    x", "2", "depends on data"},
 		{"f(x[p])\n    assert |p| > 1 and x == 0\n    x", "2", "depends on data"},
@@ -95,15 +109,19 @@ func TestRejects(t *testing.T) {
 func TestAccepts(t *testing.T) {
 	for _, src := range []string{
 		"f(x : [b]Lev, y : [b]Lev) = x.data + y.data",
-		"f(x : [b]Lev, y : [b]Lev)\n    z = y.data{q=p}\n    for p q. x.data + z",
+		"f(x : [b]Lev, y : [b]Lev)\n    z = y.data{p → q}\n    for p q. x.data + z",
 		"f(x[b c]) = soft{b}(x) + soft{(b c)}(x) + soft{(c b)}(x)",
 		"f(x[b c]) = sum{b} soft{c}(x)",
-		"f(x[p]) = x + half(x){p'=p'}[p'=0]",
+		"f(x[p]) = x + half(x){p' → p'}[p'=0]",
 		"f(x[p q])\n    assert |p| == |q| and |p| > 1\n    x",
 		"f(x[b c], n : int)\n    |k| = n\n    for k. sum{c} x[b=k]",
 		"f(x[p], y[q]) = x[p=|q|] + x[p=2 * |q|] + sum{q} y",
 		"f(x[p], y[q], z[r]) = x[p=|q| * |r|] + x[p=|q| - |r|] + (sum{q} y) + sum{r} z",
 		"f(x[p], n : int) = x[p=n - 20]",
+		"f(x[p])\n    assert |p| % 2 == 1 and |p| > 100000 and |p| % 5 ≠ 0\n    x",
+		"f(x[p], y[q])\n    |r| = |p| - |q|\n    |s| = |p| % 2 - 1\n    x[p=|p| % 2 - 1] + (sum{q} y) + sum{r s} 1.0",
+		"f(at : [p]&n, x[n]) = x[n=at if at > 3 else 0] + x[n=max{p} at]",
+		"loss(x[p]) = sum{p} x % 3\nf(x[p]) = grad{x}(loss)(x)",
 		"f(x[p q]) = for p. x[q=p]",
 		"f(x[p], y[q]) = y[q=argmax{p} x + 1]",
 		"f(x[p], a[...]) = for p. x * a",
@@ -111,6 +129,22 @@ func TestAccepts(t *testing.T) {
 	} {
 		if errs := Check([]*syntax.File{syntax.Parse("helpers", helpers), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
 			t.Errorf("%s\n  %s", src, errs[0])
+		}
+	}
+}
+
+// A signature says which lengths have to match when the names do not.
+func TestNeeds(t *testing.T) {
+	for src, want := range map[string]string{
+		"f(x[p], y[q]) = x + for p. y[q=p]":                                            "f(x[p], y[q]) → [p]float",
+		"f(x[p], y[q])\n    assert |p| == |q|\n    x":                                  "f(x[p], y[q]) → [p]float where |p| = |q|",
+		"f(x[p])\n    |q| = 3\n    for q. 1.0 + x[p=q]":                                "f(x[p]) → [q]float",
+		"f(x[p])\n    assert |p| == 3\n    x":                                          "f(x[p]) → [p]float where |p| = 3",
+		"f(x[n])\n    |a| = 2\n    |b| = |n| // 2\n    assert |a| * |b| == |n|\n    x": "f(x[n]) → [n]float",
+	} {
+		r := Check([]*syntax.File{syntax.Parse("a", src+"\n")})
+		if len(r.Errors) > 0 || r.Shown["f"] != want {
+			t.Errorf("%s\n  gives %s %v\n  want  %s", src, r.Shown["f"], r.Errors, want)
 		}
 	}
 }
@@ -162,7 +196,7 @@ cut(x[b p c], n : int) → [b]Lev
     |p'| = |p| - n
     lev{b p' c}(for p'. x[p=p'])
 up(x : [b]Lev, skip : [b]Lev) → [b]Lev
-    s = skip.data{q=p}
+    s = skip.data{p → q}
     lev{b q c}(s + for q. x.data[p=q // 2])
 add(x : [b]Lev, y : [b]Lev) → [b]Lev = Lev(data=x.data + y.data)
 both(x : [b]Lev) = down(x), x
@@ -226,7 +260,7 @@ func TestRecordLengths(t *testing.T) {
 		record + "y = proj(x1, w)\n    y.data + x1.data":                             true, // w could be square
 		record + "x1.data + x2.data":                                                 false,
 		tensor + "y = both(x1)\n    y.data":                                          false,
-		tensor + "z = x2.data{q=p}\n    for p q. x1.data + z":                        true,
+		tensor + "z = x2.data{p → q}\n    for p q. x1.data + z":                      true,
 		tensor + "(sum{p} x1.data) + (sum{p} x2.data)":                               true,
 		tensor + "x1.data + x":                                                       true,
 		tensor + "y = up(x2, x1)\n    y.data + x":                                    true,

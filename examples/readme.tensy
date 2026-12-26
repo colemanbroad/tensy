@@ -10,12 +10,12 @@ instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
 
 group_norm(x[b c h w])
     |g| = 32
-    y   = znorm{(k h w)}(x{(g k)=c}, 1e-5)
-    y{c=(g k)}
+    y   = znorm{(k h w)}(x{c → (g k)}, 1e-5)
+    y{(g k) → c}
 
 # Match images to captions in both directions.
 clip_loss(img[i d], txt[i d], scale)
-    z    = scale * img *d txt{j=i}
+    z    = scale * img *d txt{i → j}
     logp = logsoftmax{j}(z) + logsoftmax{i}(z)
     -(mean{i} for i. logp[j=i]) / 2
 
@@ -23,16 +23,16 @@ clip_loss(img[i d], txt[i d], scale)
 attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
     z    = x *dim qkv
     q    = z[j=0]
-    k    = z[j=1]{s=t}
-    v    = z[j=2]{s=t}
+    k    = z[j=1]{t → s}
+    v    = z[j=2]{t → s}
     mask = for t s. s ≤ t
     a    = softmax{s}(q *d k / sqrt(|d|) if mask else -inf)
     a *s v *{h d} out
 
 # Attend over time, then over space. Other indices pass through attn.
 video_block(x[b t h w d]) → [b t h w d]
-    y = x + attn{d s d}(x, x{s=t}, x{s=t})
-    y + attn{d (h' w') d}(y, y{h'=h w'=w}, y{h'=h w'=w})
+    y = x + attn{d s d}(x, x{t → s}, x{t → s})
+    y + attn{d (h' w') d}(y, y{h w → h' w'}, y{h w → h' w'})
 
 # Clip each example's gradient to length 1 before averaging, as in private training.
 sq_err(w[d], x[d], y) = (x *d w - y)^2
@@ -56,5 +56,5 @@ ensemble(tk : [b pos]&vo, models : [m]GptW) = mean{m} for m. softmax{vo}(gpt2(tk
 
 # The distance between every pair of points.
 distances(x[i d])
-    y = x{j=i}
+    y = x{i → j}
     sqrt(for i j. sum{d} (x - y)^2)

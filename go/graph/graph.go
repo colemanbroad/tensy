@@ -572,6 +572,16 @@ func (g *Graph) Pad(x *Node, v float64, lo, hi, gap []int64) *Node {
 		back := inverse(x.Ax)
 		return g.Transpose(g.Pad(x.In[0], v, permute(lo, back), permute(hi, back), permute(gap, back)), x.Ax)
 	}
+	if x.Op == "pad" && slices.Max(append(gap, 0)) == 0 {
+		if w, _ := x.In[1].Value(); w == v {
+			_, by := x.padding(nil)
+			for i := range lo {
+				by[0][i] += lo[i]
+				by[1][i] += hi[i]
+			}
+			return g.Pad(x.In[0], v, by[0], by[1], by[2])
+		}
+	}
 	dims := make([]int64, len(x.Dims))
 	n := make([]int64, 0, 3*len(dims))
 	for i, d := range x.Dims {
@@ -857,6 +867,11 @@ func (g *Graph) Gather(x *Node, idx []*Node, batch int) *Node {
 		}
 		if out := g.block(x, idx[0], dims); out != nil {
 			return out
+		}
+	}
+	for i, at := range idx {
+		if _, ok := at.Value(); ok && k > 1 && batch == 0 {
+			return g.Gather(g.At(x, i, at), slices.Delete(slices.Clone(idx), i, i+1), 0)
 		}
 	}
 	order := seq(0, len(x.Dims))

@@ -242,12 +242,12 @@ var examples = []example{
 	{files: "lsd", fn: "lsd3d", dims: "z=4 y=6 x=5 lb=4", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, 0, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}}},
 	{files: "lsd", fn: "lsd_misfit", grad: "sv", dims: "z=4 y=6 x=5 lb=3", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}},
 		extra: "|d| = 3\nlsd_misfit(sv[d], seg : [z y x]int, lbs : [lb]int, vs[d], nz : int, ny : int, nx : int)\n    l = lsd3d(seg, lbs, sv, vs, nz, ny, nx)\n    (sum{z y x d} (l.off^2 + l.va^2)) + sum{z y x} (l.zy^2 + l.zx^2 + l.yx^2)\n"},
-	{fn: "solved", grad: "a", dims: "i=4 j=4", extra: "solved(a[i j], b[i])\n    |i'| = |i|\n    m = a *j a{i'=i} + for i i'. 2 if i == i' else 0\n    l = cholesky{i i'}(m)\n    sum{i} tril_solve{i i'}(l, b)^2\n"},
+	{fn: "solved", grad: "a", dims: "i=4 j=4", extra: "solved(a[i j], b[i])\n    |i'| = |i|\n    m = a *j a{i → i'} + for i i'. 2 if i == i' else 0\n    l = cholesky{i i'}(m)\n    sum{i} tril_solve{i i'}(l, b)^2\n"},
 	{fn: "activations", grad: "x", dims: "n=7", extra: "activations(x[n]) = sum{n} (relu(x) + lrelu(x, 0.1) + sigmoid(x) + silu(x) + gelu(x) + gelutanh(x) + clamp(x, -0.2, 0.3) + affine01{n}(x) * x)\n"},
 	{fn: "norms", grad: "x", dims: "b=3 n=5",
 		extra: "norms(x[b n], g[n], y : [b]&n)\n    a = softmax{n}(x) * logsoftmax{n}(x) + l2norm{n}(x, 1e-6) + rmsnorm{n}(x, g, 1e-5)\n    (sum{b n} a * g) + (sum{b} (var{n}(x) + xent{n}(x, y))) + wmean{(b n)}(x, x^2)\n"},
 	{fn: "pieces", grad: "x", dims: "n=5 m=3",
-		extra: "pieces(x[n m], w[n m])\n    s = smallest{n → k}(x, 2)\n    top = for k. x[n=s]\n    g = gram{n m → n n'}(x)\n    (sum{k m} top^2) + (sum{n n'} pairmask{n → n n'}(x[m=0]) * g) + (sum{n m} rank{n}(x) * x) + mse{(n m)}(matmul{m n'}(x, w{n'=n}) *n' x{n'=n}, x)\n"},
+		extra: "pieces(x[n m], w[n m])\n    s = smallest{n → k}(x, 2)\n    top = for k. x[n=s]\n    g = gram{n m → n n'}(x)\n    (sum{k m} top^2) + (sum{n n'} pairmask{n → n n'}(x[m=0]) * g) + (sum{n m} rank{n}(x) * x) + mse{(n m)}(matmul{m n'}(x, w{n → n'}) *n' x{n → n'}, x)\n"},
 }
 
 func with(m map[string][]float64, k string, xs ...float64) map[string][]float64 {

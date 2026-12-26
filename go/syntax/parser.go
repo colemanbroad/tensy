@@ -482,11 +482,21 @@ func (p *parser) postfix() Expr {
 		case p.is("{"):
 			p.next()
 			r := &Rename{Pos: t.Pos, X: x}
-			for !p.accept("}") {
-				s := Swap{Pos: p.peek().Pos, New: p.group()}
-				p.expect("=")
-				s.Old = p.group()
-				r.Items = append(r.Items, s)
+			for !p.is("->") {
+				if n := p.peek(); n.Text == "}" || n.Text == "=" {
+					p.fail(n, "a rename looks like x{old → new}, and a call like f{i}(x)")
+				}
+				r.Items = append(r.Items, Swap{Pos: p.peek().Pos, Old: p.group()})
+			}
+			p.next()
+			n := 0
+			for ; !p.accept("}"); n++ {
+				if to := p.group(); n < len(r.Items) {
+					r.Items[n].New = to
+				}
+			}
+			if n != len(r.Items) || n == 0 {
+				p.fail(t, "this renames %d indices to %d. Pair them up, as in x{i j → j i}, or join them, as in x{(h w) → e}", len(r.Items), n)
 			}
 			x = r
 		default:
@@ -560,17 +570,10 @@ func (p *parser) primary() Expr {
 	return nil
 }
 
-// binds tells f{i}(x) from x{j=i}.
+// binds tells the call f{i → j}(x) from the rename x{i → j}.
 func (p *parser) binds() bool {
-	for _, t := range p.toks[p.at:] {
-		if t.Text == "=" || t.Kind == "line" || t.Kind == "end" {
-			return false
-		}
-		if t.Text == "}" {
-			return true
-		}
-	}
-	return false
+	end := slices.IndexFunc(p.toks[p.at:], func(t Token) bool { return t.Text == "}" || t.Kind == "line" || t.Kind == "end" })
+	return p.toks[p.at+end].Text == "}" && p.toks[p.at+end+1].Text == "("
 }
 
 func (p *parser) arguments(c *Call) {

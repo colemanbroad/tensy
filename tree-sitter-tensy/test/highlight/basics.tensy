@@ -47,9 +47,10 @@ look(w : GptW, tk : [t]&vo)
     s = q *{t dim} z
 #           ^ variable.parameter
 #             ^ variable.parameter
-    u = z{e=(t dim)}
-#         ^ variable.parameter
-#            ^ variable.parameter
+    u = z{(t dim) → e}
+#          ^ variable.parameter
+#                 ^ operator
+#                   ^ variable.parameter
     y[t dim] = z
 #     ^ variable.parameter
     v = for t. t / |t|

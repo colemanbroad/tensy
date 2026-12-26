@@ -124,7 +124,7 @@ collapse_logp(logp[b (tok) proto])
     marginal    = mean{tok} (-sum{proto} avg * log(avg if avg > 1e-8 else 1e-8))
     log(|proto|) + conditional - marginal
 
-tokens(x[gz gy gx ...]) → [tok ...] = x{tok=(gz gy gx)}
+tokens(x[gz gy gx ...]) → [tok ...] = x{(gz gy gx) → tok}
 
 # Compares pairwise similarities of student s and teacher t at sm random tokens.
 # Padding when fewer than sm overlap contributes to neither sum in wmean.

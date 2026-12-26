@@ -1892,50 +1892,15 @@
             }
           },
           {
-            "type": "IMMEDIATE_TOKEN",
-            "content": {
-              "type": "STRING",
-              "value": "{"
-            }
-          },
-          {
-            "type": "REPEAT1",
+            "type": "FIELD",
+            "name": "indices",
             "content": {
               "type": "SYMBOL",
-              "name": "swap"
+              "name": "index_list"
             }
-          },
-          {
-            "type": "STRING",
-            "value": "}"
           }
         ]
       }
-    },
-    "swap": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "FIELD",
-          "name": "new",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_name_or_group"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": "="
-        },
-        {
-          "type": "FIELD",
-          "name": "old",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_name_or_group"
-          }
-        }
-      ]
     },
     "member": {
       "type": "PREC",

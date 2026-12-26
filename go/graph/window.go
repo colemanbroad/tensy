@@ -12,17 +12,25 @@ import (
 // too, computed once per t. Reducing that signal with stablehlo.reduce_window
 // never writes the windows out, however the program spells them.
 
-// reads gives each position t in the gathers of an expression as coefficients
+// Reads gives each position t in the gathers of an expression as coefficients
 // of its first axes, or nil. Every axis belongs to one position, and a position has one or two.
-func reads(x *Node, seen map[*Node]bool) [][]int64 {
+func Reads(x *Node) [][]int64 {
+	k, _ := reads(x, map[*Node]bool{})
+	return k
+}
+
+// reads also tells how many entries there are to read.
+func reads(x *Node, seen map[*Node]bool) (k [][]int64, from int64) {
 	if seen[x] {
-		return nil
+		return nil, 0
 	}
 	seen[x] = true
 	if x.Op == "gather" && x.Ax[0] == 0 {
 		var out [][]int64
+		from = 1
 		used := make([]int, len(x.In[1].Dims))
-		for _, at := range x.In[1:] {
+		for i, at := range x.In[1:] {
+			from *= x.In[0].Dims[x.Ax[2+i]]
 			k, _, ok := at.Affine()
 			n := 0
 			for i, v := range k {
@@ -32,29 +40,29 @@ func reads(x *Node, seen map[*Node]bool) [][]int64 {
 				}
 			}
 			if !ok || n < 1 || n > 2 {
-				return nil
+				return nil, 0
 			}
 			out = append(out, k)
 		}
 		if slices.ContainsFunc(used, func(n int) bool { return n != 1 }) {
-			return nil
+			return nil, 0
 		}
-		return out
+		return out, from
 	}
 	if x.Op == "broadcast" {
-		if k := reads(x.In[0], seen); k != nil && slices.Equal(x.Ax[:len(k[0])], seq(0, len(k[0]))) {
-			return k
+		if k, from := reads(x.In[0], seen); k != nil && slices.Equal(x.Ax[:len(k[0])], seq(0, len(k[0]))) {
+			return k, from
 		}
-		return nil
+		return nil, 0
 	}
 	if x.Op == "pad" || x.Op == "slice" || elementwise(x) {
 		for _, y := range x.In {
-			if k := reads(y, seen); k != nil {
-				return k
+			if k, from := reads(y, seen); k != nil {
+				return k, from
 			}
 		}
 	}
-	return nil
+	return nil, 0
 }
 
 func elementwise(x *Node) bool {
@@ -153,7 +161,7 @@ func (g *signals) compute(x *Node, lo, hi []int64) *Node {
 			ax = append(ax, a-free+n)
 		}
 		return g.Broadcast(y, box(lo, hi), ax)
-	case x.Op == "gather" && slices.EqualFunc(reads(x, map[*Node]bool{}), k, slices.Equal[[]int64]):
+	case x.Op == "gather" && slices.EqualFunc(Reads(x), k, slices.Equal[[]int64]):
 		y := g.Transpose(x.In[0], x.Ax[2:])
 		for i, at := range x.In[1:] {
 			_, c, _ := at.Affine()
@@ -185,7 +193,7 @@ func (g *signals) compute(x *Node, lo, hi []int64) *Node {
 		return g.Pad(y, v, by[0], by[1], by[2])
 	case elementwise(x):
 		// A skipped position could have an infinite derivative.
-		if slices.ContainsFunc(k, func(k []int64) bool { return !dense(k, x.Dims) }) {
+		if x.Op != "convert" && slices.ContainsFunc(k, func(k []int64) bool { return !dense(k, x.Dims) }) {
 			return nil
 		}
 		in := make([]*Node, len(x.In))
@@ -207,6 +215,60 @@ func (g *signals) compute(x *Node, lo, hi []int64) *Node {
 		return g.Bin(x.Op, in[0], in[1])
 	}
 	return nil
+}
+
+// Signal computes a window expression once per position, from the lowest one.
+// It returns nil if that is impossible or takes more room than the windows and
+// the entries they read.
+func (g *Graph) Signal(x *Node, k [][]int64) *Node {
+	lo, hi, all := make([]int64, len(k)), make([]int64, len(k)), int64(1)
+	for i, k := range k {
+		for a, v := range k {
+			lo[i], hi[i] = lo[i]+min(0, v*(x.Dims[a]-1)), hi[i]+max(0, v*(x.Dims[a]-1))
+		}
+		all *= hi[i] - lo[i] + 1
+	}
+	_, from := reads(x, map[*Node]bool{})
+	if free := size(x.Dims[:len(k[0])]); all > free+from || free == 0 {
+		return nil
+	}
+	return (&signals{g, k, map[string]*Node{}}).signal(x, lo, hi)
+}
+
+// Unpad takes the zeros around some axes off a tensor and counts them.
+func (g *Graph) Unpad(x *Node, axes []int) (y *Node, lo, hi []int64) {
+	switch {
+	case x.Op == "transpose":
+		y, lo, hi = g.Unpad(x.In[0], permute(x.Ax, axes))
+		return g.Transpose(y, x.Ax), lo, hi
+	case x.Op == "convert":
+		y, lo, hi = g.Unpad(x.In[0], axes)
+		return g.Convert(y, x.DT), lo, hi
+	}
+	lo, hi = make([]int64, len(axes)), make([]int64, len(axes))
+	if x.Op != "pad" || !x.In[1].is(0) || slices.ContainsFunc(axes, func(a int) bool { return x.N[3*a+2] != 0 }) {
+		return x, lo, hi
+	}
+	own, other := x.padding(axes)
+	for i, a := range axes {
+		lo[i], hi[i] = own[0][a], own[1][a]
+	}
+	return g.Pad(x.In[0], 0, other[0], other[1], other[2]), lo, hi
+}
+
+// padding splits the padding of x into that of some axes and that of the others.
+func (x *Node) padding(axes []int) (own, other [3][]int64) {
+	for i := range own {
+		own[i], other[i] = make([]int64, len(x.Dims)), make([]int64, len(x.Dims))
+		for a := range x.Dims {
+			if slices.Contains(axes, a) {
+				own[i][a] = x.N[3*a+i]
+			} else {
+				other[i][a] = x.N[3*a+i]
+			}
+		}
+	}
+	return own, other
 }
 
 // stretch reads the positions from..to of an axis. Those outside read the nearest entry.
@@ -287,13 +349,12 @@ func (g *Graph) slide(op string, x *Node, axes []int) *Node {
 		}
 		return g.Transpose(y, ranks(without(x.Ax, axes)))
 	}
-	k := reads(x, map[*Node]bool{})
+	k := Reads(x)
 	if k == nil {
 		return nil
 	}
 	n, free := len(k), len(k[0])
 	place, steps, windows := make([]int, n), make([][5]int64, n), false
-	lo, hi, all := make([]int64, n), make([]int64, n), int64(1)
 	for i, k := range k {
 		place[i] = -1
 		steps[i] = [5]int64{1, 1, 1}
@@ -305,7 +366,6 @@ func (g *Graph) slide(op string, x *Node, axes []int) *Node {
 				} else {
 					place[i] = a
 				}
-				lo[i], hi[i] = lo[i]+min(0, v*(x.Dims[a]-1)), hi[i]+max(0, v*(x.Dims[a]-1))
 			}
 		}
 		if place[i] < 0 {
@@ -318,12 +378,11 @@ func (g *Graph) slide(op string, x *Node, axes []int) *Node {
 		} else if v := slices.IndexFunc(k, func(v int64) bool { return v != 0 }); v != place[i] {
 			return nil // reduces neither axis of this position
 		}
-		all *= hi[i] - lo[i] + 1
 	}
-	if !windows || all > size(x.Dims[:free]) || size(x.Dims[:free]) == 0 {
+	if !windows {
 		return nil
 	}
-	y := (&signals{g, k, map[string]*Node{}}).signal(x, lo, hi)
+	y := g.Signal(x, k)
 	if y == nil {
 		return nil
 	}
@@ -387,13 +446,7 @@ func (g *Graph) Window(op string, x *Node, axis int, w [5]int64) *Node {
 	}
 	if x.Op == "pad" && w[3] == 0 && w[4] == 0 && (op != "add" || x.In[1].is(0)) && x.N[3*axis+2] == 0 {
 		// Other axes are padded afterwards, and this one by the operation if it can.
-		var own, other [3][]int64
-		for i := range own {
-			for a := range x.Dims {
-				own[i], other[i] = append(own[i], 0), append(other[i], x.N[3*a+i])
-			}
-			own[i][axis], other[i][axis] = x.N[3*axis+i], 0
-		}
+		own, other := x.padding([]int{axis})
 		v, _ := x.In[1].Value()
 		y := x.In[0]
 		if v == Start(op, x.DT) {

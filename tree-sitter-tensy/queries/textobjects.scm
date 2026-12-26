@@ -7,7 +7,7 @@
 (parameter) @parameter.inside @parameter.outer
 (loop_variable) @parameter.inside @parameter.outer
 (select) @parameter.inside @parameter.outer
-(swap) @parameter.inside @parameter.outer
+(index_list (_) @parameter.inside @parameter.outer)
 (arguments (_) @parameter.inside @parameter.outer)
 
 (comment) @comment.inside @comment.outer

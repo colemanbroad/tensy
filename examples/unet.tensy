@@ -45,7 +45,7 @@ unet_down(x : [b]UnetLevel, k : DConvW) → [b]UnetLevel
 
 unet_up(x : [b]UnetLevel, skip : [b]UnetLevel, k : UnetUpW) → [b]UnetLevel
     t    = upconv(x.data, k.wt) + k.bt
-    both = concat{c" c' → c0}(skip.data{p'=p c"=c}, t)
+    both = concat{c" c' → c0}(skip.data{p c → p' c"}, t)
     unet_level{b p' c0}(both, k.k)
 
 unet(x[b p c], w : UNetW) → [b p k]float

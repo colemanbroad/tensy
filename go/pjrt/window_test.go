@@ -49,3 +49,97 @@ func TestWindows(t *testing.T) {
 		}
 	}
 }
+
+// Convolutions written in different ways. They must compile to one, and agree
+// with the same program after adding zeros from an input to T, which hides it.
+func TestConvolutions(t *testing.T) {
+	for _, body := range []string{
+		"(for p u. x[p=T] if 0 ≤ T < |p| else 0) *{u c} w",
+		"(for u p. x[p=T] if |p| > T and not T < 0 else 0) *{u c} w",
+		"for p b d. sum{u c} (x[p=T] * w if 0 ≤ T < |p| else 0)",
+		"for p b d. sum{u c} x[p=T] * w * (0 ≤ T < |p|)",
+		"for p b d. sum{u c} x[p=T] * w * (0 ≤ T < |p|) * (u ≠ 1) * m",
+		"(for p u. x[p=T] if 0 ≤ T < |p| else 1) *{u c} w",
+		"(for p u. x[p=T] if 2 ≤ T < |p| - 1 else 0) *{u c} w",
+		"(for p u. x[p=T]) *{u c} w",
+		"exp(for p u. x[p=T] if 0 ≤ T < |p| else -inf) *{u c} w",
+		"for p b d. sum{u c} (x[p=T] if 0 ≤ T < |p| else 0) * w[c=0]",
+		"for p b d. sum{u c} (x[p=T b=1 - b] if 0 ≤ T < |p| else 0) * w",
+		"for p b d. sum{u c} (x[p=T c=1] if 0 ≤ T < |p| else 0) * w",
+		"for p b d. sum{u c} (x[p=T] * m[p=T] * w if 0 ≤ T < |p| else 0)",
+		"for p. ((for q u. x[p=2 * q + T] if 0 ≤ 2 * q + T < |p| else 0) *{u c} w)[q=p // 2]",
+	} {
+		for _, at := range []string{"p + u - 1", "p + 2 * u - 3", "p - u + 1", "|p| - p + u - 2"} {
+			if strings.Contains(body, "q u") {
+				at = strings.ReplaceAll(at, "p", "q") // with a step of 3
+			}
+			program := func(at, grad string) *Program {
+				src := "|u| = 3\n|q| = 5\nf(x[p c b], w[u c d], m[MASK], y[p d b], z : [u]int)\n    y' = " + strings.ReplaceAll(body, "T", "("+at+")") + "\n    sum{p d b} y * y'\n"
+				mask := "p b"
+				if !strings.Contains(body, "m[") {
+					mask = "u c"
+				}
+				return compiled(t, load(t, "", strings.Replace(src, "MASK", mask, 1)), "f", compile.Options{Float: "f64", Grad: grad, Dims: map[string]int64{"p": 9, "c": 2, "d": 3, "b": 2}})
+			}
+			for _, grad := range []string{"", "x", "w"} {
+				p, hidden := program(at, grad), program(at+" + z", grad)
+				in := random(p, nil, map[string][]float64{"z": {0, 0, 0}})
+				got, want := run(t, p, in), run(t, hidden, in)
+				for i := range got {
+					if !near(got[i], want[i]) {
+						t.Errorf("%s with T = %s: output %d of the gradient for %q\n  gives %v\n  want  %v", body, at, i, grad, got[i], want[i])
+					}
+				}
+				if n := strings.Count(p.MLIR, "stablehlo.convolution"); grad == "" && n != 1 {
+					t.Errorf("%s with T = %s is %d convolutions\n%s", body, at, n, p.MLIR)
+				}
+				if strings.Contains(hidden.MLIR, "stablehlo.convolution") {
+					t.Errorf("%s: the reference is a convolution too", body)
+				}
+			}
+		}
+	}
+}
+
+// Sums and maxima per node v of edges e, whose node is on one side of V. They
+// must compile to one scatter, and agree with the program that multiplies v by
+// an input 1, which hides it. Some edges point outside the nodes.
+func TestScatters(t *testing.T) {
+	for _, body := range []string{
+		"for v. sum{e} x * (to == V)",
+		"for v. sum{e} (V == to) * x",
+		"for v. sum{e} (x if to == V else 0)",
+		"for v. sum{e} (x if not to ≠ V and on else 0)",
+		"for v. sum{e} x * (to == V and on)",
+		"for v. sum{e} x * (on and x > 0 and to == V)",
+		"for v. sum{e} x * (to - V == 0)",
+		"for v. sum{e} x * (to == V + 1)",
+		"for v. sum{e} x * (|v| - 1 - V == to)",
+		"for v. sum{e} x * (e // 3 - V == 1 - e % 2)",
+		"for v. sum{e} exp(x if to == V and on else -inf)",
+		"for v. x[e=0] * sum{e} (to == V)",
+		"for v. max{e} (x if to == V else -inf)",
+		"for v. max{e} (x if on and to == V - 1 else -inf)",
+		"for v. min{e} (x if to == V and on and x > 0 else inf)",
+		"for v. 1.0 + x[e=1] if any{e} (to == V and on) else x[e=0]",
+	} {
+		program := func(v, grad string) *Program {
+			src := "|v| = 5\nf(x[e m], to : [e]int, on : [e]bool, y[v m], one : int)\n    r = " + strings.ReplaceAll(body, "V", v) + "\n    sum{v m} y * (r if -inf < r < inf else 0)\n"
+			return compiled(t, load(t, "", src), "f", compile.Options{Float: "f64", Grad: grad, Dims: map[string]int64{"e": 12, "m": 2}})
+		}
+		given := map[string][]float64{"to": {0, 1, 4, 3, -1, 7, 1, 1, 5, 0, 3, 4}, "on": {1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1}, "one": {1}}
+		p, hidden := program("v", ""), program("(v * one)", "")
+		if n := strings.Count(p.MLIR, `stablehlo.scatter"`); n != 1 || strings.Contains(p.MLIR, "tensor<12x5") || strings.Contains(p.MLIR, "tensor<5x12") {
+			t.Errorf("%s has %d scatters\n%s", body, n, p.MLIR)
+		}
+		if strings.Contains(hidden.MLIR, `stablehlo.scatter"`) {
+			t.Errorf("%s: the reference is a scatter too", body)
+		}
+		p, hidden = program("v", "x"), program("(v * one)", "x")
+		in := random(p, nil, given)
+		got, want := run(t, p, in), run(t, hidden, in)
+		if !near(got[0], want[0]) || !near(got[1], want[1]) {
+			t.Errorf("%s\n  gives %v\n  want  %v", body, got, want)
+		}
+	}
+}

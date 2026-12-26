@@ -10,7 +10,7 @@ module.exports = grammar({
   word: $ => $.identifier,
   externals: $ => [$._newline, $._indent, $._dedent, $._skip_nl],
   extras: $ => [/[ \t\f]/, $.comment, $._skip_nl],
-  // f{i}(x) or x{i=j}
+  // f{i}(x) or x{i → j}
   conflicts: $ => [[$.target, $._expression], [$.call, $._expression]],
 
   rules: {
@@ -157,9 +157,8 @@ module.exports = grammar({
     selection: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), '[', repeat1(seq($.select, optional(','))), ']')),
     select: $ => seq($._index, '=', field('position', $._expression)),
 
-    // x{new=old}, x{e=(f g)} and x{(f g)=e}
-    rename: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), token.immediate('{'), repeat1($.swap), '}')),
-    swap: $ => seq(field('new', $._name_or_group), '=', field('old', $._name_or_group)),
+    // x{old → new}, x{(f g) → e} and x{e → (f g)}
+    rename: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), field('indices', $.index_list))),
 
     member: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), '.', field('name', $.identifier))),
 

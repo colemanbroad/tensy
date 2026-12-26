@@ -516,12 +516,12 @@ func (s *scope) widen(at syntax.Pos, name string, old, new *Val) (*Val, bool) {
 	} else if graph.Float(dt) != graph.Float(b.Node.DT) && b.Node.DT == "i1" || (dt == "i1") != (b.Node.DT == "i1") {
 		s.fail(at, "'%s' starts as %s, but a step gives %s", name, old, new)
 	}
-	if dt == old.Node.DT && len(axes) == len(old.Axes) {
-		return &a, a.Node == old.Node
-	}
 	index := ""
-	if a.Index == b.Index {
-		index = a.Index
+	if dt == "i64" {
+		index = s.along(at, &a, &b)
+	}
+	if dt == old.Node.DT && len(axes) == len(old.Axes) && index == a.Index {
+		return &a, a.Node == old.Node
 	}
 	return &Val{Node: s.g.Convert(s.arrange(&a, axes, dims), dt), Axes: axes, Index: index}, false
 }
@@ -581,10 +581,10 @@ func (s *scope) grad(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	}
 	loss = s.order(loss, axes, dims)
 	var ds []*graph.Node
-	if s.sample == nil {
-		ds = s.g.VJP([]*graph.Node{loss.Node}, []*graph.Node{s.g.Fill(1, loss.Node.Dims, loss.Node.DT)}, wrt)
+	if s.sample != nil && s.sample.changed {
+		ds = wrt // the lengths do not fit yet
 	} else {
-		ds = wrt
+		ds = s.g.VJP([]*graph.Node{loss.Node}, []*graph.Node{s.g.Fill(1, loss.Node.Dims, loss.Node.DT)}, wrt)
 	}
 	k := 0
 	grad := args[at].each(func(x *Val) *Val {

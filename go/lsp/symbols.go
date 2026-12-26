@@ -241,7 +241,7 @@ func (w walker) expr(e syntax.Expr) {
 			w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 		}
 	case *syntax.Call:
-		shown := w.report.Shown[e.Fn.ID]
+		shown, _, _ := strings.Cut(w.report.Shown[e.Fn.ID], " where ")
 		if e.In != nil {
 			_, shown, _ = strings.Cut(shown, ") → ")
 		}

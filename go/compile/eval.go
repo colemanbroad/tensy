@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -47,7 +48,7 @@ func (s *scope) fail(at syntax.Pos, format string, args ...any) {
 // clash reports an index with two lengths. Lengths made up for checking are left out.
 func (s *scope) clash(at syntax.Pos, axis string, a, b int64) {
 	if s.sample != nil {
-		s.fail(at, "index '%s' can have two different lengths here. Rename one, as in y{new=%s}", plain(axis), plain(axis))
+		s.fail(at, "index '%s' can have two different lengths here. Rename one, as in y{%s → new}", plain(axis), plain(axis))
 	}
 	s.fail(at, "index '%s' has length %d in one place and %d in another", plain(axis), a, b)
 }
@@ -479,11 +480,19 @@ func (s *scope) choose(at syntax.Pos, c, a, b *Val) *Val {
 		axes, dims := s.join(at, a, b, c)
 		x, y := s.match(s.arrange(a, axes, dims), s.arrange(b, axes, dims))
 		out := &Val{Node: s.g.Select(s.arrange(c, axes, dims), x, y), Axes: axes}
-		if a.Index == b.Index {
-			out.Index = a.Index
+		if out.Node.DT == "i64" {
+			out.Index = s.along(at, a, b)
 		}
 		return out
 	})
+}
+
+// along is the index that positions from either of two values belong to. A plain integer can join them.
+func (s *scope) along(at syntax.Pos, a, b *Val) string {
+	if a.Index != "" && b.Index != "" && plain(a.Index) != plain(b.Index) {
+		s.fail(at, "this mixes positions along '%s' and '%s'", plain(a.Index), plain(b.Index))
+	}
+	return cmp.Or(a.Index, b.Index)
 }
 
 var builtins = map[string]string{
@@ -596,6 +605,7 @@ func (s *scope) statement(st syntax.Stmt) {
 			s.fail(st.Pos, "the length of '%s' must be an integer known when compiling. Pass integer arguments with --static", st.Index)
 		}
 		if n < 0 && s.sample != nil {
+			s.never(st.Pos, n, "the length of '%s' is always negative", st.Index)
 			n = s.sample.length(fmt.Sprint(n)) // made-up lengths can come in the wrong order
 		} else if n < 0 {
 			s.fail(st.Pos, "the length of '%s' would be %d", st.Index, n)
@@ -619,8 +629,11 @@ func (s *scope) assert(e syntax.Expr) {
 	} else if ok && b.Op == "==" {
 		l, r := s.eval(b.L), s.eval(b.R)
 		if l.Node != nil && r.Node != nil && l.Node.Op == "const" && r.Node.Op == "const" && l.Node.DT == "i64" && r.Node.DT == "i64" {
-			if l.Node.I != r.Node.I && !s.unify(l.Node.I, r.Node.I) && s.sample == nil {
-				s.fail(b.Pos, "this assertion fails: %d is not %d", l.Node.I, r.Node.I)
+			if l.Node.I != r.Node.I && !s.unify(l.Node.I, r.Node.I) {
+				if s.sample == nil {
+					s.fail(b.Pos, "this assertion fails: %d is not %d", l.Node.I, r.Node.I)
+				}
+				s.never(b.Pos, l.Node.I-r.Node.I, "this assertion always fails")
 			}
 			return
 		}
@@ -633,6 +646,20 @@ func (s *scope) assert(e syntax.Expr) {
 		s.fail(e.At(), "this depends on data. An assertion can only check lengths and other integers known when compiling")
 	} else if c == 0 && s.sample == nil {
 		s.fail(e.At(), "this assertion fails")
+	} else if b, ok := e.(*syntax.Binary); c == 0 && ok {
+		// A comparison always fails if both sides are always as far apart.
+		if l, r := s.eval(b.L), s.eval(b.R); l.Node != nil && r.Node != nil && l.Node.Op == "const" && r.Node.Op == "const" && l.Node.DT == "i64" && r.Node.DT == "i64" {
+			s.never(b.Pos, l.Node.I-r.Node.I, "this assertion always fails")
+		}
+	} else if n, ok := e.(*syntax.Name); c == 0 && ok && n.ID == "false" {
+		s.fail(e.At(), "this assertion always fails")
+	}
+}
+
+// never reports something that is wrong with every set of made-up lengths, by the same amount.
+func (s *scope) never(at syntax.Pos, amount int64, format string, args ...any) {
+	if s.sample.missed(fmt.Sprint(s.path, at, amount)) {
+		s.fail(at, format, args...)
 	}
 }
 
@@ -729,6 +756,12 @@ func (s *scope) fold(e *syntax.Reduce) *Val {
 			}
 		}
 		switch e.Op {
+		case "any":
+			if x.Node.DT == "i1" {
+				if r := s.best(e.Pos, "maximum", x, &Val{Node: s.g.Int(1)}, axes, "i64"); r != nil {
+					return &Val{Node: s.g.Cmp("EQ", r.Node, s.g.Fill(1, r.Node.Dims, "i64")), Axes: r.Axes}
+				}
+			}
 		case "sum":
 			return s.sum(e.Pos, []*Val{x}, axes, sizes)
 		case "mean":
@@ -772,14 +805,15 @@ func (s *scope) fold(e *syntax.Reduce) *Val {
 		// max{e} (x if at == v else -inf) keeps one maximum per v.
 		if n := s.strip(x); n.Node.Op == "select" {
 			if v, ok := n.Node.In[2].Value(); ok && v == graph.Start(op, n.Node.DT) {
-				parts := []*Val{{Node: n.Node.In[0], Axes: n.Axes}, {Node: n.Node.In[1], Axes: n.Axes}}
-				parts[0], parts[1] = s.strip(parts[0]), s.strip(parts[1])
-				if r := s.scatter(e.Pos, op, parts, axes, dt); r != nil {
+				if r := s.best(e.Pos, op, &Val{Node: n.Node.In[0], Axes: n.Axes}, &Val{Node: n.Node.In[1], Axes: n.Axes}, axes, dt); r != nil {
+					r.Index = x.Index
 					return r
 				}
 			}
 		}
-		return s.reduce(op, x, axes, dt)
+		r := s.reduce(op, x, axes, dt)
+		r.Index = x.Index // the last of some positions is a position
+		return r
 	})
 }
 
@@ -849,9 +883,7 @@ func (s *scope) gather(e *syntax.Gather) *Val {
 	}))
 }
 
-// reach rejects positions that are all outside index t of length n. The lengths
-// are made up when checking, so there a position must miss by the same amount
-// with other lengths too.
+// reach rejects positions that are all outside index t of length n.
 func (s *scope) reach(at syntax.Pos, p *graph.Node, t string, n int64) {
 	if slices.Contains(p.Dims, 0) {
 		return
@@ -870,9 +902,7 @@ func (s *scope) reach(at syntax.Pos, p *graph.Node, t string, n int64) {
 	if hi < 0 {
 		miss = hi
 	}
-	if s.sample.missed(fmt.Sprint(s.path, at, miss)) {
-		s.fail(at, "this position is always outside index '%s'", plain(t))
-	}
+	s.never(at, miss, "this position is always outside index '%s'", plain(t))
 }
 
 // take reads a tensor at one position per target axis, all at once.
@@ -924,7 +954,7 @@ func (s *scope) take(x *Val, targets []string, at []*Val) *Val {
 	return &Val{Node: s.g.Gather(src.Node, idx, len(batch)), Axes: slices.Concat(batch, free, rest), Index: x.Index}
 }
 
-// swap is x{new=old}, including joined x{e=(f g)} and split x{(f g)=e} indices.
+// swap is x{old → new}, including joined x{(f g) → e} and split x{e → (f g)} indices.
 func (s *scope) swap(e *syntax.Rename) *Val {
 	var from, to [][]string
 	var gone []string
@@ -940,7 +970,7 @@ func (s *scope) swap(e *syntax.Rename) *Val {
 			}
 		}
 		if len(from[i]) > 1 && len(to[i]) > 1 {
-			s.fail(it.Pos, "join or split indices one group at a time, as in x{e=(f g)} or x{(f g)=e}")
+			s.fail(it.Pos, "join or split indices one group at a time, as in x{(f g) → e} or x{e → (f g)}")
 		}
 	}
 	return s.select_(v.each(func(x *Val) *Val {

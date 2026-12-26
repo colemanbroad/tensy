@@ -43,7 +43,7 @@ egnnp(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v k]
 egnnh(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v m']
     msg = emsg(h, p, sr, ds, w)
     ag  = for v. sum{e} msg * (ds == v)
-    h{m'=m} + silu(h *m w.wh1 + ag *j w.wh2 + w.wh)
+    h{m → m'} + silu(h *m w.wh1 + ag *j w.wh2 + w.wh)
 
 # ---- losses against target features y and coordinates q ----
 

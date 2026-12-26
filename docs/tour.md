@@ -12,7 +12,7 @@ triangle() → [i d]
     for i d. 3 * (i == 1 and d == 0) + 4 * (i == 2 and d == 1)
 
 distances(x[i d])
-    y = x{j=i}
+    y = x{i → j}
     sqrt(for i j. sum{d} (x - y)^2)
 ```
 
@@ -29,7 +29,7 @@ distances(x[i d])
 `for i d.`, the names `i` and `d` are positions, and a condition counts as
 1 or 0.
 
-In `x[i d]`, `i` picks a point and `d` picks a coordinate. **`x{j=i}`** is the
+In `x[i d]`, `i` picks a point and `d` picks a coordinate. **`x{i → j}`** is the
 same tensor with `i` called `j`. Now `i` and `j` vary independently, while the
 shared `d` keeps the coordinates lined up.
 
@@ -55,7 +55,7 @@ Inside `sum{d}`, `x` still has `i` and `y` still has `j`. When one side has
 every index of the other, the smaller one repeats. When neither does, you have
 to say that you want all pairs.
 
-Now **change `y = x{j=i}` to `y = x`** as well, and leave `for i j.` out. Both
+Now **change `y = x{i → j}` to `y = x`** as well, and leave `for i j.` out. Both
 sides have `i`, so each point is paired only with itself, and you get three
 zeros.
 
@@ -81,7 +81,7 @@ sides()
 ```
 
 Every edge `e` joins two points. Each entry of `a` and `b` has type `&i`, a
-position along `i`. Notice the brackets. The braces in `x{j=i}` renamed an
+position along `i`. Notice the brackets. The braces in `x{i → j}` renamed an
 index. The square brackets in **`x[i=a]`** look up the coordinates of just the
 listed points.
 
@@ -111,7 +111,7 @@ The `...` lets other indices pass through, such as the positions of the queries,
 the batch and the heads. The parentheses in `(s)` let a caller fill in several
 indices at once. `attn{d (h' w') d}` attends over all pixels of an image.
 
-Look for `{pos'=pos}` in [GPT-2](../examples/gpt2.tensy). It's the triangle
+Look for `{pos → pos'}` in [GPT-2](../examples/gpt2.tensy). It's the triangle
 trick again. Each token can compare itself to every token, and the mask
 `pos' ≤ pos` hides the ones in the future.
 

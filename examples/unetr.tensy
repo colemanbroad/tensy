@@ -63,7 +63,7 @@ type UNetRW
 
 vitattn(x[n m ...], w[j m h c], u[h c m], bu[m])
     z = x *m w
-    attn{c n' c}(z[j=0], z[j=1]{n'=n}, z[j=2]{n'=n}) *{h c} u + bu
+    attn{c n' c}(z[j=0], z[j=1]{n → n'}, z[j=2]{n → n'}) *{h c} u + bu
 
 vitmlp(x[m ...], wa[m f], ba[f], wb[f m], bb[m]) = gelu(x *m wa + ba) *f wb + bb
 

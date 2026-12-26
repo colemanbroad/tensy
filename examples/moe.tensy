@@ -30,10 +30,10 @@ moe_capacity(x[n m], p : MoeW, k : int, cap : int) → [n m]
     picks = topk(z, k)
     gate  = softmax{r}(z[e=picks])
     # t counts all picks in order. seen[t e] is how many up to t chose expert e.
-    chose = for e. picks{t=(n r)} == e
+    chose = for e. picks{(n r) → t} == e
     seen = scan t with seen = 0
         seen + chose
-    place  = (for c. chose and seen == c + 1){(n r)=t}
+    place  = (for c. chose and seen == c + 1){t → (n r)}
     packed = (sum{r} place) *n x
     h      = silu(packed *m p.wg) * (packed *m p.wu)
     (sum{r} gate * place) *{e c} (h *f p.wd)
