@@ -16,7 +16,7 @@ type Report struct {
 	Errors []*syntax.Error
 	Types  map[syntax.Pos]string // of each name where it is bound
 	Exprs  map[syntax.Expr]string
-	Shown  map[string]string // the signature of each function
+	Shown  map[string]string // the signature of each function by its Key
 	Calls  map[syntax.Expr]Inferred
 }
 
@@ -111,7 +111,7 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 		needs = append(needs[:3], fmt.Sprintf("%d more", n-3))
 	}
 	if len(needs) > 0 {
-		r.Shown[f.ID] += " where " + strings.Join(needs, " and ")
+		r.Shown[f.Key()] += " where " + strings.Join(needs, " and ")
 	}
 	if len(second.misses) == 0 {
 		return nil
@@ -134,7 +134,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 		v, err := c.attempt(f)
 		if !t.changed {
 			if err == nil {
-				r.Shown[f.ID] = signature(f, v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) }))
+				r.Shown[f.Key()] = signature(f, v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) }))
 			}
 			return err
 		}

@@ -315,6 +315,23 @@ func TestLibrary(t *testing.T) {
 	}
 }
 
+// Each file of a folder can have a main with names of its own.
+func TestMains(t *testing.T) {
+	text := "main(x[i k])\n    y = sum{k} x\n    y\n"
+	c := start(t, map[string]string{"b.tensy": "main(x[n])\n    y = max{n} x\n    y\n"})
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Fatal(got)
+	}
+	for _, x := range [][2]string{{"‸main", "main(x[i k]) → [i]float"}, {"‸y = ", "y : [i]float"}, {"‸y = ", "local of `main`"}, {"main(‸x", "x : [i k]float"}} {
+		if got := c.ask("hover", "a.tensy", text, x[0]); !strings.Contains(got, x[1]) {
+			t.Errorf("hover at %s gave %s without %s", x[0], got, x[1])
+		}
+	}
+	if got := c.ask("references", "a.tensy", text, "‸y = ", object{"context": object{"includeDeclaration": true}}); strings.Count(got, "range") != 2 {
+		t.Errorf("y appears twice, not in %s", got)
+	}
+}
+
 const letters = `index
     b   : Batch     # example
     p   : Position  # place

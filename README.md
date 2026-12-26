@@ -95,6 +95,63 @@ main/p/train/trained/g/loss [step=1000]
 0.68698  0.67512  0.65602  0.66332  0.65568  …  1.7769e-05  1.7666e-05  1.7564e-05  1.7464e-05  1.7364e-05
 ```
 
+## Write the energy, get the motion
+
+Three equal masses pull on each other. You write their energy, `grad` turns it
+into forces, and `scan` takes one time step after another.
+
+```tensy
+potential(x[i d])
+    y   = x{i → j}
+    gap = for i j. sqrt(sum{d} (x - y)^2 if i ≠ j else 1)
+    -sum{i j} for i j. 1 / gap if i < j else 0
+
+simulate(x[i d], v[i d], dt) → [t i d]
+    |t| = 640
+    path, speed = scan t with x = x, v = v
+        v' = v - dt * grad{x}(potential)(x)
+        x + dt * v', v'
+    path
+```
+
+From just the right start, all three chase each other around a figure eight.
+
+```text
+$ tensy run examples/motion.tensy
+orbit [row=13 col=56]
+························································
+·····█████████████····················█████████████·····
+···███···········████··············████··········████···
+··██················████········████················██··
+·██····················███····███····················██·
+██·······················██████·······················██
+██·························██·························██
+██·······················██████·······················██
+·██····················███····███····················██·
+··██················████········████················██··
+···███···········████··············████··········████···
+·····█████████████····················█████████████·····
+························································
+…
+```
+
+**Now run it backwards.** `throw` is another small simulation. It says where a
+ball is after two seconds of flight with air drag. How do you throw it to hit a
+target? Ask for the gradient of the miss, through all 100 steps of the flight.
+
+```tensy
+miss(v[d], target[d]) = sum{d} (throw(v) - target)^2
+
+aim(target[d]) → [d]
+    |step| = 200
+    fold step with v = for d. 5.0
+        v - 0.1 * grad{v}(miss)(v, target)
+```
+
+For a target on the ground 10 meters away, `aim` finds `[10.76, 14.39]`. That
+throw lands within a tenth of a millimeter. Compiling, the orbit and the aiming
+take 0.08 seconds together.
+
 ## Attention without the reshaping
 
 You may know this one by heart.
@@ -214,6 +271,151 @@ nodes and edges, but compiles to a single scatter over the edges.
 
 [GCN, GAT and EGNN](examples/graph.tensy) are written the same way, and
 [padded sequences](examples/sequences.tensy) use a mask like the one above.
+
+## Finite elements without the assembly
+
+The fiddly part of a finite element code is assembly, which adds the
+contribution of every triangle to one big sparse matrix. Here you write the
+energy of the triangles, and that's all.
+
+```tensy
+neo_hookean(y[v d'], node : [e a]&v, basis_grad[e a d], area[e], mu, lam)
+    f     = y[v=node] *a basis_grad
+    det   = f[d'=0 d=0] * f[d'=1 d=1] - f[d'=0 d=1] * f[d'=1 d=0]
+    norm2 = sum{d' d} f^2
+    area *e (mu / 2 * (norm2 - 2) - mu * log(det) + lam / 2 * log(det)^2)
+
+elasticity(x[v d], y[v d'], node : [e a]&v, mu, lam)
+    area, basis_grad = triangle_geometry(x, node)
+    energy, g        = value_and_grad{y}(neo_hookean)(y, node, basis_grad, area, mu, lam)
+    energy, -g
+```
+
+A mesh is a graph too. `node` lists the three corners `a` of every triangle `e`,
+and `y[v=node]` looks up where they are. `f` says how each triangle is
+stretched, and the last line of `neo_hookean` adds up the energy of rubber. The
+gradient goes back through the lookup and adds up the forces wherever triangles
+share a corner. That was the assembly.
+
+Clamp one end of a rubber beam, let the forces move the other vertices until
+they rest, and it sags under its own weight.
+
+```text
+$ tensy run examples/elasticity.tensy examples/poisson.tensy
+··█·····························································
+··██████████████················································
+··█████████████████████·········································
+··██████████████████████████····································
+··███████████████████████████████·······························
+················██████████████████████··························
+······················████████████████████······················
+···························███████████████████··················
+·······························███████████████████··············
+····································█████████████████···········
+········································█████████████████·······
+············································█████████████████···
+················································███████████████·
+···················································███████████··
+·······················································██████···
+···························································█····
+```
+
+Those are 256 triangles and 8,000 steps in 0.13 seconds, compiling included. The
+[Poisson solver](examples/poisson.tensy) works the same way with conjugate
+gradients. You can differentiate through the whole solve, say to find the heat
+source behind the temperatures you measured.
+
+## Try eight learning rates at once
+
+`descend` trains the network from the top of this page with plain gradient
+descent. Put `for r.` in front, and it trains one network for each learning
+rate, side by side.
+
+```tensy
+sweep(p : Net, x[c n d], lr[r]) → [r] = for r. loss(descend(p, x, lr), x)
+```
+
+```text
+$ tensy run examples/sweep.tensy examples/spiral.tensy
+lr [r=8]
+0.001  0.0031623  0.01  0.031623  0.1  0.31623  1  3.1623
+after [r=8]
+0.67754  0.6674  0.65491  0.63881  0.5728  0.41325  0.088655  0.010078
+```
+
+Eight networks take 0.17 seconds, compiling included. One takes 0.09.
+
+## Write the definition, get the fast version
+
+This is what a convolution means, spelled out with positions. Slide a kernel
+over an image, multiply, and sum.
+
+```tensy
+conv2d(x[h w c], kernel[kh kw c c']) → [h' w' c']
+    |h'| = |h| - |kh| + 1
+    |w'| = |w| - |kw| + 1
+    (for h' w' kh kw. x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel
+```
+
+The compiler recognizes the pattern and hands XLA a single convolution. So you
+can change the definition without looking for the right argument. Read `x` at
+`h' + 2 * kh` and `w' + 2 * kw`, adjust the lengths, and the convolution is
+dilated.
+
+## Shortest paths, which `einsum` can't do
+
+Multiply two matrices, but add where you would multiply and take the smallest
+where you would sum. That finds the best way from `i` to `j` through any town
+`mid`.
+
+```tensy
+shortest(road[i j]) → [i j]
+    |hop| = 3
+    fold hop with best = road
+        first = best{j → mid}
+        rest  = best{i → mid}
+        min{mid} for i j mid. first + rest
+```
+
+Every round doubles how many roads a path can take, so three rounds cover eight.
+And the gradient of a distance tells you the route. It is 1 for every road on
+the way and 0 for the others.
+
+## Small ideas stay small
+
+**LoRA** adds a trainable low-rank update to frozen weights. The attention from
+above doesn't change.
+
+```tensy
+lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank head d]) → [b t dim]
+    attention(x, qkv + down *rank up, out)
+```
+
+**CLIP** matches images with texts. It needs a softmax over the texts and one
+over the images, so you name them.
+
+```tensy
+clip_loss(image[b d], text[b d], scale)
+    z    = scale * image *d text{b → b'}
+    pair = for b b'. b == b'
+    -mean{b} sum{b'} pair * (logsoftmax{b'}(z) + logsoftmax{b}(z)) / 2
+```
+
+**Learning to learn** looks for weights that adapt to a new task in five steps.
+The gradient of `after_adapting` goes through all five, and each of them already
+contains a `grad`.
+
+```tensy
+error(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
+
+adapt(w[d], x[i d], y[i]) → [d]
+    |step| = 5
+    fold step with w = w
+        w - 0.1 * grad{w}(error)(w, x, y)
+
+after_adapting(w[d], x[task i d], y[task i], x_new[task i d], y_new[task i])
+    mean{task} for task. error(adapt(w, x, y), x_new, y_new)
+```
 
 ## Mistakes show up before you run
 

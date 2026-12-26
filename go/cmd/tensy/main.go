@@ -287,7 +287,7 @@ func main() {
 		files, report := checked(args)
 		for _, f := range files[len(files)-len(args):] {
 			for _, fn := range f.Funcs {
-				fmt.Println(report.Shown[fn.ID])
+				fmt.Println(report.Shown[fn.Key()])
 			}
 		}
 	case "fmt":

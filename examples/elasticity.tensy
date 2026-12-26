@@ -1,12 +1,15 @@
-# Compressible neo-Hookean energy under plane strain.
+# Compressible neo-Hookean energy under plane strain, and a rubber beam that bends under its weight.
 # Uses triangle_geometry from poisson.tensy on the reference mesh.
 # y holds the current positions. Every triangle must keep its orientation (det > 0).
+# Draw the beam with `tensy run elasticity.tensy poisson.tensy`.
 
 index
-    v : Vertex
-    e : Triangle
-    a  # corner of a triangle
-    d  # Cartesian component
+    v       : Vertex
+    e       : Triangle
+    a                   # corner of a triangle
+    d                   # Cartesian component
+    row col : Position  # pixel of the drawing
+    step                # step on the way to rest
 
 |d|  = 2
 |d'| = 2
@@ -22,3 +25,42 @@ elasticity(x[v d], y[v d'], node : [e a]&v, mu, lam)
     area, basis_grad = triangle_geometry(x, node)
     energy, g        = value_and_grad{y}(neo_hookean)(y, node, basis_grad, area, mu, lam)
     energy, -g
+
+# Lets the forces move the vertices, with friction, until they rest. The left end is fixed.
+bend(x[v d], node : [e a]&v, weight) → [v d']
+    |step| = 8000
+    y, u = fold step with y = x{d → d'}, u = 0 * x{d → d'}
+        energy, force = elasticity(x, y, node, 1, 1)
+        pull          = for d'. weight if d' == 1 else 0
+        u'            = 0 if x[d=0] == 0 else 0.996 * u + 0.1 * (force - pull)
+        y + u', u'
+    y
+
+# A beam of 4 by 32 squares with side 1/4, each cut into two triangles.
+beam()
+    |v|  = 5 * 33
+    |e|  = 2 * 4 * 32
+    |a|  = 3
+    x    = for v d. (v % 33 if d == 0 else v // 33) / 4
+    node = for e a.
+        square = e // 2
+        first  = square + square // 32
+        offset = 0 if a == 0 else 1 if a == 1 else 33
+        first + (offset if e % 2 == 0 else 34 - offset)
+    x, node
+
+# True where a pixel lies inside a triangle.
+draw(x[v d], node : [e a]&v, pixel[row col d]) → [row col]bool
+    area, basis_grad = triangle_geometry(x, node)
+    center           = mean{a} x[v=node]
+    share            = for row col e. 1 / 3 + basis_grad *d (pixel - center)
+    max{e} (min{a} share) ≥ 0
+
+main()
+    |row|   = 18
+    |col|   = 64
+    x, node = beam()
+    y       = bend(x, node, 0.00008)
+    pixel   = for row col d. (col / 2 - 1 if d == 0 else 5 - row) / 4
+    bent    = draw(y{d' → d}, node, pixel)
+    bent

@@ -15,10 +15,11 @@ func TestRun(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", tool, ".").CombinedOutput(); err != nil {
 		t.Fatal(string(out))
 	}
-	example, err := filepath.Abs("../../../examples/spiral.tensy")
+	examples, err := filepath.Abs("../../../examples")
 	if err != nil {
 		t.Fatal(err)
 	}
+	example := func(name string) string { return filepath.Join(examples, name+".tensy") }
 	for name, text := range map[string]string{
 		"dist.tensy": "main(x[i d])\n    y = x{i → j}\n    sqrt(for i j. sum{d} (x - y)^2)\n",
 		"net.tensy":  "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(n : int, p : Net)\n    |h| = n\n    |d| = 2\n    big = for d h. d > h\n    q   = Net(w=for h d. 10 * d + h, b=for h. h)\n    q, big, sum{d h} p.w\n",
@@ -53,8 +54,12 @@ func TestRun(t *testing.T) {
 		{"dist.tensy x=bad.csv", `bad.csv: line 2 has "oops"`},
 		{"dist.tensy x=gone.npy", "no such file"},
 		{"dist.tensy points", "neither a .tensy file nor an input"},
-		{example, "accuracy 1\nmap [row=18 col=36]\n"},
-		{"--probe g/loss[step=-1] " + example, "main/p/train/trained/g/loss[step=-1] 1.7"},
+		{example("spiral"), "accuracy 1\nmap [row=18 col=36]\n"},
+		{"--probe g/loss[step=-1] " + example("spiral"), "main/p/train/trained/g/loss[step=-1] 1.7"},
+		{example("motion"), "██·························██·························██\n"},
+		{example("motion"), "speed [d=2]\n10.76  14.39\nhit [d=2]\n10  "},
+		{example("sweep") + " " + example("spiral"), "after [r=8]\n0.677"},
+		{example("elasticity") + " " + example("poisson"), "\n··██████████████····"},
 		{"--probe steps/half,main/y/steps/a[s=1] -o log.npz loop.tensy", "y 0.125\nmain/y/steps/a[s=1] 0.5\nmain/y/steps/half [s=3]\n0.5  0.25  0.125"},
 		{"--probe y/none loop.tensy", "warning: probe \"y/none\" matches nothing"},
 		{"long.tensy", "0  1  2  3  4  …  7  8  9  10  11\n"},

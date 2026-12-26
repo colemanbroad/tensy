@@ -1,0 +1,57 @@
+# Three masses that follow a figure eight, and a throw that hits its target.
+# grad turns an energy into forces, and a simulation into directions for aiming.
+# Run it with `tensy run motion.tensy`.
+
+index
+    i                   # mass
+    d                   # horizontal or vertical coordinate
+    t                   # time step
+    step                # step of the aiming
+    row col : Position  # pixel of the drawing
+
+# Equal masses that attract each other.
+potential(x[i d])
+    y   = x{i → j}
+    gap = for i j. sqrt(sum{d} (x - y)^2 if i ≠ j else 1)
+    -sum{i j} for i j. 1 / gap if i < j else 0
+
+simulate(x[i d], v[i d], dt) → [t i d]
+    |t| = 640
+    path, speed = scan t with x = x, v = v
+        v' = v - dt * grad{x}(potential)(x)
+        x + dt * v', v'
+    path
+
+# Where a ball thrown with velocity v is after two seconds, with air drag.
+throw(v[d]) → [d]
+    |t| = 100
+    dt  = 0.02
+    x, u = fold t with x = 0 * v, u = v
+        drag = 0.1 * u * sqrt(sum{d} u^2)
+        fall = for d. 9.8 if d == 1 else 0
+        x + dt * u, u - dt * (drag + fall)
+    x
+
+miss(v[d], target[d]) = sum{d} (throw(v) - target)^2
+
+aim(target[d]) → [d]
+    |step| = 200
+    fold step with v = for d. 5.0
+        v - 0.1 * grad{v}(miss)(v, target)
+
+# Moore's figure-eight orbit, with the starting point that Simó computed.
+main()
+    |i|   = 3
+    |d|   = 2
+    |row| = 13
+    |col| = 56
+    x     = for i d. (i - 1) * (0.97000436 if d == 0 else -0.24308753)
+    v0    = for d. -0.93240737 if d == 0 else -0.86473146
+    v     = for i. v0 if i == 1 else -v0 / 2
+    path  = simulate(x, v, 0.01)
+    pixel = for row col d. (col - 27.5) / 25 if d == 0 else (6 - row) / 15
+    apart = for row col t i. max{d} for d. abs(pixel - path) * (50 if d == 0 else 30)
+    orbit = min{t i} apart < 1
+    speed = aim(for d. 10 if d == 0 else 0)
+    hit   = throw(speed)
+    orbit, speed, hit

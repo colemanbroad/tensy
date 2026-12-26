@@ -74,7 +74,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 	meaning, note := "", ""
 	switch s.Kind {
 	case "function":
-		code, comment = f.shown[s.Name], f.function(s.Name).Doc
+		code, comment = f.shown[s.key()], f.function(s.key()).Doc
 		switch here := "\n# here: " + s.Type; {
 		case at == s.Def || s.Type == "":
 			code += f.legend(code, source, s.Def.File)
@@ -136,16 +136,16 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 			}
 		}
 	default:
-		code, note = s.Name+" : "+typ+f.legend(typ, source, at.File, s.Def.File), fmt.Sprintf("%s of `%s`", s.Kind, s.Owner)
+		code, note = s.Name+" : "+typ+f.legend(typ, source, at.File, s.Def.File), fmt.Sprintf("%s of `%s`", s.Kind, s.Owner[strings.LastIndex(s.Owner, " ")+1:])
 	}
 	parts := []string{"```tensy\n" + code + "\n```", meaning, note, comment, f.compiled(s, at, source)}
 	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "\n\n")
 }
 
-func (t *table) function(name string) *syntax.Func {
+func (t *table) function(key string) *syntax.Func {
 	for _, f := range t.files {
 		for _, fn := range f.Funcs {
-			if fn.ID == name {
+			if fn.Key() == key {
 				return fn
 			}
 		}
@@ -221,7 +221,7 @@ func (f *folder) outline(path string) []object {
 			add(r.Name, 23, last, "", fields)
 		}
 		for _, fn := range file.Funcs {
-			_, result, _ := strings.Cut(f.shown[fn.ID], ") → ")
+			_, result, _ := strings.Cut(f.shown[fn.Key()], ") → ")
 			add(fn.Name, 12, fn.Last, result, nil)
 		}
 	}
@@ -261,7 +261,7 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 	owner := ""
 	for i := line; i >= 0 && owner == ""; i-- {
 		if name := partial.FindString(strings.SplitN(strings.TrimPrefix(lines[i], "type ")+" ", "(", 2)[0]); name != "" && lines[i][0] != ' ' {
-			owner = name
+			owner = syntax.Name{Pos: syntax.Pos{File: path}, ID: name}.Key()
 		}
 	}
 	add := func(rank int, e entry, detail string) {
@@ -338,8 +338,10 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 	}
 	names(0, owner, "local", "parameter", "index")
 	names(1, path, "constant")
-	for name, text := range f.shown {
-		add(2, entry{name, "function", ""}, text)
+	for key, text := range f.shown {
+		if !strings.Contains(key, " ") { // main
+			add(2, entry{key, "function", ""}, text)
+		}
 	}
 	types(3)
 	for _, name := range slices.Concat(syntax.Reductions, compile.Builtins, []string{"grad", "value_and_grad"}) {

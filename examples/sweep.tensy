@@ -1,0 +1,22 @@
+# Trains the network of spiral.tensy with eight learning rates at once.
+# Run it with `tensy run sweep.tensy spiral.tensy`.
+
+index
+    r             # learning rate
+    c    : Class  # spiral
+    n             # point of a spiral
+    d             # horizontal or vertical coordinate
+    step          # step of the descent
+
+descend(p : Net, x[c n d], lr) → Net
+    |step| = 300
+    fold step with p = p
+        p - lr * grad{p}(loss)(p, x)
+
+sweep(p : Net, x[c n d], lr[r]) → [r] = for r. loss(descend(p, x, lr), x)
+
+main()
+    |r|   = 8
+    lr    = for r. 10^(r / 2 - 3)
+    after = sweep(start(), spirals(), lr)
+    lr, after
