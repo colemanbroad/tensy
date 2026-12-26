@@ -3,6 +3,7 @@
 (function_definition body: (_) @function.inside) @function.outer
 (function_definition value: (_) @function.inside) @function.outer
 (type_definition body: (_) @class.inside) @class.outer
+(index_definition body: (_) @class.inside) @class.outer
 
 (parameter) @parameter.inside @parameter.outer
 (loop_variable) @parameter.inside @parameter.outer

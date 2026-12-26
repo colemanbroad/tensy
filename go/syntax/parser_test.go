@@ -101,6 +101,20 @@ func TestExpressions(t *testing.T) {
 	}
 }
 
+// A letter speaks for its primes, and one tag can cover several letters.
+func TestIndices(t *testing.T) {
+	f := Parse("a", "index\n    c c0 : Channel  # feature\n    k\n\nf(x[c]) = x\n")
+	if len(f.Errors) > 0 || len(f.Funcs) != 1 {
+		t.Fatal(f.Errors)
+	}
+	for name, want := range map[string]string{"c": "Channel", "c'": "Channel", "c0\"": "Channel", "k'": "", "b": "missing"} {
+		x, ok := f.Index(name)
+		if got := x.Tag.ID; ok != (want != "missing") || ok && got != want {
+			t.Errorf("%s is %q, want %q", name, got, want)
+		}
+	}
+}
+
 // An error in one definition leaves the others usable, so an editor can still show them.
 func TestRecovery(t *testing.T) {
 	f := Parse("a", "# Adds.\nf(x) = x + 1\ng(x) = x +\nh(x)\n    y = )\n    y\ntype T\n    a : [i\ntype U\n    a b : [i]float\nk(x)\n    x\n")

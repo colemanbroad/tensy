@@ -1,5 +1,11 @@
 # Sliding windows over signals and images.
 
+index
+    p   : Position  # place along a signal
+    h w : Position  # row and column
+    k   : Offset    # place in a window
+    u v : Offset    # row and column in a window
+
 # Reads `size` consecutive samples centered at p.
 windows(x[p ...], size : int, fill) → [p k ...]
     |k| = size

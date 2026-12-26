@@ -6,6 +6,12 @@
 #
 # Uses stdlib.tensy: softmax, clamp.
 
+index
+    z y x      : Position  # voxel
+    p          : Position  # place along one axis
+    k kz ky kx : Offset    # place in a filter
+    lb                     # object
+
 |d| = 3  # z, y and x
 
 # One voxel. Only offsets and variances have a component axis.

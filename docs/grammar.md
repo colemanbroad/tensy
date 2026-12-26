@@ -40,6 +40,26 @@ ramp(n : int)
 A line such as `|j| = 3` or `eps = 1e-5` at the top of a file holds for that
 file. Functions and types can be used from every file that is compiled with it.
 
+### What an index means
+
+Short names need an explanation. An `index` block gives one for each letter of a
+file, and an editor shows it when you hover over the letter.
+
+```tensy
+index
+    b    : Batch     # example in the batch
+    p    : Position  # place along the signal
+    c c0 : Channel   # feature
+    k                # output class
+
+brightest(x[b p c]) → [b c] = max{p} x
+```
+
+`p'` and `p"` share the entry of `p`. The part after the colon is a tag, such as
+`Channel`. You choose the tags, and an index can do without one. Tags help calls
+to [match indices](#functions) and change nothing else. Two indices with the same
+tag are still different indices.
+
 ## Combining tensors
 
 Elementwise operators match indices by name. One side must have every index of
@@ -138,6 +158,19 @@ scores(x[b k]) = softmax{k}(x)
 
 Here `softmax(x)` could also mean `softmax{b}(x)`. You can always write the
 list. It helps when it tells the reader which axis a function works on.
+
+[Tags](#what-an-index-means) rule out matches that make no sense. If a function
+tags its index, only an index with the same tag or the same letter matches it.
+
+```tensy
+attend(x[b p c]) = attn(x, x{p → p'}, x{p → p'})
+```
+
+The standard library declares `attn(q[d ...], k[(s) d ...], v[(s) e ...])` and
+tags `d` and `e` as `Channel` and `s` as `Position`. So `d` and `e` are `c`, and
+`s` is `p'`. Without tags, `d` could also be `b`. Tags catch mistakes too:
+`conv(x, w)` is an error if `x` has only a `Batch` and a `Channel`, since `conv`
+needs a `Position`. A list can match any index.
 
 | In a signature | Meaning |
 | --- | --- |
@@ -355,8 +388,9 @@ saves every result under its name, for NumPy or for the next run.
 ## Syntax
 
 ```ebnf
-file      = (record | function | constant)*
+file      = (record | indices | function | constant)*
 record    = "type" NAME NEWLINE INDENT (NAME+ ":" type NEWLINE)+ DEDENT
+indices   = "index" NEWLINE INDENT (NAME+ [":" NAME] NEWLINE)+ DEDENT
 function  = NAME "(" [param ("," param)*] ")" ["→" type] ("=" values NEWLINE | body)
 constant  = length | assign
 param     = NAME [shape | ":" type]

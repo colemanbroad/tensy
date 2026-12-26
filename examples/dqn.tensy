@@ -3,6 +3,13 @@
 # Each step s writes one transition into slot s % |c| of the buffer, copies w
 # to the target network every ku steps, and takes one gradient step.
 
+index
+    m : Batch    # move in a batch
+    f : Channel  # entry of an observation
+    a            # action
+    c            # slot of the buffer
+    s            # training step
+
 gm = 0.99
 lr = 0.01
 ku = 4

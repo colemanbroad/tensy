@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"tensy/compile"
 	"tensy/examples"
 	"tensy/syntax"
 )
@@ -303,10 +304,19 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 		if sym.Def.File == syntax.Library {
 			return nil, nil // it has no file to open
 		}
+		if x := f.letters[at.File][syntax.Letter(sym.Name)]; x != nil && sym.Kind == "index" {
+			return location(x.Def), nil
+		}
 		return location(sym.Def), nil
 	case "textDocument/references", "textDocument/documentHighlight":
 		out := []object{}
-		for _, p := range sym.Refs {
+		refs := sym.Refs
+		if sym.Symbol == f.letters[at.File][sym.Name] {
+			for _, x := range f.links[sym.Symbol] {
+				refs = append(slices.Clone(refs), x.Refs...)
+			}
+		}
+		for _, p := range refs {
 			if p.File == syntax.Library {
 				continue
 			}
@@ -320,7 +330,7 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 	case "textDocument/prepareRename":
 		return object{"range": span(at), "placeholder": sym.Name}, nil
 	case "textDocument/rename":
-		return f.rename(sym.Symbol, m.Params.NewName)
+		return f.rename(sym.Symbol, m.Params.NewName, s.source)
 	}
 	return nil, nil
 }
@@ -340,8 +350,10 @@ func (s *server) source(path string) string {
 
 var identifier = regexp.MustCompile(`^\pL[\pL\pN_]*['"]*$`)
 
-func (f *folder) rename(s *Symbol, to string) (any, error) {
-	if !identifier.MatchString(to) || slices.Contains(reserved, to) {
+// rename changes every mention of a symbol. From an index block, it changes the letter in the whole file.
+func (f *folder) rename(s *Symbol, to string, source func(string) string) (any, error) {
+	letter := s == f.letters[s.Def.File][s.Name]
+	if !identifier.MatchString(to) || slices.Contains(reserved, to) || letter && to != syntax.Letter(to) {
 		return nil, fmt.Errorf("'%s' cannot be a name", to)
 	}
 	if len(f.report.Errors) > 0 {
@@ -349,18 +361,56 @@ func (f *folder) rename(s *Symbol, to string) (any, error) {
 	}
 	shared := func(x *Symbol) bool { return x.Owner == x.Def.File }
 	changes := map[string][]object{}
-	for _, s := range f.same(s) {
-		for _, x := range f.sites {
-			if x.Name == to && (x.Owner == s.Owner || shared(x.Symbol) || shared(s)) {
-				return nil, fmt.Errorf("'%s' is already used at %s", to, x.Def)
+	rows := map[string][]string{}
+	for _, file := range f.files {
+		rows[file.Path] = strings.Split(strings.ReplaceAll(source(file.Path), "\t", "    "), "\n") // as the lexer does
+	}
+	var edits []edit
+	for _, x := range f.same(s) {
+		name := to + strings.TrimPrefix(x.Name, s.Name) // p' follows p
+		declared := func(y *Symbol) bool { return y == f.letters[y.Def.File][y.Name] }
+		for _, y := range f.sites {
+			if y.Name == name && declared(y.Symbol) == declared(x) && (y.Owner == x.Owner || !declared(x) && (shared(y.Symbol) || shared(x))) {
+				return nil, fmt.Errorf("'%s' is already used at %s", name, y.Def)
 			}
 		}
-		for _, p := range s.Refs {
+		if old := f.tag(x.Def.File, x.Name); x.Kind == "index" && !(letter && x.Def.File == s.Def.File) && old != f.tag(x.Def.File, name) {
+			return nil, fmt.Errorf("'%s' and '%s' need the same tag in the index block of %s", x.Name, name, filepath.Base(x.Def.File))
+		}
+		for _, p := range x.Refs {
 			if p.File == syntax.Library {
-				return nil, fmt.Errorf("the standard library needs the name '%s'. List the indices of its calls, as in f{%s}(x), to use other names", s.Name, to)
+				return nil, fmt.Errorf("the standard library needs the name '%s'. List the indices of its calls, as in f{%s}(x), to use other names", x.Name, name)
 			}
-			changes[uriOf(p.File)] = append(changes[uriOf(p.File)], object{"range": span(p), "newText": to})
+			changes[uriOf(p.File)] = append(changes[uriOf(p.File)], object{"range": span(p), "newText": name})
+			edits = append(edits, edit{p, name})
 		}
 	}
+	// Some calls depend on names, so check the result.
+	slices.SortFunc(edits, func(a, b edit) int { return b.at.Col - a.at.Col })
+	for _, e := range edits {
+		row := []rune(rows[e.at.File][e.at.Line-1])
+		rows[e.at.File][e.at.Line-1] = string(row[:e.at.Col]) + e.text + string(row[e.at.End:])
+	}
+	var files []*syntax.File
+	for _, file := range f.files {
+		files = append(files, syntax.Parse(file.Path, strings.Join(rows[file.Path], "\n")))
+	}
+	if found := compile.Check(files).Errors; len(found) > 0 {
+		return nil, fmt.Errorf("the name '%s' would cause an error: %s", to, found[0])
+	}
 	return object{"changes": changes}, nil
+}
+
+type edit struct {
+	at   syntax.Pos
+	text string
+}
+
+// tag is what a file calls an index, or "".
+func (t *table) tag(file, index string) string {
+	x := t.letters[file][syntax.Letter(index)]
+	if x == nil {
+		return ""
+	}
+	return t.sites[x.Def].Type
 }

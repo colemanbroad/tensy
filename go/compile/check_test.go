@@ -41,6 +41,8 @@ func TestRejects(t *testing.T) {
 		{"f(x[b]) = sum{c} x", "1", "c"},
 		{"f(x[b], x[c]) = x", "1", "appears twice"},
 		{"f(x[b b]) = x", "1", "appears twice"},
+		{"index\n    b\n    c b : Batch\nf(x[b]) = x", "3", "'b' is already declared"},
+		{"index\n    b' : Batch\nf(x[b]) = x", "2", "declare it without primes"},
 		{"f(x[b]) = 1\nf(y) = 2", "2", "already defined"},
 		{"sum(x) = x", "1", "built in"},
 		{"exp(x) = x", "1", "built in"},
@@ -188,6 +190,44 @@ take(x[n ...], at : [...]&n) = x[n=at]
 		}
 		if strings.Join(got, " ") != want {
 			t.Errorf("%s\n  gives %v\n  want  %s", src, got, want)
+		}
+	}
+}
+
+// A tagged index of a function takes the same tag or the same letter, unless the call lists its indices.
+func TestTags(t *testing.T) {
+	const lib = `index
+    p s : Position
+    c d : Channel
+    n   # any index
+
+conv(x[p c ...], w[u c c']) = sum{u} x *c w
+attn(q[d ...], k[(s) d ...]) = sum{s} q *d k
+sq(x[n]) = sum{n} x^2
+`
+	const tags = "index\n    t : Position\n    b : Batch\n    f : Channel\n"
+	for _, c := range []struct{ src, want string }{
+		{"f(x[b c], w[u c h]) = conv(x, w)", "this could mean conv{b c u h}, but 'p' of conv is tagged Position and 'b' has no tag. Tag it, or"},
+		{tags + "f(x[b f], w[u f h]) = conv(x, w)", "this could mean conv{b f u h}, but 'p' of conv is tagged Position and 'b' is tagged Batch. Change a tag, or"},
+		{"f(x[b t c], w[u c h]) = conv(x, w)", "this could mean conv{b c u h}, but 'p' of conv is tagged Position and 'b' has no tag."},
+		{"f(x[b p' c], w[u c c']) = conv(x, w)", "conv{p' c u c'}"},
+		{tags + "f(x[b t f], w[u f f']) = conv(x, w)", "conv{t f u f'}"},
+		{tags + "f(x[b t f], y[b t' f]) = attn(x, y)", "attn{f t'}"},
+		{tags + "f(x[b t g f], y[b t' g' f]) = attn(x, y)", "this could mean attn{f (t' g')}, but 's' of attn is tagged Position and 'g'' has no tag."},
+		{"f(x[b c], w[u c c']) = conv{b c u c'}(x, w)", ""},
+		{tags + "f(x[t]) = sq(x)", "sq{t}"},
+		{"f(x[t]) = sq(x)", "sq{t}"},
+	} {
+		r := Check([]*syntax.File{syntax.Parse("lib", lib), syntax.Parse("a", c.src+"\n")})
+		got := ""
+		for _, call := range r.Calls {
+			got = call.List
+		}
+		if len(r.Errors) > 0 {
+			got = r.Errors[0].Msg
+		}
+		if !strings.HasPrefix(got, c.want) || c.want == "" && got != "" {
+			t.Errorf("%s\n  gives %s\n  want  %s", c.src, got, c.want)
 		}
 	}
 }

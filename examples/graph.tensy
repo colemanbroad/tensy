@@ -5,6 +5,13 @@
 # along edges. `sum{e} m * (ds == v)` adds up the messages that reach node v,
 # and compiles to one scatter over the edges.
 
+index
+    v : Node
+    e : Edge     # from node sr to node ds
+    m : Channel  # feature of a node
+    j : Channel  # feature of a message
+    k            # spatial coordinate
+
 # GCN (Kipf & Welling): sums normalized by degree, with a self-loop.
 gcn(x[v m], sr : [e]&v, ds : [e]&v, w[m m']) → [v m']
     dg = for v. 1 + sum{e} (ds == v)

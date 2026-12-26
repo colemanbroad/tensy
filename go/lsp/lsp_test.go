@@ -41,15 +41,23 @@ func TestRenameEverything(t *testing.T) {
 			rows[f.Path] = append(rows[f.Path], []rune(l))
 		}
 	}
+	name := func(s *Symbol) {
+		to := fmt.Sprintf("v%d", len(fresh))
+		for _, x := range tab.same(s) {
+			fresh[x] = to + strings.TrimPrefix(x.Name, s.Name)
+		}
+	}
+	for _, f := range files {
+		for _, x := range f.Indices {
+			name(tab.letters[f.Path][x.ID])
+		}
+	}
 	at := slices.Collect(maps.Keys(tab.sites))
 	slices.SortFunc(at, func(a, b syntax.Pos) int { return b.Col - a.Col }) // right to left
 	for _, p := range at {
 		s := tab.sites[p].Symbol
 		if fresh[s] == "" {
-			name := fmt.Sprintf("v%d", len(fresh))
-			for _, x := range tab.same(s) {
-				fresh[x] = name
-			}
+			name(s)
 		}
 		row := rows[p.File][p.Line-1]
 		if got := string(row[p.Col:p.End]); got != s.Name {
@@ -57,9 +65,29 @@ func TestRenameEverything(t *testing.T) {
 		}
 		rows[p.File][p.Line-1] = slices.Concat(row[:p.Col], []rune(fresh[s]), row[p.End:])
 	}
+	tags := map[string]string{}
+	for _, s := range tab.sites {
+		if s.Kind == "tag" {
+			tags[s.Name] = fresh[s.Symbol]
+		}
+	}
 	var renamed []*syntax.File
 	for _, f := range files {
 		var text []string
+		// A name that another file decided needs its tag here.
+		declared := map[string]bool{}
+		for _, x := range tab.letters[f.Path] {
+			declared[fresh[x]] = true
+		}
+		for _, fn := range f.Funcs {
+			for _, s := range tab.own[fn.ID] { // also those that only a call brings in
+				letter, tag := syntax.Letter(fresh[s]), tags[tab.tag(f.Path, s.Name)]
+				if letter != "" && tag != "" && !declared[letter] {
+					declared[letter] = true
+					text = append(text, "index", "    "+letter+" : "+tag)
+				}
+			}
+		}
 		for _, r := range rows[f.Path] {
 			text = append(text, string(r))
 		}
@@ -205,7 +233,7 @@ func TestEditor(t *testing.T) {
 		{"hover", "sq‸uare(w.b)", []string{"# here: square{o} → float"}},
 		{"hover", "w : La‸yer", []string{"type Layer", "k : [i o]float", "Weights of one layer."}},
 		{"hover", "‸v[o=t]", []string{"v : [o]float", "local of `loss`"}},
-		{"hover", "v[‸o=t]", []string{"o : index"}},
+		{"hover", "v[‸o=t]", []string{"index o", "First used on line 4."}},
 		{"hover", "sum{‸n} z", []string{"Index of `x : [n i]float`"}},
 		{"hover", "sum{‸j}", []string{"|j| = 3"}},
 		{"hover", "+ e‸ps", []string{"eps = 0.5", "eps : float"}},
@@ -284,6 +312,67 @@ func TestLibrary(t *testing.T) {
 	}
 	if got := c.open("a.tensy", "relu(x) = x\n"); !strings.Contains(got, "already defined at stdlib.tensy") {
 		t.Error(got)
+	}
+}
+
+const letters = `index
+    b   : Batch     # example
+    p   : Position  # place
+    c m : Channel   # feature
+    k   # class
+
+pool(x[b p c]) → [b p' c]
+    |p'| = |p| // 2
+    for p'. x[p=2 * p']
+
+self(x[b p c], w[c k]) = attn(x, x{p → p'}, x{p → p'}) *c w
+`
+
+// An index block explains its letters everywhere in the file.
+func TestIndices(t *testing.T) {
+	c := start(t, nil)
+	if got := c.open("a.tensy", letters); got != "[]" {
+		t.Fatal(got)
+	}
+	for _, x := range []struct {
+		method, mark, to string
+		want             []string
+	}{
+		{"hover", "|‸p'| =", "", []string{"index p' : Position\n|p'| = |p| // 2", "\n\nplace"}},
+		{"hover", "[b p ‸c], w", "", []string{"index c : Channel", "\n\nfeature", "Index of `x : [b p c]`"}},
+		{"hover", "w[c ‸k]", "", []string{"index k\n", "\n\nclass"}},
+		{"hover", "‸c m :", "", []string{"index c : Channel", "\n\nfeature"}},
+		{"hover", ": Chan‸nel", "", []string{"tag Channel", "Tag of `c`, `m`."}},
+		{"hover", "at‸tn(", "", []string{"# here: attn{c p' c} →"}},
+		{"definition", "for ‸p'.", "", []string{`"line":2`}},
+		{"references", "‸k   #", "", []string{`"line":10`}},
+		{"rename", "w[c ‸k]", "q", []string{"newText"}},
+		{"rename", "x[b p ‸c], w", "m", []string{"newText"}},
+		{"rename", "x[b p ‸c], w", "q", []string{"'c' and 'q' need the same tag in the index block of a.tensy"}},
+		{"rename", "‸p   : P", "t", []string{`"character":4,"line":2`, `"character":5,"line":7`, `"newText":"t'"`}},
+		{"rename", "‸p   : P", "t'", []string{"cannot be a name"}},
+		{"rename", "‸p   : P", "b", []string{"already used"}},
+		{"rename", "‸Batch", "Example", []string{"newText"}},
+	} {
+		got := c.ask(x.method, "a.tensy", letters, x.mark, object{"newName": x.to, "context": object{"includeDeclaration": true}})
+		for _, w := range x.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s at %s gave\n%s\nwithout %s", x.method, x.mark, got, w)
+			}
+		}
+	}
+	for mark, want := range map[string][]string{"    q : ‸": {`"Position"`, `"Batch"`}, "x[b p c‸": {`"c"`, "Channel index"}} {
+		text := strings.Replace(letters, "    k   # class", "    q : ", 1)
+		if strings.HasPrefix(mark, "x") {
+			text = letters
+		}
+		c.open("a.tensy", text)
+		got := c.ask("completion", "a.tensy", text, mark)
+		for _, w := range want {
+			if !strings.Contains(got, w) || strings.Contains(got, `"dense"`) {
+				t.Errorf("%s gave %s without %s", mark, got, w)
+			}
+		}
 	}
 }
 

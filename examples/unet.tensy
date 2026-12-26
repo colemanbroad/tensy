@@ -4,6 +4,13 @@
 # Four steps down (2x max pool, two convolutions), four steps up
 # (2x upsampling, skip connection, two convolutions) and a linear output.
 
+index
+    b    : Batch     # example in the batch
+    p    : Position  # place in the signal
+    c c0 : Channel   # feature
+    u    : Offset    # place in the kernel
+    k    : Class     # output class
+
 |r| = 2  # each step up doubles the resolution
 
 # ---- weights ----
@@ -41,7 +48,7 @@ type UnetLevel
 unet_level(x[b p c0], w : DConvW) → [b]UnetLevel = UnetLevel(data=dconv{→ b p c}(x, w))
 
 unet_down(x : [b]UnetLevel, k : DConvW) → [b]UnetLevel
-    unet_level{b p' c}(maxpool(x.data), k)
+    unet_level(maxpool(x.data), k)
 
 unet_up(x : [b]UnetLevel, skip : [b]UnetLevel, k : UnetUpW) → [b]UnetLevel
     t    = upconv(x.data, k.wt) + k.bt

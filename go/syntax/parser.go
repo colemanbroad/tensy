@@ -64,6 +64,8 @@ func (p *parser) top(doc func(int) string) {
 		r := p.record()
 		r.Doc = doc(t.Line)
 		p.file.Records = append(p.file.Records, r)
+	case t.Text == "index":
+		p.indices()
 	case t.Kind == "name" && p.toks[p.at+1].Text == "(":
 		fn := p.function()
 		fn.Doc = doc(t.Line)
@@ -71,7 +73,7 @@ func (p *parser) top(doc func(int) string) {
 	default:
 		s := p.statement()
 		if _, ok := s.(*Assert); ok || s == nil {
-			p.fail(t, "expected a function, a type or a constant")
+			p.fail(t, "expected a function, a type, a constant or an index block")
 		}
 		p.file.Consts = append(p.file.Consts, s)
 	}
@@ -164,6 +166,32 @@ func (p *parser) record() *Record {
 	}
 	p.next()
 	return r
+}
+
+// indices reads what each letter means, as in `c c0 : Channel`.
+func (p *parser) indices() {
+	p.expect("index")
+	p.kind("line", "a new line and indented names")
+	p.kind("indent", "indented names")
+	for p.peek().Kind != "dedent" {
+		first := len(p.file.Indices)
+		for first == len(p.file.Indices) || p.peek().Kind == "name" {
+			t := p.peek()
+			n := p.name("the name of an index")
+			if n.ID != Letter(n.ID) {
+				p.fail(t, "%s means the same as %s, so declare it without primes", n.ID, Letter(n.ID))
+			}
+			p.file.Indices = append(p.file.Indices, Index{Name: n})
+		}
+		if p.accept(":") {
+			tag := p.name("a tag such as Channel")
+			for i := first; i < len(p.file.Indices); i++ {
+				p.file.Indices[i].Tag = tag
+			}
+		}
+		p.kind("line", "end of line")
+	}
+	p.next()
 }
 
 func (p *parser) typ() *Type {

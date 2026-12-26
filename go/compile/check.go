@@ -382,6 +382,11 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 		}
 	}
 	for _, f := range files {
+		for i, x := range f.Indices {
+			if old, _ := f.Index(x.ID); old.Pos != f.Indices[i].Pos {
+				fail(x.Pos, "index '%s' is already declared at %s", x.ID, old.Pos)
+			}
+		}
 		for _, r := range f.Records {
 			global(r.Name)
 			seen := map[string]bool{}

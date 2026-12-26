@@ -20,6 +20,7 @@ type row struct {
 	indent  int
 	split   int    // where = or : splits the code, or -1
 	op      string // = in bodies and : in types
+	bare    bool   // an index without a tag, which has no :
 }
 
 func width(s string) int { return len([]rune(s)) }
@@ -76,7 +77,7 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 		if first == "" {
 			first, r.indent = t.Text, t.Col
 			if r.indent == 0 {
-				*fields = first == "type"
+				*fields = first == "type" || first == "index"
 			}
 			if *fields {
 				r.op = ":"
@@ -106,7 +107,10 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 		}
 		r.code += spelled
 	}
-	if found != 1 || call || slices.Contains([]string{"assert", "type", "for", "scan"}, first) {
+	if *fields && found == 0 && r.indent > 0 && first != "" {
+		r.split, r.bare = width(r.code), true
+	}
+	if found != 1 && !r.bare || call || slices.Contains([]string{"assert", "type", "index", "for", "scan"}, first) {
 		r.split = -1
 	}
 	return r
@@ -122,9 +126,12 @@ func align(rows []*row) {
 		left = max(left, width(strings.TrimRight(string([]rune(r.code)[:r.split]), " ")))
 	}
 	for _, r := range rows {
-		code := []rune(r.code)
-		name, value := strings.TrimRight(string(code[:r.split]), " "), strings.TrimSpace(string(code[r.split+1:]))
-		r.code = strings.TrimRight(name+strings.Repeat(" ", left-width(name))+" "+r.op+" "+value, " ")
+		if code := []rune(r.code); r.bare {
+			r.code = strings.TrimRight(r.code, " ")
+		} else {
+			name, value := strings.TrimRight(string(code[:r.split]), " "), strings.TrimSpace(string(code[r.split+1:]))
+			r.code = strings.TrimRight(name+strings.Repeat(" ", left-width(name))+" "+r.op+" "+value, " ")
+		}
 		if r.comment != "" {
 			comments++
 			long = max(long, width(r.code))
@@ -169,6 +176,12 @@ func Lint(f *syntax.File) []string {
 		}
 	}
 	assigned(f.Consts)
+	for _, x := range f.Indices {
+		check("index", x.Name, false)
+		if x.Tag.ID != "" {
+			check("tag", x.Tag, true)
+		}
+	}
 	for _, r := range f.Records {
 		check("type", r.Name, true)
 		params("field", r.Fields)

@@ -2,6 +2,12 @@
 # Uses triangle_geometry from poisson.tensy on the reference mesh.
 # y holds the current positions. Every triangle must keep its orientation (det > 0).
 
+index
+    v : Vertex
+    e : Triangle
+    a  # corner of a triangle
+    d  # Cartesian component
+
 |d|  = 2
 |d'| = 2
 

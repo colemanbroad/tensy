@@ -7,6 +7,22 @@
 # origins, and struct-token noise. The teacher tw is the student's EMA.
 # Both losses stop gradients at the targets. For zero momentum pass w.core as tw.
 
+index
+    b        : Batch     # example in the batch
+    vz vy vx : Position  # voxel
+    gz gy gx : Position  # patch in the grid
+    tok      : Position  # patch token
+    reg      : Position  # register token
+    ch       : Channel   # channel of a volume
+    dim      : Channel   # feature of a token
+    hid      : Channel   # hidden unit of a head
+    bot      : Channel   # feature compared with the prototypes
+    sdim     : Channel   # feature of a struct embedding
+    proto    : Class     # prototype
+    l        : Layer     # encoder block
+    tgt      : Layer     # layer with a global loss
+    str      : Layer     # layer with a struct loss
+
 tp = 0.1     # temperature
 wv = 0.2     # w_vis
 wk = 0.8     # w_masked

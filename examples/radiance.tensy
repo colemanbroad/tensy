@@ -1,5 +1,17 @@
 # Volume rendering of Gaussian splats and of a small neural radiance field.
 
+index
+    p   : Position  # pixel
+    t               # sample or splat, from near to far
+    g               # point
+    c   : Channel   # red, green or blue
+    d               # coordinate in the image or in a lattice cell
+    xyz             # world coordinate
+    a               # corner of a lattice cell
+    v   : Vertex    # lattice vertex
+    f   : Channel   # learned feature
+    m   : Channel   # hidden unit
+
 # Orthographic camera. The rows of basis are down and right in world space.
 project_points(point[g xyz], basis[d xyz]) → [g d] = point *xyz basis
 

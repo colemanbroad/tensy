@@ -1,5 +1,9 @@
 # Counts how many steps each point of the complex plane stays within radius 2.
 
+index
+    y x : Position  # row and column
+    t               # step
+
 |t| = 100
 
 mandelbrot(cr[x], ci[y]) → [y x]int

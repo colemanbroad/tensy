@@ -5,6 +5,11 @@
 # 1 0 1     1 0 3     1 0 3      1 0 3
 # 1 1 0     4 5 0     1 4 0      1 1 0
 
+index
+    p     : Position  # place along one axis
+    z h w : Position  # slice, row and column
+    i                 # step
+
 smaller(a[...], b[...]) = a if a < b else b
 
 # Along p, accept only smaller positive labels. A zero center stays zero.

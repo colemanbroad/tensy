@@ -6,6 +6,22 @@
 # and 10 feed the skip paths. The last layer starts the decoder.
 # The encoder uses [b tok dim]. Each decoder level has its own [p c].
 
+index
+    b          : Batch     # example in the batch
+    p          : Position  # place in the signal or in a feature map
+    tok        : Position  # token
+    ch         : Channel   # channel of the signal
+    dim        : Channel   # feature of a token
+    c c2 c3 c4 : Channel   # feature of a map
+    join       : Channel   # feature of two maps side by side
+    d          : Channel   # feature inside one head
+    f          : Channel   # hidden unit of the MLP
+    h          : Head      # attention head
+    l          : Layer     # transformer block
+    patch      : Offset    # place in a patch
+    u          : Offset    # place in the kernel
+    k          : Class     # output class
+
 |j|     = 3   # query, key and value
 |patch| = 16  # patch size
 |r|     = 2   # each step up doubles the resolution
@@ -72,7 +88,7 @@ vitblock(x[tok dim ...], k : VitBlockW)
     r + vitmlp(layernorm(r, k.gb, k.sb, 1e-5), k.wa, k.ba, k.wb, k.bb)
 
 vit_enc(x[b p ch], w : VitW) → [l b tok dim]float
-    scan l with x = patchify{p ch patch dim → tok dim}(x, w.we) + w.be + w.pe
+    scan l with x = patchify{→ tok dim}(x, w.we) + w.be + w.pe
         vitblock(x, w.bl[l=l])
 
 # ---- decoder blocks ----
@@ -91,16 +107,16 @@ type FeatureMap
     data : [p c]float
 
 unetr_project(x[b tok dim], wt[r dim c]) → [b]FeatureMap
-    FeatureMap(data=upconv{tok dim r c → p c}(x, wt))
+    FeatureMap(data=upconv{→ p c}(x, wt))
 
 unetr_step(x : [b]FeatureMap, w : StepW) → [b]FeatureMap
     fine = upconv(x.data, w.wt)
-    FeatureMap(data=res{b p' c' → b p c}(fine, w.k))
+    FeatureMap(data=res{→ b p c}(fine, w.k))
 
 unetr_up(x : [b]FeatureMap, skip : [b]FeatureMap, w : UnetrUpW) → [b]FeatureMap
     fine = upconv(x.data, w.wt)
     both = concat{→ join}(fine, skip.data{p c → p' c"})
-    FeatureMap(data=resp{b p' join → b p c}(both, w.k))
+    FeatureMap(data=resp{→ b p c}(both, w.k))
 
 unetr(x[b p ch], w : UNetRW) → [b p k]float
     z      = vit_enc(x, w.vt)

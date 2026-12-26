@@ -113,25 +113,30 @@ y = self.out(y.transpose(1, 2).contiguous().view(B, T, C))
 Here it is in Tensy, weights included.
 
 ```tensy
-attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
+attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     z    = x *dim qkv
     q    = z[j=0]
     k    = z[j=1]{t → s}
     v    = z[j=2]{t → s}
     mask = for t s. s ≤ t
     a    = softmax{s}(q *d k / sqrt(|d|) if mask else -inf)
-    a *s v *{h d} out
+    a *s v *{head d} out
 ```
 
 Each query `t` scores every key `s`, and the mask hides the future. `|d|` is
 the length of `d`. Nothing gets transposed, because no axis has a position to be
-in. The batch `b` appears only in the signature. The heads `h` come along on
+in. The batch `b` appears only in the signature. The heads come along on
 their own until the last line sums them away.
 
 The [standard library](examples/stdlib.tensy) has a version that works along any
 axis. Here a video model attends over time, then over every pixel of a frame.
 
 ```tensy
+index
+    b     : Batch     # clip
+    t h w : Position  # frame, row and column
+    d     : Channel   # feature
+
 video_block(x[b t h w d]) → [b t h w d]
     y = x + attn(x, x{t → s}, x{t → s})
     y + attn(y, y{h w → h' w'}, y{h w → h' w'})
@@ -140,6 +145,10 @@ video_block(x[b t h w d]) → [b t h w d]
 In PyTorch you'd fold the other axes into the batch, attend, unfold, and do it
 again for the next axis. Here the braces say which axes to attend over, and the
 rest pass through.
+
+The `index` block says what the letters mean. Your editor shows it when you hover
+over one, and the compiler uses it too. `attn` attends over a `Position` and
+compares `Channel`s, which rules out most mix-ups.
 
 ## Four norms, one function
 
@@ -220,7 +229,7 @@ scores.tensy:3:16: 'x' of softmax needs index 'd', but this is [i]float
 ```
 
 You get the same messages [in your editor](tree-sitter-tensy/README.md),
-along with the shape of any variable you hover over.
+along with the shape of any variable and the meaning of any index you hover over.
 
 ## What you already know, by name
 

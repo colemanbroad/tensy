@@ -2,6 +2,16 @@
 # the student's log probabilities between both KL terms and the global loss.
 # Uses stdlib.tensy, vit3d.tensy and jem.tensy.
 
+index
+    b        : Batch     # example in the batch
+    gz gy gx : Position  # patch in the grid
+    reg      : Position  # register token
+    dim      : Channel   # feature of a token
+    proto    : Class     # prototype
+    l        : Layer     # encoder block
+    tgt      : Layer     # layer with a global loss
+    str      : Layer     # layer with a struct loss
+
 target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]HeadW)
     for tgt. jemhead(layerat(layers, stream), heads)
 

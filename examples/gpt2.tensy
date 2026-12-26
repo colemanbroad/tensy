@@ -4,6 +4,17 @@
 # Learned position embeddings, LayerNorm with shift, bias on every
 # projection, tanh GELU, weight-tied output head, and AdamW.
 
+index
+    b   : Batch     # text in the batch
+    pos : Position  # token of a text
+    vo              # entry of the vocabulary
+    dim : Channel   # feature of a token
+    f   : Channel   # hidden unit of the MLP
+    c   : Channel   # feature inside one head
+    h   : Head      # attention head
+    l   : Layer     # transformer block
+    s               # training step
+
 |j| = 3  # query, key and value
 
 lr = 1e-4
@@ -46,7 +57,7 @@ gptattn(x[pos dim ...], p : AttnW)
     k  = z[j=1]{pos → pos'}
     v  = z[j=2]{pos → pos'}
     mk = for pos pos'. pos' ≤ pos
-    attn_masked{c pos' c}(z[j=0], k, v, mk) *{h c} p.u + p.bu
+    attn_masked(z[j=0], k, v, mk) *{h c} p.u + p.bu
 
 gptmlp(x[dim ...], p : GptMlpW) = gelutanh(x *dim p.wa + p.ba) *f p.wb + p.bb
 

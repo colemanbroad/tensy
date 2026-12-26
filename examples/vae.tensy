@@ -3,6 +3,12 @@
 #
 # The random numbers ep are an input, so the loss is a plain function.
 
+index
+    b : Batch     # example in the batch
+    p : Position  # pixel
+    k : Channel   # hidden unit
+    q : Channel   # entry of the latent code
+
 softplus(x[...]) = relu(x) + log(1 + exp(-abs(x)))
 
 type VaeW

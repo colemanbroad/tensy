@@ -3,6 +3,12 @@
 #
 # lengths[b] counts the real steps of sequence b. `t < lengths` marks them.
 
+index
+    b : Batch     # sequence
+    t : Position  # time step
+    d : Channel   # feature of a step
+    h : Channel   # entry of the state
+
 masked_mean(x[b t d], lengths : [b]int) → [b d]
     (sum{t} (x if t < lengths else 0)) / lengths
 

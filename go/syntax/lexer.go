@@ -14,7 +14,7 @@ type Token struct {
 	Space      bool // whitespace before it
 }
 
-var Keywords = []string{"if", "else", "assert", "type", "for", "scan", "with", "and", "or", "not"}
+var Keywords = []string{"if", "else", "assert", "type", "index", "for", "scan", "with", "and", "or", "not"}
 
 var spellings = map[string]string{"≤": "<=", "≥": ">=", "≠": "!=", "→": "->"}
 

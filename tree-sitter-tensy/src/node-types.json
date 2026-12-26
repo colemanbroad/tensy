@@ -1377,6 +1377,63 @@
     }
   },
   {
+    "type": "index_body",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "index_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "index_declaration",
+    "named": true,
+    "fields": {
+      "tag": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "index",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "index_definition",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "index_body",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "index_list",
     "named": true,
     "fields": {},
@@ -2511,6 +2568,10 @@
           "named": true
         },
         {
+          "type": "index_definition",
+          "named": true
+        },
+        {
           "type": "length_statement",
           "named": true
         },
@@ -2927,6 +2988,10 @@
   },
   {
     "type": "if",
+    "named": false
+  },
+  {
+    "type": "index",
     "named": false
   },
   {

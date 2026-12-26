@@ -1,8 +1,14 @@
 # Gaussian mixture fitted by expectation maximization, with diagonal or full covariance.
 # Uses stdlib.tensy: softmax, lse, cholesky, tril_solve.
 #
-# Samples n, components k, features d. `for n k.` pairs every sample with
-# every component, so the densities only mention d.
+# `for n k.` pairs every sample with every component, so the densities only
+# mention d.
+
+index
+    n : Batch    # sample
+    k            # component of the mixture
+    d : Channel  # feature
+    i            # step
 
 # ---- diagonal covariance ----
 

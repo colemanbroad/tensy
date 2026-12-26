@@ -21,6 +21,29 @@ eps = 1e-5
   (assignment (target (identifier)) (number)))
 
 ==================
+What the letters mean
+==================
+
+index
+    c c0 : Channel  # feature
+    k               # class
+
+f(x[c]) = x
+
+---
+
+(source_file
+  (index_definition
+    (index_body
+      (index_declaration (index) (index) (identifier))
+      (comment)
+      (index_declaration (index))
+      (comment)))
+  (function_definition (identifier)
+    (parameter_list (parameter (identifier) (type (shape (index)))))
+    (identifier)))
+
+==================
 Signature with groups and extra indices
 ==================
 

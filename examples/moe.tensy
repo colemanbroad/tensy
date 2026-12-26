@@ -4,6 +4,15 @@
 #   moe_gather    reads the weights of each token's experts
 #   moe_capacity  packs tokens into |c| places per expert (Switch, GShard)
 
+index
+    n : Batch    # token
+    m : Channel  # feature of a token
+    f : Channel  # hidden unit of an expert
+    e : Expert
+    r            # rank of an expert for its token
+    c            # place in an expert's batch
+    t            # pick of any token, in order
+
 type MoeW
     wr       : [e m]float    # router
     wg wu wd : [e m f]float  # gate, up and down projections of each expert

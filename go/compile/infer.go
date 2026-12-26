@@ -8,7 +8,8 @@ import (
 )
 
 // infer finds the indices for a call that does not list them. The signature allows some
-// mappings. If there are several, a name that can stay matched does. One must be left.
+// mappings, and tags rule some out. If there are several, a name that can stay matched
+// does. One must be left.
 // Only names in the source count, so every caller of a function gets the same mapping.
 func (s *scope) infer(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, args []*Val) [][]string {
 	has := make([][]string, len(args))
@@ -59,6 +60,17 @@ func (s *scope) infer(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, args 
 	if len(found) == 0 {
 		return same // which reports the index that is missing
 	}
+	wrong := func(pick [][]string) [][2]string { return s.unlike(e, f, slots, pick) }
+	closest := slices.MinFunc(found, func(a, b [][]string) int { return len(wrong(a)) - len(wrong(b)) })
+	if bad := wrong(closest); len(bad) > 0 {
+		slot, a := bad[0][0], bad[0][1]
+		has := "has no tag. Tag it"
+		if tag := s.tag(e.File, a); tag != "" {
+			has = "is tagged " + tag + ". Change a tag"
+		}
+		s.fail(e.Pos, "this could mean %s, but '%s' of %s is tagged %s and '%s' %s, or list the indices", listing(f, closest), slot, f.ID, s.tag(f.File, slot), a, has)
+	}
+	found = slices.DeleteFunc(found, func(pick [][]string) bool { return len(wrong(pick)) > 0 })
 	// better tells whether a keeps every name that b keeps, and more.
 	better := func(a, b [][]string) bool {
 		more := false
@@ -90,6 +102,26 @@ func (s *scope) infer(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, args 
 		s.report.Calls[e] = call
 	}
 	return best[0]
+}
+
+// unlike lists each index of f with one for it that its tag rules out. A tagged index
+// takes the same tag or the same letter.
+func (s *scope) unlike(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, pick [][]string) (out [][2]string) {
+	for i, slot := range slots {
+		tag := s.tag(f.File, slot.Name)
+		for _, a := range pick[i] {
+			if a = plain(a); tag != "" && tag != s.tag(e.File, a) && syntax.Letter(a) != syntax.Letter(slot.Name) {
+				out = append(out, [2]string{slot.Name, a})
+			}
+		}
+	}
+	return out
+}
+
+// tag is what a file calls an index, or "".
+func (s *scope) tag(file, index string) string {
+	x, _ := s.files[file].Index(index)
+	return x.Tag.ID
 }
 
 // fits tells whether a call may pass the indices pick[i] for slots[i].

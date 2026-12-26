@@ -25,7 +25,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 	if e, ok := lookup(f.known[s.Owner], s.Name); ok && typ == "" {
 		typ = e.typ
 	}
-	note := ""
+	meaning, note := "", ""
 	switch s.Kind {
 	case "function":
 		code, comment = f.shown[s.Name], f.function(s.Name).Doc
@@ -48,10 +48,31 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		if typ != "" {
 			note = "`" + s.Name + " : " + typ + "`"
 		}
+	case "tag":
+		code, comment = "tag "+s.Name, ""
+		var tagged []string
+		for _, file := range f.files {
+			for _, x := range file.Indices {
+				if x.Tag.ID == s.Name && file.Path == at.File {
+					tagged = append(tagged, "`"+x.ID+"`")
+				}
+			}
+		}
+		note = "Tag of " + strings.Join(tagged, ", ") + "."
 	case "index":
-		if !strings.HasPrefix(code, "|"+s.Name+"|") {
-			code, comment = s.Name+" : index", ""
+		index := "index " + s.Name
+		if typ != "" {
+			index += " : " + typ
+		}
+		if strings.HasPrefix(code, "|"+s.Name+"|") {
+			code = index + "\n" + code
+		} else {
+			code, comment = index, ""
 			note = fmt.Sprintf("First used on line %d.", s.Def.Line)
+		}
+		if x := f.letters[at.File][syntax.Letter(s.Name)]; x != nil {
+			_, meaning, _ = strings.Cut(strings.Split(source(at.File), "\n")[x.Def.Line-1], "#")
+			note = ""
 		}
 		if fn := f.function(s.Owner); fn != nil {
 			for _, p := range fn.Params {
@@ -64,7 +85,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 	default:
 		code, note = s.Name+" : "+typ, fmt.Sprintf("%s of `%s`", s.Kind, s.Owner)
 	}
-	parts := []string{"```tensy\n" + code + "\n```", note, comment, f.compiled(s, at, source)}
+	parts := []string{"```tensy\n" + code + "\n```", strings.TrimSpace(meaning), note, comment, f.compiled(s, at, source)}
 	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "\n\n")
 }
 
@@ -169,7 +190,7 @@ var (
 	partial  = regexp.MustCompile(`[\pL\pN_]*['"]*$`)
 	chain    = regexp.MustCompile(`(\pL[\pL\pN_'"]*(?:\.\pL[\pL\pN_'"]*)*)$`)
 	typeNext = regexp.MustCompile(`(:|->|→)\s*(\[[^\]]*\])?\s*$`)
-	kinds    = map[string]int{"function": 3, "field": 5, "local": 6, "parameter": 6, "keyword": 14, "constant": 21, "type": 23, "index": 25}
+	kinds    = map[string]int{"function": 3, "field": 5, "local": 6, "parameter": 6, "keyword": 14, "constant": 21, "type": 23, "index": 25, "tag": 20}
 )
 
 // complete works from the text before the cursor and the last definitions that parsed.
@@ -244,6 +265,16 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 				add(rank, entry{name, "type", ""}, "type")
 			}
 		}
+	}
+	top := line
+	for top > 0 && strings.HasPrefix(lines[top]+" ", " ") {
+		top--
+	}
+	if strings.HasPrefix(lines[top], "index") {
+		if typeNext.MatchString(before) {
+			names(0, "", "tag")
+		}
+		return out
 	}
 	if typeNext.MatchString(before) {
 		for _, t := range []string{"float", "int", "bool"} {

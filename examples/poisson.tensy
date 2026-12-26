@@ -1,6 +1,11 @@
 # Linear triangular elements for -Δu = source with prescribed boundary values.
-# v = vertex, e = triangle, a = local corner, d = Cartesian component.
 # Use nondegenerate triangles and fix at least one vertex per connected component.
+
+index
+    v : Vertex
+    e : Triangle
+    a  # corner of a triangle
+    d  # Cartesian component
 
 |a| = 3
 |d| = 2

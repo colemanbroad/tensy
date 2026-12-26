@@ -298,7 +298,7 @@ activations(x[i]) → Curves
 
   // ---- Tensy Syntax Highlighting ----
   const KEYWORDS = new Set([
-    'for', 'scan', 'with', 'type', 'if', 'else', 'assert', 'not', 'and', 'or', 'true', 'false', 'sum', 'mean', 'max', 'min', 'prod',
+    'for', 'scan', 'with', 'type', 'index', 'if', 'else', 'assert', 'not', 'and', 'or', 'true', 'false', 'sum', 'mean', 'max', 'min', 'prod',
     'any', 'all', 'argmax', 'argmin', 'argsort', 'grad', 'value_and_grad', 'stopgrad',
   ]);
   const TYPES = new Set(['float', 'int', 'bool']);

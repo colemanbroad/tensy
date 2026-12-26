@@ -12,7 +12,7 @@ import (
 
 // Symbol is one named thing and every place that mentions it.
 type Symbol struct {
-	Name, Kind string // function, type, field, parameter, local, constant or index
+	Name, Kind string // function, type, field, parameter, local, constant, index or tag
 	Owner      string // the function or type around it, else the file
 	Def        syntax.Pos
 	Refs       []syntax.Pos // includes Def
@@ -33,7 +33,8 @@ type table struct {
 	members map[string]*Symbol            // f.x for parameters and fields
 	own     map[string]map[string]*Symbol // the indices of each function, type and file
 	reads   []use
-	links   map[*Symbol][]*Symbol // indices that match by name
+	links   map[*Symbol][]*Symbol         // indices that match by name
+	letters map[string]map[string]*Symbol // what the index blocks of each file declare
 }
 
 // use says that a function uses something of this type from another function, type or file.
@@ -41,7 +42,7 @@ type use struct{ owner, from, typ string }
 
 func newTable(files []*syntax.File) *table {
 	t := &table{files, compile.Check(files), map[syntax.Pos]site{}, map[string]*Symbol{}, map[string]*Symbol{},
-		map[string]map[string]*Symbol{}, nil, map[*Symbol][]*Symbol{}}
+		map[string]map[string]*Symbol{}, nil, map[*Symbol][]*Symbol{}, map[string]map[string]*Symbol{}}
 	declare := func(kind, member string, n syntax.Name, params []syntax.Param) {
 		t.globals[n.ID] = t.define(n, kind, n.File, "")
 		for _, p := range params {
@@ -52,7 +53,20 @@ func newTable(files []*syntax.File) *table {
 			t.members[n.ID+"."+p.ID] = t.define(p.Name, member, n.ID, typ)
 		}
 	}
+	tags := map[string]*Symbol{}
 	for _, f := range files {
+		t.letters[f.Path] = map[string]*Symbol{}
+		for _, x := range f.Indices {
+			t.letters[f.Path][x.ID] = t.define(x.Name, "index", f.Path, x.Tag.ID)
+			if _, seen := t.sites[x.Tag.Pos]; x.Tag.ID == "" || seen {
+				continue
+			}
+			if s := tags[x.Tag.ID]; s != nil {
+				t.mention(x.Tag.Pos, site{Symbol: s})
+			} else {
+				tags[x.Tag.ID] = t.define(x.Tag, "tag", "", "")
+			}
+		}
 		for _, fn := range f.Funcs {
 			declare("function", "parameter", fn.Name, fn.Params)
 		}
@@ -75,6 +89,14 @@ func newTable(files []*syntax.File) *table {
 		t.indices(f)
 	}
 	t.link()
+	// A declaration leads to every use of its letter in the file, but not back.
+	for path, declared := range t.letters {
+		for _, s := range t.sites {
+			if x := declared[syntax.Letter(s.Name)]; x != nil && s.Kind == "index" && s.Def.File == path && s.Symbol != x && !slices.Contains(t.links[x], s.Symbol) {
+				t.links[x] = append(t.links[x], s.Symbol)
+			}
+		}
+	}
 	return t
 }
 
@@ -358,7 +380,8 @@ func (t *table) indices(f *syntax.File) {
 			if sets(i) {
 				s.Def = n.Pos
 			}
-			t.mention(n.Pos, site{Symbol: s})
+			x, _ := f.Index(n.ID)
+			t.mention(n.Pos, site{s, x.Tag.ID})
 		}
 	}
 }

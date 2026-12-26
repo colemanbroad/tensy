@@ -6,6 +6,18 @@
 #              and → renames the indices of the result
 #   x *d y     sum over d of x * y
 
+index
+    i j k             # any index
+    p     : Position  # place along a signal
+    z h w : Position  # slice, row and column
+    s     : Position  # entry that attention reads
+    c     : Channel   # feature
+    d     : Channel   # feature that queries and keys share
+    e     : Channel   # feature of the values
+    m     : Channel   # feature of an embedding
+    u     : Offset    # place in a kernel
+    r     : Offset    # place in a window
+
 # ---- activations ----
 
 relu(x[...]) = x if x > 0 else 0
@@ -113,9 +125,9 @@ smallest(x[i ...], k : int) → [i' ...]&i
     order = argsort{i} x
     for i'. order[i=i']
 
-concat(x[p ...], y[p' ...]) → [p" ...]
-    |p"| = |p| + |p'|
-    for p". x[p=p"] if p" < |p| else y[p'=p" - |p|]
+concat(x[i ...], y[i' ...]) → [i" ...]
+    |i"| = |i| + |i'|
+    for i". x[i=i"] if i" < |i| else y[i'=i" - |i|]
 
 # Moving average of tensors or records.
 ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
@@ -135,7 +147,7 @@ maxpool(x[p ...]) → [p' ...]
 
 maxpool2d(x[h w ...]) → [h' w' ...] = maxpool{w → w'}(maxpool{h → h'}(x))
 
-maxpool3d(x[d h w ...]) → [d' h' w' ...] = maxpool{d → d'}(maxpool2d{→ h' w'}(x))
+maxpool3d(x[z h w ...]) → [z' h' w' ...] = maxpool{z → z'}(maxpool2d{→ h' w'}(x))
 
 # Each position p becomes |r| positions, one per kernel offset r.
 upconv(x[p c ...], w[r c c']) → [p' c' ...] = (x *c w){(p r) → p'}

@@ -3,6 +3,7 @@ package syntax
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -212,13 +213,32 @@ type Record struct {
 	Doc    string
 }
 
+// Index says what a letter means in its file.
+type Index struct {
+	Name
+	Tag Name // its ID is "" if the file gives none
+}
+
 type File struct {
 	Path    string
+	Indices []Index
 	Tokens  []Token
 	Consts  []Stmt // Assign and SetLen, in order
 	Funcs   []*Func
 	Records []*Record
 	Errors  []*Error
+}
+
+// Letter is an index name without its primes.
+func Letter(index string) string { return strings.TrimRight(index, "'\"") }
+
+// Index finds what the file says about an index. Those of p also hold for p' and p".
+func (f *File) Index(name string) (Index, bool) {
+	at := slices.IndexFunc(f.Indices, func(x Index) bool { return x.ID == Letter(name) })
+	if at < 0 {
+		return Index{}, false
+	}
+	return f.Indices[at], true
 }
 
 // Slots lists the distinct indices of a function's parameters in order.

@@ -11,6 +11,12 @@ import (
 func TestSource(t *testing.T) {
 	in := `
 
+index
+    b: Batch # example
+    c c0 : Channel # feature
+    k # class
+    i
+
 type W
     k: [i j]float # weight
     bias : [j]float   # one per output
@@ -27,7 +33,13 @@ g(x) = x
 h(x) = x
 
 `
-	want := `type W
+	want := `index
+    b    : Batch    # example
+    c c0 : Channel  # feature
+    k               # class
+    i
+
+type W
     k    : [i j]float  # weight
     bias : [j]float    # one per output
 
@@ -77,8 +89,8 @@ func TestExamples(t *testing.T) {
 }
 
 func TestLint(t *testing.T) {
-	bad := Lint(syntax.Parse("a", "type small\n    W : [I]float\nBad(P[i])\n    Y = P\n    Y\n"))
-	if len(bad) != 6 {
+	bad := Lint(syntax.Parse("a", "index\n    C : channel\ntype small\n    W : [I]float\nBad(P[i])\n    Y = P\n    Y\n"))
+	if len(bad) != 8 {
 		t.Errorf("%d warnings: %v", len(bad), bad)
 	}
 	if good := Lint(syntax.Parse("a", "type Big\n    w : [i]float\nf(p[i])\n    y = p\n    y\n")); len(good) > 0 {

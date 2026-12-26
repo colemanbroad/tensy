@@ -1,6 +1,12 @@
 # Trains a small network to tell two spirals apart, and draws what it learned.
 # Run it with `tensy run spiral.tensy`.
 
+index
+    c : Class    # spiral
+    n            # point of a spiral
+    d            # horizontal or vertical coordinate
+    h : Channel  # hidden unit
+
 type Net
     wa : [d h]float
     ba : [h]float

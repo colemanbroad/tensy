@@ -3,7 +3,7 @@
 (ellipsis) @operator
 (contract_operator) @operator
 
-["type" "for" "scan" "with" "if" "else" "assert" "and" "or" "not"] @keyword
+["type" "index" "for" "scan" "with" "if" "else" "assert" "and" "or" "not"] @keyword
 
 [
   "+" "-" "*" "/" "//" "^" "%"
@@ -19,6 +19,7 @@
 
 (type_definition name: (identifier) @type)
 (type element: (identifier) @type)
+(index_declaration tag: (identifier) @type)
 ((identifier) @type.builtin (#any-of? @type.builtin "float" "int" "bool"))
 (position_type "&" @type.builtin index: (identifier) @variable.parameter)
 

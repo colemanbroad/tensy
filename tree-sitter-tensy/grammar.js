@@ -14,7 +14,7 @@ module.exports = grammar({
   conflicts: $ => [[$.target, $._expression], [$.call, $._expression]],
 
   rules: {
-    source_file: $ => repeat(choice($.type_definition, $.function_definition, $.length_statement, $.assignment)),
+    source_file: $ => repeat(choice($.type_definition, $.index_definition, $.function_definition, $.length_statement, $.assignment)),
 
     // ---- definitions ----
 
@@ -24,6 +24,14 @@ module.exports = grammar({
 
     // ga sa : [m]float
     field_declaration: $ => seq(repeat1(field('name', $.identifier)), ':', field('type', $.type)),
+
+    // The meaning of the letters in a file.
+    index_definition: $ => seq('index', $._newline, field('body', $.index_body)),
+
+    index_body: $ => seq($._indent, repeat1(seq($.index_declaration, $._newline)), $._dedent),
+
+    // c c0 : Channel
+    index_declaration: $ => seq(repeat1($._index), optional(seq(':', field('tag', $.identifier)))),
 
     // f(x[i ...], w : Layer) → [o ...] = x *i w.k
     function_definition: $ => seq(

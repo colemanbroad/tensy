@@ -1,6 +1,14 @@
 # Denoising diffusion (Ho et al., DDPM).
 # Uses stdlib.tensy: silu, mse.
 
+index
+    b : Batch    # example in the batch
+    d : Channel  # entry of a sample
+    k : Channel  # hidden unit
+    f            # frequency of the time embedding
+    t            # step of the noise schedule
+    s            # sampling step, which counts t down
+
 |j| = 2  # sine and cosine
 
 b1 = 1e-4

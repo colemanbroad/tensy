@@ -3,8 +3,22 @@
 #
 # Not translated (all off by default): qk_norm, dropout, token dropout.
 # Register tokens live in residreg; resid is the encoder without them.
-#
-# Volumes have voxels vz vy vx. A grid gz gy gx of patches, each pz py px, covers them.
+
+index
+    b        : Batch     # example in the batch
+    vz vy vx : Position  # voxel
+    gz gy gx : Position  # patch in the grid
+    pz py px : Offset    # voxel in a patch
+    grid     : Position  # patch in the grid
+    tok      : Position  # token
+    reg      : Position  # register token
+    ch       : Channel   # channel of a volume
+    dim      : Channel   # feature of a token
+    d        : Channel   # entry of a position embedding
+    f        : Channel   # hidden unit of the MLP
+    c        : Channel   # feature inside one head
+    h        : Head      # attention head
+    l        : Layer     # transformer block
 
 |j| = 3  # query, key and value
 
@@ -35,7 +49,7 @@ mlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim])
 
 mha(x[tok dim ...], w[j dim h c], bq[j h c], wo[h c dim], bo[dim])
     z = x *dim w + bq
-    attn{c tok' c}(z[j=0], z[j=1]{tok → tok'}, z[j=2]{tok → tok'}) *{h c} wo + bo
+    attn(z[j=0], z[j=1]{tok → tok'}, z[j=2]{tok → tok'}) *{h c} wo + bo
 
 block(x[tok dim ...], p : BlockW)
     r = x + mha(layernorm(x, p.g1, p.t1, 1e-5), p.wq, p.bq, p.wo, p.bo)

@@ -3,6 +3,19 @@
 # augmentation, and a random permutation per sample split into visible
 # and hidden patch IDs (normally 25% visible, 75% hidden).
 
+index
+    b        : Batch     # example in the batch
+    vz vy vx : Position  # voxel
+    gz gy gx : Position  # patch in the grid
+    pz py px : Offset    # voxel in a patch
+    tok      : Position  # patch token
+    seen     : Position  # visible patch
+    masked   : Position  # hidden patch
+    ch       : Channel   # channel of a volume
+    dim      : Channel   # feature of a token
+    v        : Channel   # value to predict in a patch
+    l        : Layer     # transformer block
+
 # Encoder width dim and decoder width dim' can differ. Each hidden
 # patch has v = ch * pz * py * px prediction targets.
 type MaeW
@@ -26,7 +39,7 @@ mae(w : MaeW, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok,
     tokens  = (patches + pos){(gz gy gx) → tok}
     assert |seen| + |masked| == |tok|
     encoded = for l with x = tokens[tok=visible]
-        block{seen dim}(x, w.enc.bl[l=l])
+        block(x, w.enc.bl[l=l])
     latent = layernorm(encoded, w.enc.gn, w.enc.bn, 1e-5)
 
     # Keep the shuffled order. Each token carries its original 3D position.
@@ -35,7 +48,7 @@ mae(w : MaeW, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok,
     known     = projected + decpos[tok=visible]
     missing   = w.mask + decpos[tok=hidden]
     decoded = for l' with x = concat{→ tok'}(known, missing)
-        block{tok' dim'}(x, w.blocks[l'=l'])
+        block(x, w.blocks[l'=l'])
 
     # Predict and score only the hidden patches, in the same order.
     tail   = for masked. decoded[tok'=|seen| + masked]
