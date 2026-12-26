@@ -175,6 +175,7 @@ type Layer
 
 # Apply one layer.
 dense(x : [i ...]float, w : Layer) = x *i w.k + w.b
+square(x[i]) = sum{i} x^2
 `
 
 const app = `|j| = 3
@@ -187,6 +188,8 @@ loss(x : [n i]float, w : Layer, t : [n]&o)
     acc = for i with s = 0
         s + sum{n} z *n x
     acc + sum{j} for j. j * eps
+
+size(w : Layer) = square(w.b)
 `
 
 func TestEditor(t *testing.T) {
@@ -199,6 +202,7 @@ func TestEditor(t *testing.T) {
 		want         []string
 	}{
 		{"hover", "de‸nse(x, w)", []string{"dense(x : [i ...]float, w : Layer) → [o ...]float", "# here: [", "Apply one layer."}},
+		{"hover", "sq‸uare(w.b)", []string{"# here: square{o} → float"}},
 		{"hover", "w : La‸yer", []string{"type Layer", "k : [i o]float", "Weights of one layer."}},
 		{"hover", "‸v[o=t]", []string{"v : [o]float", "local of `loss`"}},
 		{"hover", "v[‸o=t]", []string{"o : index"}},

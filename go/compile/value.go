@@ -7,7 +7,8 @@
 //	p#3   the coordinate of `for p` number 3, one entry per iteration
 //	.p    an index inside a record field, hidden until the field is read
 //	…p    an extra index of the caller, carried through `...`
-//	i|h   one of several indices passed for a parameter index (i)
+//	i|0   one of several indices passed for a parameter index (i)
+//	i|?0  the same, if the caller did not list them and so gave no order
 package compile
 
 import (

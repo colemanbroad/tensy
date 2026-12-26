@@ -17,11 +17,18 @@ type Report struct {
 	Types  map[syntax.Pos]string // of each name where it is bound
 	Exprs  map[syntax.Expr]string
 	Shown  map[string]string // the signature of each function
+	Calls  map[syntax.Expr]Inferred
+}
+
+// Inferred holds the indices of a call that leaves them out.
+type Inferred struct {
+	List string   // the call with its indices, as in affine{dim f}
+	Kept []string // the names that caller and function share
 }
 
 // Check evaluates every function with made-up lengths, so that an error does not depend on real ones.
 func Check(files []*syntax.File) *Report {
-	r := &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}}
+	r := &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}}
 	for _, f := range files {
 		r.Errors = append(r.Errors, f.Errors...)
 	}
@@ -110,7 +117,7 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 		return nil
 	}
 	third := newSampler(second)
-	if err := (&Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}}).fitted(files, f, third); third.certain {
+	if err := (&Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}}).fitted(files, f, third); third.certain {
 		return err
 	}
 	return nil

@@ -51,17 +51,17 @@ gptattn(x[pos dim ...], p : AttnW)
 gptmlp(x[dim ...], p : GptMlpW) = gelutanh(x *dim p.wa + p.ba) *f p.wb + p.bb
 
 gptblock(x[pos dim ...], p : GptBlockW)
-    r = x + gptattn(layernorm{dim}(x, p.n1.g, p.n1.sh, 1e-5), p.at)
-    r + gptmlp(layernorm{dim}(r, p.n2.g, p.n2.sh, 1e-5), p.ff)
+    r = x + gptattn(layernorm(x, p.n1.g, p.n1.sh, 1e-5), p.at)
+    r + gptmlp(layernorm(r, p.n2.g, p.n2.sh, 1e-5), p.ff)
 
 gpt2(tk : [pos ...]&vo, p : GptW)
     x = for l with x = p.we[vo=tk] + p.wp
         gptblock(x, p.bl[l=l])
-    layernorm{dim}(x, p.nf.g, p.nf.sh, 1e-5) *dim p.we
+    layernorm(x, p.nf.g, p.nf.sh, 1e-5) *dim p.we
 
 # ---- loss and training ----
 
-gptloss(p : GptW, tk : [b pos]&vo, y : [b pos]&vo) = mean{b pos} xent{vo}(gpt2(tk, p), y)
+gptloss(p : GptW, tk : [b pos]&vo, y : [b pos]&vo) = mean{b pos} xent(gpt2(tk, p), y)
 
 # AdamW: weight decay multiplies p directly, outside Adam's moments.
 gpttrain(p : GptW, tk : [s b pos]&vo, y : [s b pos]&vo) → GptW

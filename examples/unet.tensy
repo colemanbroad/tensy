@@ -31,25 +31,25 @@ type UNetW
 bnrelu(x[b p c], g[c], sh[c]) = relu(g * znorm{(b p)}(x, 1e-5) + sh)
 
 dconv(x[b p c], w : DConvW) → [b p c"]float
-    h = bnrelu{b p c'}(conv(x, w.wa), w.ga, w.sa)
-    bnrelu{b p c"}(conv{p c' u c"}(h, w.wb), w.gb, w.sb)
+    h = bnrelu(conv(x, w.wa), w.ga, w.sa)
+    bnrelu(conv(h, w.wb), w.gb, w.sb)
 
 # Each level has its own resolution p and channels c. A record hides both.
 type UnetLevel
     data : [p c]float
 
-unet_level(x[b p c0], w : DConvW) → [b]UnetLevel = UnetLevel(data=dconv{b p c0 → b p c}(x, w))
+unet_level(x[b p c0], w : DConvW) → [b]UnetLevel = UnetLevel(data=dconv{→ b p c}(x, w))
 
 unet_down(x : [b]UnetLevel, k : DConvW) → [b]UnetLevel
     unet_level{b p' c}(maxpool(x.data), k)
 
 unet_up(x : [b]UnetLevel, skip : [b]UnetLevel, k : UnetUpW) → [b]UnetLevel
     t    = upconv(x.data, k.wt) + k.bt
-    both = concat{c" c' → c0}(skip.data{p c → p' c"}, t)
-    unet_level{b p' c0}(both, k.k)
+    both = concat{→ c0}(skip.data{p c → p' c"}, t)
+    unet_level(both, k.k)
 
 unet(x[b p c], w : UNetW) → [b p k]float
-    x1 = unet_level{b p c}(x, w.inc)
+    x1 = unet_level(x, w.inc)
     x2 = unet_down(x1, w.d1)
     x3 = unet_down(x2, w.d2)
     x4 = unet_down(x3, w.d3)
@@ -61,4 +61,4 @@ unet(x[b p c], w : UNetW) → [b p k]float
     y1 = unet_up(y2, x1, w.u4)
     y1.data *c w.wo + w.bo
 
-unet_loss(w : UNetW, x[b p c], y[b p k]) = mse{(b p k)}(unet(x, w), y)
+unet_loss(w : UNetW, x[b p c], y[b p k]) = mse(unet(x, w), y)

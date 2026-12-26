@@ -30,16 +30,16 @@ type EncW
 # ---- layers ----
 
 mlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim])
-    a = gelu(affine{dim f}(x, wa, ba))
-    affine{f dim}(a, wb, bb)
+    a = gelu(affine(x, wa, ba))
+    affine(a, wb, bb)
 
 mha(x[tok dim ...], w[j dim h c], bq[j h c], wo[h c dim], bo[dim])
     z = x *dim w + bq
     attn{c tok' c}(z[j=0], z[j=1]{tok → tok'}, z[j=2]{tok → tok'}) *{h c} wo + bo
 
 block(x[tok dim ...], p : BlockW)
-    r = x + mha(layernorm{dim}(x, p.g1, p.t1, 1e-5), p.wq, p.bq, p.wo, p.bo)
-    r + mlp(layernorm{dim}(r, p.g2, p.t2, 1e-5), p.wa, p.ba, p.wb, p.bb)
+    r = x + mha(layernorm(x, p.g1, p.t1, 1e-5), p.wq, p.bq, p.wo, p.bo)
+    r + mlp(layernorm(r, p.g2, p.t2, 1e-5), p.wa, p.ba, p.wb, p.bb)
 
 # Splits each spatial index into grid and patch and applies one linear map.
 patchembed(x[ch vz vy vx ...], wp[ch pz py px dim], bp[dim]) → [gz gy gx dim ...]
@@ -67,17 +67,17 @@ resid(h0[tok dim ...], p : EncW) → [l tok dim ...]
 
 # resid with learned register tokens, which join before block 0 and leave after the last.
 residreg(h0[(grid) dim ...], p : EncW, rg[reg dim]) → [l (grid) dim ...]
-    xl = scan l with x = concat{tok reg → tok'}(h0{(grid) → tok}, rg)
-        block{tok' dim}(x, p.bl[l=l])
+    xl = scan l with x = concat{→ tok'}(h0{(grid) → tok}, rg)
+        block(x, p.bl[l=l])
     |tok| = |grid|
     (for tok. xl[tok'=tok]){tok → (grid)}
 
 # Final features of the patch tokens.
 trunk(h0[tok dim ...], p : EncW)
     xl = resid(h0, p)
-    layernorm{dim}(xl[l=|l| - 1], p.gn, p.bn, 1e-5)
+    layernorm(xl[l=|l| - 1], p.gn, p.bn, 1e-5)
 
 vit3d_loss(p : EncW, x[b ch vz vy vx], y[b dim])
     patches = patchembed(x, p.wp, p.bp)
     pos     = for gz gy gx. sincos{→ dim}(gz, gy, gx)
-    mse{(b dim)}(mean{tok} trunk((patches + pos){(gz gy gx) → tok}, p), y)
+    mse(mean{tok} trunk((patches + pos){(gz gy gx) → tok}, p), y)

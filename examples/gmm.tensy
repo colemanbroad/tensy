@@ -29,7 +29,7 @@ em(data[n d], mu[k d], variance[k d], weight[k], steps : int)
 # With cov = l lᵀ, the squared distance is |y|² where l y = x - mu.
 log_normal_full(x[d], mu[d], cov[d d'])
     l       = cholesky{d d'}(cov)
-    y       = tril_solve{d d'}(l, x - mu)
+    y       = tril_solve(l, x - mu)
     log_det = 2 * sum{d} log(l[d'=d])
     -0.5 * (|d| * log(2 * pi) + log_det + sum{d} y^2)
 

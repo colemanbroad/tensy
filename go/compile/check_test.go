@@ -1,7 +1,9 @@
 package compile
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,6 +96,14 @@ func TestRejects(t *testing.T) {
 		{"f(x[p], a[...]) = x * a", "1", "write `for p.` in front"},
 		{"f(x[p])\n    assert x > 0\n    x", "2", "depends on data"},
 		{"f(x[p])\n    assert |p| > 1 and x == 0\n    x", "2", "depends on data"},
+		{"f(x[b c]) = soft(x)", "1", "this could mean soft{b} or soft{c}"},
+		{"f(x[b c]) = half{→ d}(x)", "1", "this could mean half{b} or half{c}"},
+		{"mix(x[p c ...], w[c c']) = x *c w\nf(x[b q c'], w[c' c]) = mix(x, w)", "2", "this could mean mix{b c' c} or mix{q c' c}"},
+		{"f(x[...]) = soft(x)", "1", "needs index 'i'"},
+		{"f(x) = sq(x)", "1", "needs index 'n'"},
+		{"f(x[(i)]) = sq(x)", "1", "needs index 'n'"},
+		{"flat(x[(i)]) → [n] = x{(i) → n}\nf(x[b c]) = flat(x)", "2", "the order of the indices in 'i' matters"},
+		{"flat(x[(i)]) → [n] = x{(i) → n}\nmid(x[(j)]) → [n] = flat{j}(x)\nf(x[b c]) = mid(x)", "3", "the order of the indices in 'i' matters"},
 		{"f(x) = (x", "", ""},
 		{"f(x) = x $ 2", "1", "unexpected character"},
 		{"f(x)\n    y = x\ng(x) = x", "3", "last line"},
@@ -137,6 +147,47 @@ func TestAccepts(t *testing.T) {
 	} {
 		if errs := Check([]*syntax.File{syntax.Parse("helpers", helpers), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
 			t.Errorf("%s\n  %s", src, errs[0])
+		}
+	}
+}
+
+// A call without a list gets the only indices that can work.
+func TestInfer(t *testing.T) {
+	const lib = `sq(x[n]) = sum{n} x^2
+dense(x[i ...], w[i o], b[o]) = x *i w + b
+conv(x[p c ...], w[u c c']) = sum{u} x *c w
+scale(x[b p c], g[c]) = x * g
+norm(x[(i) ...], g[(i)]) = g * x / sum{i} x
+dist(a[(i)], b[(i)]) = mean{i} (a - b)^2
+join(x[p ...], y[p' ...]) = x[p=0] + y[p'=0]
+take(x[n ...], at : [...]&n) = x[n=at]
+`
+	for src, want := range map[string]string{
+		"f(x[b d], w[d h], c[h]) = dense(x, w, c)":                "dense{d h}",
+		"f(x[b p d], g[d]) = scale(x, g)":                         "scale{b p d}",
+		"f(x[b p c'], w[u c' c]) = conv(x, w)":                    "conv{p c' u c}",
+		"f(x[b p c], g[p c]) = norm(x, g)":                        "norm{(p c)}",
+		"f(x[b c], y[c b]) = dist(x, y)":                          "dist{(b c)}",
+		"f(x[b p' c], y[b p' d]) = join(x, y)":                    "join{c d}",
+		"f(x[b p], at : [b]&p) = take(x, at)":                     "take{p}",
+		"f(x[b p]) = for b. sq(x)":                                "sq{p}",
+		"f(x[p]) = grad{x}(sq)(x)":                                "sq{p}",
+		"f(x[(k) ...], g[(k)]) = norm(x, g)\nh(x[a b]) = f(x, x)": "norm{k} f{(a b)}",
+		"f(x[b n]) = for b. sq(x)":                                "",
+		"f(x[b p]) = for b. sq{p}(x)":                             "",
+	} {
+		r := Check([]*syntax.File{syntax.Parse("lib", lib), syntax.Parse("a", src+"\n")})
+		if len(r.Errors) > 0 {
+			t.Errorf("%s\n  %s", src, r.Errors[0])
+			continue
+		}
+		calls := slices.SortedFunc(maps.Keys(r.Calls), func(a, b syntax.Expr) int { return cmp.Compare(a.At().Line, b.At().Line) })
+		var got []string
+		for _, e := range calls {
+			got = append(got, r.Calls[e].List)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s\n  gives %v\n  want  %s", src, got, want)
 		}
 	}
 }

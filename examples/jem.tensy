@@ -72,17 +72,17 @@ type JemIn
 # ---- heads ----
 
 headmlp(x[dim ...], p : MlpW)
-    a = gelu(affine{dim hid}(layernorm{dim}(x, p.ga, p.ta, 1e-5), p.w1, p.b1))
-    gelu(affine{hid hid'}(a, p.w2, p.b2))
+    a = gelu(affine(layernorm(x, p.ga, p.ta, 1e-5), p.w1, p.b1))
+    gelu(affine(a, p.w2, p.b2))
 
 # Head MLP, linear, L2-norm, cosine logits against prototypes.
 jemhead(x[dim ...], p : HeadW)
-    z = affine{hid' bot}(headmlp(x, p.mlp), p.w3, p.b3)
+    z = affine(headmlp(x, p.mlp), p.w3, p.b3)
     u = l2norm{bot}(z, 1e-6)
     v = l2norm{bot}(p.pr, 1e-6)
     u *bot v / tp
 
-shead(x[dim ...], p : SHeadW) = affine{hid' sdim}(headmlp(x, p.mlp), p.w3, p.b3)
+shead(x[dim ...], p : SHeadW) = affine(headmlp(x, p.mlp), p.w3, p.b3)
 
 # ---- views, tokens and their overlap ----
 
@@ -166,12 +166,12 @@ rglobal(d : JemIn, w : JemW)
     ss = sstream(d, w)
     sum{tgt} for tgt.
         logp = logsoftmax{proto}(jemhead(layerat(d.lt, ss), w.core.hd))
-        lweight(d.lt, |l|) * collapse_logp{b (gz gy gx) proto}(logp)
+        lweight(d.lt, |l|) * collapse_logp(logp)
 
 # Structural targets include the raw patch embedding at layer zero.
 rstruct(d : JemIn, w : JemW, tw : TeachW)
     ss = sstream(d, w)
-    s  = layernorm{dim}(ss[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
+    s  = layernorm(ss[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
     ts = tstream(d, tw)
     te = tembed(d, tw)
     mean{str} for str.

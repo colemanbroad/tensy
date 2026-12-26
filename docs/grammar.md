@@ -113,22 +113,37 @@ lookup(table[word dim], text : [t]&word) = table[word=text]
 
 ## Functions
 
-A call matches indices by name. Listing them lets the caller use other names,
-in the order in which the function's parameters first mention them.
+A call matches indices by name. Other names are fine too, if the arguments
+leave only one way to match them.
 
 ```tensy
 affine(x[i ...], w[i o], b[o]) = x *i w + b
 
 two(x[n a], w1[a h], b1[h], w2[h c], b2[c])
-    y = tanh(affine{a h}(x, w1, b1))
-    affine{h c}(y, w2, b2)
+    y = tanh(affine(x, w1, b1))
+    affine(y, w2, b2)
 ```
+
+In the first call `b[o]` gets `b1[h]`, so `o` is `h`. Then `w[i o]` gets
+`w1[a h]`, so `i` is `a`. The compiler uses only names for this, never lengths.
+An editor shows the result, `affine{a h}`, when you hover over the call.
+
+If several ways would work, a name that can stay matched does. If that leaves
+more than one, the call is an error. Choose by listing the indices, in the order
+in which the function's parameters first mention them.
+
+```tensy
+scores(x[b k]) = softmax{k}(x)
+```
+
+Here `softmax(x)` could also mean `softmax{b}(x)`. You can always write the
+list. It helps when it tells the reader which axis a function works on.
 
 | In a signature | Meaning |
 | --- | --- |
 | `x[i]` | has index `i` and no other |
 | `x[i ...]` | may have more. They pass through to the result |
-| `x[(i)]` | `i` may also stand for several indices, as in `softmax{(h w)}(x)` |
+| `x[(i)]` | `i` may also stand for several indices, as in `softmax{(h w)}(x)`. If the function joins them, their order matters and the call has to list them |
 | `x : [i]int` | an element type: `float`, `int`, `bool`, `&j` or a record. Without one, any type goes |
 | `lr` | any value. Its indices pass through, as with `...` |
 
@@ -207,7 +222,7 @@ type FeatureMap
 
 unetr_up(x : [b]FeatureMap, skip : [b]FeatureMap, w : UnetrUpW) → [b]FeatureMap
     fine = upconv(x.data, w.wt)
-    both = concat{c' c" → join}(fine, skip.data{p c → p' c"})
+    both = concat{→ join}(fine, skip.data{p c → p' c"})
     FeatureMap(data=resp{b p' join → b p c}(both, w.k))
 ```
 

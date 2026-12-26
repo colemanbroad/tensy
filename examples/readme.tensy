@@ -25,8 +25,8 @@ attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
 
 # Attend over time, then over space. Other indices pass through attn.
 video_block(x[b t h w d]) → [b t h w d]
-    y = x + attn{d s d}(x, x{t → s}, x{t → s})
-    y + attn{d (h' w') d}(y, y{h w → h' w'}, y{h w → h' w'})
+    y = x + attn(x, x{t → s}, x{t → s})
+    y + attn(y, y{h w → h' w'}, y{h w → h' w'})
 
 # Clip each example's gradient to length 1 before averaging, as in private training.
 sq_err(w[d], x[d], y) = (x *d w - y)^2

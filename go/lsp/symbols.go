@@ -241,18 +241,27 @@ func (w walker) expr(e syntax.Expr) {
 			w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 		}
 	case *syntax.Call:
+		// A list names the indices of the parameters, and → those of the result. Other names have to match.
 		shown, _, _ := strings.Cut(w.report.Shown[e.Fn.ID], " where ")
-		if e.In != nil {
-			// The list names the indices of the parameters. Only the result's own keep their names.
-			params, result, _ := strings.Cut(shown, ") → ")
-			listed := indexNames(params)
-			shown = strings.Join(slices.DeleteFunc(indexNames(result), func(n string) bool { return slices.Contains(listed, n) }), " ")
+		params, result, _ := strings.Cut(shown, ") → ")
+		listed := indexNames(params)
+		var shared []string
+		call, inferred := w.report.Calls[e]
+		if inferred {
+			shared = call.Kept
+		} else if e.In == nil {
+			shared = slices.Clone(listed)
 		}
 		if e.Out == nil {
-			w.reads = append(w.reads, use{w.owner, e.Fn.ID, shown})
+			shared = append(shared, slices.DeleteFunc(indexNames(result), func(n string) bool { return slices.Contains(listed, n) })...)
 		}
+		w.reads = append(w.reads, use{w.owner, e.Fn.ID, strings.Join(shared, " ")})
 		if s := w.globals[e.Fn.ID]; s != nil {
-			w.mention(e.Fn.Pos, site{s, w.report.Exprs[e]})
+			typ := w.report.Exprs[e]
+			if inferred {
+				typ = call.List + " → " + typ
+			}
+			w.mention(e.Fn.Pos, site{s, typ})
 		}
 		if s := w.members[e.Fn.ID+"."+e.Wrt.ID]; s != nil {
 			w.mention(e.Wrt.Pos, site{s, ""})

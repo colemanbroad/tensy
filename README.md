@@ -133,8 +133,8 @@ axis. Here a video model attends over time, then over every pixel of a frame.
 
 ```tensy
 video_block(x[b t h w d]) → [b t h w d]
-    y = x + attn{d s d}(x, x{t → s}, x{t → s})
-    y + attn{d (h' w') d}(y, y{h w → h' w'}, y{h w → h' w'})
+    y = x + attn(x, x{t → s}, x{t → s})
+    y + attn(y, y{h w → h' w'}, y{h w → h' w'})
 ```
 
 In PyTorch you'd fold the other axes into the batch, attend, unfold, and do it

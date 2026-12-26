@@ -187,9 +187,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	slots := f.Slots()
 	given := e.In
 	if len(given) == 0 {
-		for _, slot := range slots {
-			given = append(given, []string{slot.Name})
-		}
+		given = s.infer(e, f, slots, args)
 	} else if len(given) != len(slots) {
 		var want []string
 		for _, slot := range slots {
@@ -211,7 +209,11 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		for j, a := range axes {
 			name := slot.Name
 			if len(axes) != 1 {
-				name = fmt.Sprintf("%s|%d", slot.Name, j)
+				mark := ""
+				if len(e.In) == 0 && len(given[i]) > 1 || strings.Contains(a, "|?") {
+					mark = "?"
+				}
+				name = fmt.Sprintf("%s|%s%d", slot.Name, mark, j)
 				in.groups[slot.Name] = append(in.groups[slot.Name], name)
 			}
 			listed[a], back[name] = slot.Name, a
@@ -302,6 +304,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 			if len(old) != len(new) {
 				s.fail(e.Pos, "index '%s' stands for %d indices, but this names %d for the result", r, len(old), len(new))
 			}
+			s.ordered(e.Pos, old)
 			for j := range old {
 				back[old[j]] = new[j]
 			}

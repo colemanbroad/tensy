@@ -100,7 +100,7 @@ pairmask(a[i ...]) → [i j ...]
 # Cross-entropy of logits z against the correct position y.
 xent(z[i ...], y : [...]&i) = lse{i}(z) - z[i=y]
 
-mse(a[(i) ...], b[(i) ...]) = mean{i} (a - b)^2
+mse(a[(i)], b[(i)]) = mean{i} (a - b)^2
 
 # ---- order and structure ----
 
@@ -135,7 +135,7 @@ maxpool(x[p ...]) → [p' ...]
 
 maxpool2d(x[h w ...]) → [h' w' ...] = maxpool{w → w'}(maxpool{h → h'}(x))
 
-maxpool3d(x[d h w ...]) → [d' h' w' ...] = maxpool{d → d'}(maxpool2d{h w → h' w'}(x))
+maxpool3d(x[d h w ...]) → [d' h' w' ...] = maxpool{d → d'}(maxpool2d{→ h' w'}(x))
 
 # Each position p becomes |r| positions, one per kernel offset r.
 upconv(x[p c ...], w[r c c']) → [p' c' ...] = (x *c w){(p r) → p'}

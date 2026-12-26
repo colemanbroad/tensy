@@ -27,19 +27,19 @@ mae(w : MaeW, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok,
     assert |seen| + |masked| == |tok|
     encoded = for l with x = tokens[tok=visible]
         block{seen dim}(x, w.enc.bl[l=l])
-    latent = layernorm{dim}(encoded, w.enc.gn, w.enc.bn, 1e-5)
+    latent = layernorm(encoded, w.enc.gn, w.enc.bn, 1e-5)
 
     # Keep the shuffled order. Each token carries its original 3D position.
     projected = latent *dim w.proj + w.bias
     decpos    = (for gz gy gx. sincos{→ dim'}(gz, gy, gx)){(gz gy gx) → tok}
     known     = projected + decpos[tok=visible]
     missing   = w.mask + decpos[tok=hidden]
-    decoded = for l' with x = concat{seen masked → tok'}(known, missing)
+    decoded = for l' with x = concat{→ tok'}(known, missing)
         block{tok' dim'}(x, w.blocks[l'=l'])
 
     # Predict and score only the hidden patches, in the same order.
     tail   = for masked. decoded[tok'=|seen| + masked]
-    pred   = layernorm{dim'}(tail, w.gain, w.shift, 1e-5) *dim' w.head + w.out
+    pred   = layernorm(tail, w.gain, w.shift, 1e-5) *dim' w.head + w.out
     grid   = clean{vz vy vx → (gz pz) (gy py) (gx px)}
     target = grid{(gz gy gx) (ch pz py px) → tok v}
     mean{b masked v} (pred - mae_target(target[tok=hidden]))^2

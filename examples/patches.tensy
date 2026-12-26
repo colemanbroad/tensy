@@ -11,7 +11,7 @@ windows2d(x[h w ...], high : int, wide : int, fill) → [h w u v ...]
     windows{w → w v}(windows{h → h u}(x, high, fill), wide, fill)
 
 correlate2d(x[h w ...], kern[u v]) → [h w ...]
-    windows2d{h w → h w u v}(x, |u|, |v|, 0) *{u v} kern
+    windows2d{→ h w u v}(x, |u|, |v|, 0) *{u v} kern
 
 # Ignores positions outside the signal, even when all the samples are negative.
 local_max(x[p ...], size : int) → [p ...] = max{k} windows(x, size, -inf)

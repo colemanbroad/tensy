@@ -47,10 +47,10 @@ egnnh(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v m']
 
 # ---- losses against target features y and coordinates q ----
 
-gcn_loss(w[m m'], x[v m], sr : [e]&v, ds : [e]&v, y[v m']) = mse{(v m')}(gcn(x, sr, ds, w), y)
+gcn_loss(w[m m'], x[v m], sr : [e]&v, ds : [e]&v, y[v m']) = mse(gcn(x, sr, ds, w), y)
 
 gat_loss(w[m m'], x[v m], sr : [e]&v, ds : [e]&v, a1[m'], a2[m'], y[v m'])
-    mse{(v m')}(gat(x, sr, ds, w, a1, a2), y)
+    mse(gat(x, sr, ds, w, a1, a2), y)
 
 egnn_loss(w : EgnnW, h[v m], p[v k], sr : [e]&v, ds : [e]&v, y[v m], q[v k])
-    mse{(v m)}(egnnh{v m k e → v m}(h, p, sr, ds, w), y) + mse{(v k)}(egnnp(h, p, sr, ds, w), q)
+    mse(egnnh{→ v m}(h, p, sr, ds, w), y) + mse(egnnp(h, p, sr, ds, w), q)

@@ -976,6 +976,8 @@ func (s *scope) swap(e *syntax.Rename) *Val {
 	var gone []string
 	for _, it := range e.Items {
 		from, to = append(from, s.expand(it.Old)), append(to, s.expand(it.New))
+		s.ordered(it.Pos, from[len(from)-1])
+		s.ordered(it.Pos, to[len(to)-1])
 		gone = append(gone, from[len(from)-1]...)
 	}
 	v := s.without(gone).eval(e.X)

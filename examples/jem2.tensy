@@ -20,10 +20,10 @@ jem2(w : JemW, tw : TeachW, d : JemIn, st : int)
     layer_w     = lweight(d.lt, |l|)
     visible     = for tgt. wmean{(b gz gy gx)}(kl, overlap and not d.ms)
     masked      = for tgt. wmean{(b gz gy gx)}(kl, overlap and d.ms)
-    global_loss = for tgt. collapse_logp{b (gz gy gx) proto}(s_logp)
+    global_loss = for tgt. collapse_logp(s_logp)
 
     # Compare pairwise cosine similarities. Teacher layer zero means raw patches.
-    s_final     = layernorm{dim}(s_stream[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
+    s_final     = layernorm(s_stream[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
     struct_loss = for str.
         t = t_patch if d.ls == 0 else layerat(d.ls, t_stream)
         structure(s_final, align(t, d), d.rn, overlap, w.sh)

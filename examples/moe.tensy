@@ -38,8 +38,8 @@ moe_capacity(x[n m], p : MoeW, k : int, cap : int) → [n m]
     h      = silu(packed *m p.wg) * (packed *m p.wu)
     (sum{r} gate * place) *{e c} (h *f p.wd)
 
-moe_loss(p : MoeW, x[n m], y[n m], k : int) = mse{(n m)}(moe_gather(x, p, k), y)
+moe_loss(p : MoeW, x[n m], y[n m], k : int) = mse(moe_gather(x, p, k), y)
 
 moe_capacity_loss(p : MoeW, x[n m], y[n m], k : int, cap : int)
     z = x *m p.wr
-    mse{(n m)}(moe_capacity(x, p, k, cap), y) + 0.01 * moe_aux_loss(z, topk(z, k))
+    mse(moe_capacity(x, p, k, cap), y) + 0.01 * moe_aux_loss(z, topk(z, k))

@@ -63,13 +63,13 @@ type UNetRW
 
 vitattn(x[tok dim ...], w[j dim h d], u[h d dim], bu[dim])
     z = x *dim w
-    attn{d tok' d}(z[j=0], z[j=1]{tok → tok'}, z[j=2]{tok → tok'}) *{h d} u + bu
+    attn(z[j=0], z[j=1]{tok → tok'}, z[j=2]{tok → tok'}) *{h d} u + bu
 
 vitmlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim]) = gelu(x *dim wa + ba) *f wb + bb
 
 vitblock(x[tok dim ...], k : VitBlockW)
-    r = x + vitattn(layernorm{dim}(x, k.ga, k.sa, 1e-5), k.w, k.u, k.bu)
-    r + vitmlp(layernorm{dim}(r, k.gb, k.sb, 1e-5), k.wa, k.ba, k.wb, k.bb)
+    r = x + vitattn(layernorm(x, k.ga, k.sa, 1e-5), k.w, k.u, k.bu)
+    r + vitmlp(layernorm(r, k.gb, k.sb, 1e-5), k.wa, k.ba, k.wb, k.bb)
 
 vit_enc(x[b p ch], w : VitW) → [l b tok dim]float
     scan l with x = patchify{p ch patch dim → tok dim}(x, w.we) + w.be + w.pe
@@ -79,12 +79,12 @@ vit_enc(x[b p ch], w : VitW) → [l b tok dim]float
 
 res(x[b p c], k : ResW) → [b p c]float
     y = lrelu(znorm{p}(conv(x, k.wa), 1e-5), 0.01)
-    lrelu(x + znorm{p}(conv{p c' u c}(y, k.wb), 1e-5), 0.01)
+    lrelu(x + znorm{p}(conv(y, k.wb), 1e-5), 0.01)
 
 resp(x[b p c], k : ResPW) → [b p c"]float
     y = lrelu(znorm{p}(conv(x, k.wa), 1e-5), 0.01)
     s = znorm{p}(x *c k.wp, 1e-5)
-    lrelu(s + znorm{p}(conv{p c' u c"}(y, k.wb), 1e-5), 0.01)
+    lrelu(s + znorm{p}(conv(y, k.wb), 1e-5), 0.01)
 
 # Each resolution owns its spatial and channel lengths. Only b is shared.
 type FeatureMap
@@ -99,12 +99,12 @@ unetr_step(x : [b]FeatureMap, w : StepW) → [b]FeatureMap
 
 unetr_up(x : [b]FeatureMap, skip : [b]FeatureMap, w : UnetrUpW) → [b]FeatureMap
     fine = upconv(x.data, w.wt)
-    both = concat{c' c" → join}(fine, skip.data{p c → p' c"})
+    both = concat{→ join}(fine, skip.data{p c → p' c"})
     FeatureMap(data=resp{b p' join → b p c}(both, w.k))
 
 unetr(x[b p ch], w : UNetRW) → [b p k]float
     z      = vit_enc(x, w.vt)
-    last   = layernorm{dim}(z[l=|l| - 1], w.vt.gf, w.vt.sf, 1e-5)
+    last   = layernorm(z[l=|l| - 1], w.vt.gf, w.vt.sf, 1e-5)
     bottom = FeatureMap(data=last{tok dim → p c})
 
     # Project the transformer taps to 1/8 resolution.
@@ -113,7 +113,7 @@ unetr(x[b p ch], w : UNetRW) → [b p k]float
     tap4 = unetr_project(z[l=9], w.t4{c4 → c})
 
     # Build skips at full, half, quarter and eighth resolution.
-    skip1     = FeatureMap(data=resp{b p ch → b p c}(x, w.e1))
+    skip1     = FeatureMap(data=resp{→ b p c}(x, w.e1))
     skip2_mid = unetr_step(tap2, w.s2a)
     skip2     = unetr_step(skip2_mid, w.s2b)
     skip3     = unetr_step(tap3, w.s3)
@@ -125,4 +125,4 @@ unetr(x[b p ch], w : UNetRW) → [b p k]float
     y1 = unetr_up(y2, skip1, w.u2)
     y1.data *c w.wo + w.bo
 
-unetr_loss(w : UNetRW, x[b p ch], y[b p k]) = mse{(b p k)}(unetr(x, w), y)
+unetr_loss(w : UNetRW, x[b p ch], y[b p k]) = mse(unetr(x, w), y)
