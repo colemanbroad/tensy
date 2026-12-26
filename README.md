@@ -189,9 +189,9 @@ clipped_grad(w[d], x[b d], y[b]) → [d]
 
 `sq_err` is written for one example. `for b.` asks for its gradient at every
 `b`, so `g` has shape `[b d]`. The next two lines measure each gradient, shrink
-the ones longer than 1, and average. Write `mean{b}` in place of `for b.` and
-you get the ordinary batch gradient. The `for b.` line works just as well when
-`w` is a whole struct of parameters, like GPT-2's.
+the ones longer than 1, and average. Put `mean{b}` in front of `for b.` and you
+get the ordinary batch gradient. The `for b.` line works just as well when `w` is
+a whole struct of parameters, like GPT-2's.
 
 ## Graphs without a graph library
 
