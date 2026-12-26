@@ -217,7 +217,7 @@ gradient of zero.
 - `a < b < c` means `a < b and b < c`.
 - An `int` can be passed or returned where a `float` is declared.
 - The `max` of nothing is `-inf` and the `min` is `inf`, or the smallest and
-  largest integer.
+  largest integer. Tied entries share the gradient, not always equally.
 - Elementwise functions are `abs ceil cos erf exp floor log round sign sin
   sqrt stopgrad tan tanh`. `floor`, `ceil` and `round` give an `int`, which can
   be a position. Constants are `inf`, `pi`, `true` and `false`.

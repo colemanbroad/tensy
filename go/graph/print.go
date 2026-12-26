@@ -228,7 +228,7 @@ func (p *printer) only(picks []*Node, side int) map[*Node]bool {
 	return out
 }
 
-var costly = map[string]bool{"dot": true, "conv": true, "while": true, "scatter": true, "reduce": true, "sort": true}
+var costly = map[string]bool{"dot": true, "conv": true, "while": true, "scatter": true, "reduce": true, "window": true, "sort": true}
 
 // apart keeps the selects that read no other of these selects.
 func apart(picks []*Node) []*Node {
@@ -378,6 +378,21 @@ func (p *printer) write(n *Node) {
 		init := p.constant(Start(n.S, n.DT), n.DT)
 		put("stablehlo.reduce(%s init: %s) applies stablehlo.%s across dimensions = [%s] : (%s, %s) -> %s",
 			in(0), init, n.S, list(n.Ax), n.In[0].typ(), Type(nil, n.DT), n.typ())
+	case "window":
+		k, a, s := len(n.Dims), n.Ax[0], Type(nil, n.DT)
+		along := func(v int64) string {
+			out := slices.Repeat([]int64{1}, k)
+			out[a] = v
+			return list(out)
+		}
+		pads := slices.Repeat([]string{"[0, 0]"}, k)
+		pads[a] = fmt.Sprintf("[%d, %d]", n.N[3], n.N[4])
+		p.line(`%s = "stablehlo.reduce_window"(%s, %s) ({`, out, in(0), p.constant(Start(n.S, n.DT), n.DT))
+		p.line("^bb0(%%a: %s, %%b: %s):", s, s)
+		p.line("  %%c = stablehlo.%s %%a, %%b : %s", n.S, s)
+		p.line("  stablehlo.return %%c : %s", s)
+		p.line("}) {window_dimensions = array<i64: %s>, window_strides = array<i64: %s>, window_dilations = array<i64: %s>, padding = dense<[%s]> : tensor<%dx2xi64>} : (%s, %s) -> %s",
+			along(n.N[0]), along(n.N[1]), along(n.N[2]), strings.Join(pads, ", "), k, n.In[0].typ(), s, n.typ())
 	case "dot":
 		batchA, batchB, overA, overB := n.dotAxes()
 		batch := ""

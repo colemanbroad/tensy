@@ -292,6 +292,10 @@ func (g *Graph) Un(op string, x *Node) *Node {
 	if op == "negate" && x.Op == "negate" {
 		return x.In[0]
 	}
+	if op == "not" && x.Op == "compare" && x.In[0].DT == "i64" {
+		opposite := map[string]string{"EQ": "NE", "NE": "EQ", "LT": "GE", "GE": "LT", "GT": "LE", "LE": "GT"}
+		return g.Cmp(opposite[x.S], x.In[0], x.In[1])
+	}
 	return g.intern(&Node{Op: op, In: []*Node{x}, Dims: x.Dims, DT: x.DT})
 }
 
@@ -564,6 +568,10 @@ func (g *Graph) SliceAxis(x *Node, axis int, lo, hi int64) *Node {
 
 // Pad adds lo and hi entries around each axis and gap entries between items.
 func (g *Graph) Pad(x *Node, v float64, lo, hi, gap []int64) *Node {
+	if x.Op == "transpose" {
+		back := inverse(x.Ax)
+		return g.Transpose(g.Pad(x.In[0], v, permute(lo, back), permute(hi, back), permute(gap, back)), x.Ax)
+	}
 	dims := make([]int64, len(x.Dims))
 	n := make([]int64, 0, 3*len(dims))
 	for i, d := range x.Dims {
@@ -644,6 +652,9 @@ func (g *Graph) Reduce(op string, x *Node, axes []int) *Node {
 	}
 	axes = slices.Sorted(slices.Values(axes))
 	dims := without(x.Dims, axes)
+	if out := g.slide(op, x, axes); out != nil {
+		return out
+	}
 	if x.Op == "broadcast" {
 		// Reduce a repeated axis without repeating it.
 		var rest, inner []int
@@ -701,6 +712,14 @@ func (g *Graph) Dot(a, b *Node, batchA, batchB, overA, overB []int, dt string) *
 	}
 	dims = append(dims, without(a.Dims, slices.Concat(batchA, overA))...)
 	dims = append(dims, without(b.Dims, slices.Concat(batchB, overB))...)
+	if a.DT == dt && b.DT == dt {
+		if out := g.slideDot(a, b, batchA, batchB, overA, overB); out != nil {
+			return out
+		}
+		if out := g.slideDot(b, a, batchB, batchA, overB, overA); out != nil {
+			return out
+		}
+	}
 	ax := slices.Concat([]int{len(batchA), len(overA)}, batchA, batchB, overA, overB)
 	return g.intern(&Node{Op: "dot", In: []*Node{a, b}, Dims: dims, DT: dt, Ax: ax})
 }

@@ -209,6 +209,8 @@ func (t *tape) rule(n, d *Node) {
 		// Tied entries share the gradient.
 		won := g.Convert(g.Cmp("EQ", x, back(n)), n.DT)
 		t.give(x, mul(won, back(div(d, g.Reduce("add", won, n.Ax)))))
+	case "window":
+		t.window(n, d)
 	case "dot":
 		t.dot(n, d)
 	case "conv":
