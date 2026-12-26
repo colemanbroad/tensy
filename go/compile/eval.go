@@ -19,13 +19,15 @@ type scope struct {
 	*Compiler
 	fn      *syntax.Func
 	vars    map[string]*Val
-	sizes   map[string]int64    // index lengths
-	inner   map[string][]int64  // lengths that only record fields mention, which can differ
-	groups  map[string][]string // axes passed for a parameter index (i)
+	given   map[string]syntax.Pos // names that already have a value in this function
+	sizes   map[string]int64      // index lengths
+	inner   map[string][]int64    // lengths that only record fields mention, which can differ
+	groups  map[string][]string   // axes passed for a parameter index (i)
 	coords  map[string]*coord
-	reduced []string // indices of enclosing reductions, which may pair up freely
-	path    []string // the calls that led here
-	looped  bool     // inside a loop body
+	reduced []string      // indices of enclosing reductions, which may pair up freely
+	path    []string      // the functions and variables that led here, as in f/y/g
+	calls   []syntax.Name // the functions among them, each where it was called
+	looped  bool          // inside a loop body
 	mode    precision.Mode
 }
 
@@ -38,6 +40,7 @@ type coord struct {
 func (s *scope) child() *scope {
 	c := *s
 	c.vars, c.sizes, c.inner, c.coords = maps.Clone(s.vars), maps.Clone(s.sizes), maps.Clone(s.inner), maps.Clone(s.coords)
+	c.given = maps.Clone(s.given)
 	return &c
 }
 
@@ -177,7 +180,7 @@ func (s *scope) spread(at syntax.Pos, vs ...*Val) {
 
 func (s *scope) eval(e syntax.Expr) *Val {
 	v := s.value(e)
-	if s.report != nil && len(s.path) <= 1 {
+	if s.report != nil && len(s.calls) <= 1 {
 		s.report.Exprs[e] = v.String()
 	}
 	return v
@@ -663,18 +666,26 @@ func (s *scope) never(at syntax.Pos, amount int64, format string, args ...any) {
 	}
 }
 
+// named is the same scope for the value of one name, which joins the path.
+func (s *scope) named(n string) *scope {
+	in := *s
+	in.path = append(slices.Clone(s.path), n)
+	in.mode = s.prec.At(in.path, s.mode)
+	return &in
+}
+
 func (s *scope) assign(st *syntax.Assign) {
 	saved := s.mode
 	defer func() { s.mode = saved }()
-	first := st.Targets[0]
-	s.mode = s.prec.At(append(s.path, first.ID), saved)
-	if len(st.Targets) == 1 {
+	if first := st.Targets[0]; len(st.Targets) == 1 {
+		in := s.named(first.ID)
 		var v *Val
 		if first.Over != nil {
-			v = s.each(first.Pos, first.Over, func(in *scope) *Val { return in.eval(st.Value) })
+			v = in.each(first.Pos, first.Over, func(in *scope) *Val { return in.eval(st.Value) })
 		} else {
-			v = s.eval(st.Value)
+			v = in.eval(st.Value)
 		}
+		s.mode = in.mode
 		s.set(first.Name, v, false)
 		return
 	}
@@ -696,6 +707,10 @@ func (s *scope) set(n syntax.Name, v *Val, storage bool) {
 	if s.coords[n.ID] != nil {
 		s.fail(n.Pos, "'%s' is a coordinate here", n.ID)
 	}
+	if old, ok := s.given[n.ID]; ok {
+		s.fail(n.Pos, "'%s' already has a value from line %d. Use another name", n.ID, old.Line)
+	}
+	s.given[n.ID] = n.Pos
 	v = s.store(v)
 	s.note(n.Pos, v)
 	s.vars[n.ID] = v

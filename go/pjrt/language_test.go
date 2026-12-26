@@ -154,7 +154,7 @@ func TestOptions(t *testing.T) {
 	if !slices.Equal(p.UnmatchedProbes, []string{"f/missing", "f/s"}) || p.Results != 2 || len(got) != 4 {
 		t.Fatalf("%v unmatched, %d results, %d outputs", p.UnmatchedProbes, p.Results, len(got))
 	}
-	if !near(got[2], []float64{4, 5, -4, -5}) || !near(got[3], []float64{math.Tanh(-4), math.Tanh(-5)}) || p.Outputs[3].Path != "probe:f/act/z[b=1]" {
+	if !near(got[2], []float64{4, 5, -4, -5}) || !near(got[3], []float64{math.Tanh(-4), math.Tanh(-5)}) || p.Outputs[3].Path != "probe:f/y/act/z[b=1]" {
 		t.Errorf("probes %v %v at %s", got[2], got[3], p.Outputs[3].Path)
 	}
 	o.Remat = true

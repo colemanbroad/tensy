@@ -96,7 +96,7 @@ func (f *folder) compiled(s site, at syntax.Pos, source func(string) string) str
 	}
 	var out []string
 	for _, b := range saved.Bindings {
-		if b.Source != s.def.File || b.Line != s.def.Line || b.Col != s.def.Col || b.Name != s.Name || b.DType == "" {
+		if b.Source != s.Def.File || b.Line != s.Def.Line || b.Col != s.Def.Col || b.Name != s.Name || b.DType == "" {
 			continue
 		}
 		row := b.Context + "  ["

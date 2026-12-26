@@ -78,9 +78,10 @@ instruction selection. Measure memory and speed on the intended device.
 
 ## Scopes
 
-Rules use the same slash-separated paths as probes. A suffix like `mlp`
-matches every call to that function or binding of that name. Use `mha/z`
-to narrow the match. Within a path, `*` matches one segment, `**` matches
+Rules use the same [paths](grammar.md#paths) as probes, which list the
+functions and variables that lead to a value. The end of a path is enough, so
+`mlp` matches every call to that function or binding of that name. Use `mha/z`
+or `r/mha` to narrow the match. Within a path, `*` matches one segment, `**` matches
 zero or more and `(a|b)` matches either name. A standalone `*` sets the
 entry defaults once. Lines can include `#` comments.
 

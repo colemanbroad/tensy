@@ -182,8 +182,8 @@ eps = 0.5
 
 loss(x : [n i]float, w : Layer, t : [n]&o)
     y = dense(x, w)
-    y = y + eps
-    z = for n. y[o=t]
+    v = y + eps
+    z = for n. v[o=t]
     acc = for i with s = 0
         s + sum{n} z *n x
     acc + sum{j} for j. j * eps
@@ -200,14 +200,14 @@ func TestEditor(t *testing.T) {
 	}{
 		{"hover", "de‸nse(x, w)", []string{"dense(x : [i ...]float, w : Layer) → [o ...]float", "# here: [", "Apply one layer."}},
 		{"hover", "w : La‸yer", []string{"type Layer", "k : [i o]float", "Weights of one layer."}},
-		{"hover", "‸y[o=t]", []string{"y : [o]float", "local of `loss`"}},
-		{"hover", "y[‸o=t]", []string{"o : index"}},
+		{"hover", "‸v[o=t]", []string{"v : [o]float", "local of `loss`"}},
+		{"hover", "v[‸o=t]", []string{"o : index"}},
 		{"hover", "sum{‸n} z", []string{"Index of `x : [n i]float`"}},
 		{"hover", "sum{‸j}", []string{"|j| = 3"}},
 		{"hover", "+ e‸ps", []string{"eps = 0.5", "eps : float"}},
 		{"definition", "de‸nse(x, w)", []string{"lib.tensy", `"line":6`}},
-		{"definition", "for n. ‸y[", []string{`"line":5`}}, // the second y
-		{"definition", "y = ‸y + eps", []string{`"line":4`}},
+		{"definition", "for n. ‸v[", []string{`"line":5`}},
+		{"definition", "v = ‸y + eps", []string{`"line":4`}},
 		{"definition", "sum{‸j}", []string{`"character":1,"line":0`}},
 		{"definition", "    ‸s + sum", []string{`"character":21,"line":7`}},
 		{"prepareRename", "+ e‸ps", []string{`"placeholder":"eps"`}},
@@ -298,7 +298,7 @@ func TestComplete(t *testing.T) {
 		{"g(x : ", "g(x : ‸", []string{`"float"`, `"Layer"`}, []string{`"dense"`}},
 		{"    q = 1  # w.", "# w.‸", []string{"[]"}, nil},
 	} {
-		text := strings.Replace(app, "    y = y + eps", x.line, 1)
+		text := strings.Replace(app, "    v = y + eps", x.line, 1)
 		c.open("app.tensy", text)
 		got := c.ask("completion", "app.tensy", text, x.mark)
 		for _, w := range x.want {

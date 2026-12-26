@@ -31,8 +31,9 @@ type Compiler struct {
 	probes     []*probe
 	probed     []*Val
 	probeNames []string
-	seen       map[string]bool
-	sample     *sampler // set when checking
+	seen       map[string]kept
+	ambiguous  *syntax.Error // the first probe that stands for two values
+	sample     *sampler      // set when checking
 	report     *Report
 }
 
@@ -85,7 +86,7 @@ type Binding struct {
 
 func newCompiler(files []*syntax.File) *Compiler {
 	c := &Compiler{g: graph.New(), funcs: map[string]*syntax.Func{}, records: map[string]*syntax.Record{}, files: map[string]*syntax.File{},
-		constants: map[string]*scope{}, lengths: map[string]int64{}, seen: map[string]bool{}, host: precision.Uniform("f32")}
+		constants: map[string]*scope{}, lengths: map[string]int64{}, seen: map[string]kept{}, host: precision.Uniform("f32")}
 	for _, f := range files {
 		c.files[f.Path] = f
 		for _, fn := range f.Funcs {
@@ -105,7 +106,7 @@ func (c *Compiler) file(path string) *scope {
 	if s := c.constants[path]; s != nil {
 		return s
 	}
-	s := &scope{Compiler: c, vars: map[string]*Val{}, sizes: map[string]int64{}, inner: map[string][]int64{}, coords: map[string]*coord{}, mode: c.host}
+	s := &scope{Compiler: c, vars: map[string]*Val{}, given: map[string]syntax.Pos{}, sizes: map[string]int64{}, inner: map[string][]int64{}, coords: map[string]*coord{}, mode: c.host}
 	c.constants[path] = s
 	for _, st := range c.files[path].Consts {
 		s.statement(st)
@@ -159,6 +160,9 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		c.probes = append(c.probes, q)
 	}
 	v := c.enter(f)
+	if c.ambiguous != nil {
+		return nil, c.ambiguous
+	}
 	if err := c.prec.Check(); err != nil {
 		return nil, err
 	}
@@ -216,10 +220,10 @@ func differentiated(f *syntax.Func, wrt string) *syntax.Func {
 // enter evaluates the function being compiled or checked.
 func (c *Compiler) enter(f *syntax.Func) *Val {
 	file := c.file(f.File)
-	s := &scope{Compiler: c, fn: f, vars: map[string]*Val{}, sizes: map[string]int64{}, inner: map[string][]int64{},
+	s := &scope{Compiler: c, fn: f, vars: map[string]*Val{}, given: map[string]syntax.Pos{}, sizes: map[string]int64{}, inner: map[string][]int64{},
 		groups: map[string][]string{}, coords: map[string]*coord{}}
 	if f.ID != "" {
-		s.path = []string{f.ID}
+		s.path, s.calls = []string{f.ID}, []syntax.Name{f.Name}
 	}
 	for k, v := range file.vars {
 		s.vars[k] = v
@@ -396,12 +400,18 @@ func (m *Module) decisions(opts Options) {
 	}
 }
 
-// probe asks for a value inside the program, such as "gpt2/xl" or "**/softmax/ex[b=0]".
+// probe asks for a value inside the program, such as "attn/z" or "**/softmax/ex[b=0]".
 type probe struct {
 	raw     string
 	path    []string
 	at      map[string]int64
 	matched bool
+}
+
+// kept is a value that a probe returns, with the calls that led to it.
+type kept struct {
+	v     *Val
+	calls []syntax.Name
 }
 
 func parseProbe(raw string) (*probe, error) {
@@ -434,7 +444,7 @@ func parseProbe(raw string) (*probe, error) {
 
 // probe keeps a value that a probe asks for. Values inside loops have no single result.
 func (s *scope) probe(name string, v *Val) {
-	if s.looped || len(s.path) == 0 {
+	if s.looped || len(s.calls) == 0 {
 		return
 	}
 	path := append(slices.Clone(s.path), name)
@@ -464,14 +474,27 @@ func (s *scope) probe(name string, v *Val) {
 		if len(picks) > 0 {
 			key += "[" + strings.Join(picks, ",") + "]"
 		}
-		if s.seen[key] {
+		if old, ok := s.seen[key]; ok {
+			if s.ambiguous == nil && !slices.Equal(old.v.nodes(), v.nodes()) {
+				s.ambiguous = s.twice(strings.Join(path, "/"), old.calls)
+			}
 			continue
 		}
-		s.seen[key] = true
+		s.seen[key] = kept{v, s.calls}
 		x.paths(key, func(path string, x *Val) {
 			s.probed, s.probeNames = append(s.probed, x), append(s.probeNames, path)
 		})
 	}
+}
+
+// twice explains two values with one path, which come from calling a function twice in one expression.
+func (s *scope) twice(path string, old []syntax.Name) *syntax.Error {
+	for i, call := range s.calls {
+		if i < len(old) && call != old[i] {
+			return &syntax.Error{Pos: call.Pos, Msg: fmt.Sprintf("'%s' stands for two values, since %s is also called at line %d. Name the result of one call first, as in y = %s(…)", path, call.ID, old[i].Line, call.ID)}
+		}
+	}
+	return &syntax.Error{Pos: s.fn.Pos, Msg: fmt.Sprintf("'%s' stands for two values. Rename one of them", path)}
 }
 
 func keys[V any](m map[string]V) func(func(string) bool) {
@@ -486,13 +509,13 @@ func keys[V any](m map[string]V) func(func(string) bool) {
 
 // record tells the editor about a binding.
 func (s *scope) record(n syntax.Name, v *Val, storage bool) {
-	if s.report != nil && len(s.path) <= 1 {
+	if s.report != nil && len(s.calls) <= 1 {
 		s.report.Types[n.Pos] = v.String()
 	}
 	if s.opts.Inspection == nil || s.fn == nil {
 		return
 	}
-	b := Binding{Source: n.File, Name: n.ID, Context: strings.Join(s.path, " → "), Line: n.Line, Col: n.Col, Mode: s.mode, StorageOnly: storage}
+	b := Binding{Source: n.File, Name: n.ID, Context: strings.Join(s.path, "/"), Line: n.Line, Col: n.Col, Mode: s.mode, StorageOnly: storage}
 	if v.Node != nil {
 		b.DType, b.Axes, b.Dims = v.Node.DT, names(v.Axes), v.Node.Dims
 	}

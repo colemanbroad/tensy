@@ -18,10 +18,9 @@ type Symbol struct {
 	Refs       []syntax.Pos // includes Def
 }
 
-// site is one mention of a symbol. A name assigned twice has several definitions.
+// site is one mention of a symbol.
 type site struct {
 	*Symbol
-	def  syntax.Pos
 	Type string // here
 }
 
@@ -62,14 +61,14 @@ func newTable(files []*syntax.File) *table {
 		}
 	}
 	for _, f := range files {
-		top := walker{t, f.Path, map[string]site{}, map[string]bool{}}
+		top := walker{t, f.Path, map[string]site{}}
 		for _, st := range f.Consts {
 			top.statement(st)
 		}
 		for _, fn := range f.Funcs {
-			w := walker{t, fn.ID, maps.Clone(top.vars), map[string]bool{}}
+			w := walker{t, fn.ID, maps.Clone(top.vars)}
 			for _, p := range fn.Params {
-				w.vars[p.ID], w.own[p.ID] = t.sites[p.Pos], true
+				w.vars[p.ID] = t.sites[p.Pos]
 			}
 			w.block(fn.Body)
 		}
@@ -122,7 +121,7 @@ func (t *table) same(s *Symbol) []*Symbol {
 
 func (t *table) define(n syntax.Name, kind, owner, typ string) *Symbol {
 	s := &Symbol{Name: n.ID, Kind: kind, Owner: owner, Def: n.Pos}
-	t.mention(n.Pos, site{s, n.Pos, typ})
+	t.mention(n.Pos, site{s, typ})
 	return s
 }
 
@@ -145,12 +144,11 @@ func (t *table) find(path string, line, col int) (syntax.Pos, site, bool) {
 	return best, s, ok
 }
 
-// walker follows the variables of one function. own marks names bound in the current block.
+// walker follows the variables of one function.
 type walker struct {
 	*table
 	owner string
 	vars  map[string]site
-	own   map[string]bool
 }
 
 func (w walker) block(b *syntax.Block) {
@@ -175,19 +173,16 @@ func (w walker) statement(st syntax.Stmt) {
 }
 
 func (w walker) bind(n syntax.Name) {
-	typ := w.report.Types[n.Pos]
-	if w.own[n.ID] {
-		w.mention(n.Pos, site{w.vars[n.ID].Symbol, n.Pos, typ})
-	} else if w.owner == n.File {
-		w.define(n, "constant", w.owner, typ)
-	} else {
-		w.define(n, "local", w.owner, typ)
+	kind := "local"
+	if w.owner == n.File {
+		kind = "constant"
 	}
-	w.vars[n.ID], w.own[n.ID] = w.sites[n.Pos], true
+	w.define(n, kind, w.owner, w.report.Types[n.Pos])
+	w.vars[n.ID] = w.sites[n.Pos]
 }
 
 func (w walker) inner() walker {
-	return walker{w.table, w.owner, maps.Clone(w.vars), map[string]bool{}}
+	return walker{w.table, w.owner, maps.Clone(w.vars)}
 }
 
 func (w walker) expr(e syntax.Expr) {
@@ -198,7 +193,7 @@ func (w walker) expr(e syntax.Expr) {
 		if s.Symbol != nil && s.Kind == "constant" {
 			w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 		}
-		w.mention(e.Pos, site{s.Symbol, s.def, w.report.Exprs[e]})
+		w.mention(e.Pos, site{s.Symbol, w.report.Exprs[e]})
 	case *syntax.Unary:
 		w.expr(e.X)
 	case *syntax.Binary:
@@ -242,7 +237,7 @@ func (w walker) expr(e syntax.Expr) {
 			typ = w.vars[n.ID].Type
 		}
 		if s := w.field(typ, e.Name); s != nil {
-			w.mention(e.Pos, site{s, s.Def, w.report.Exprs[e]})
+			w.mention(e.Pos, site{s, w.report.Exprs[e]})
 			w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 		}
 	case *syntax.Call:
@@ -257,14 +252,14 @@ func (w walker) expr(e syntax.Expr) {
 			w.reads = append(w.reads, use{w.owner, e.Fn.ID, shown})
 		}
 		if s := w.globals[e.Fn.ID]; s != nil {
-			w.mention(e.Fn.Pos, site{s, s.Def, w.report.Exprs[e]})
+			w.mention(e.Fn.Pos, site{s, w.report.Exprs[e]})
 		}
 		if s := w.members[e.Fn.ID+"."+e.Wrt.ID]; s != nil {
-			w.mention(e.Wrt.Pos, site{s, s.Def, ""})
+			w.mention(e.Wrt.Pos, site{s, ""})
 		}
 		for _, n := range e.Fields {
 			if s := w.members[e.Fn.ID+"."+n.ID]; s != nil {
-				w.mention(n.Pos, site{s, s.Def, ""})
+				w.mention(n.Pos, site{s, ""})
 				w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 			}
 		}
@@ -343,7 +338,7 @@ func (t *table) indices(f *syntax.File) {
 				continue
 			}
 			if s := t.globals[n.ID]; s != nil {
-				t.mention(n.Pos, site{s, s.Def, ""})
+				t.mention(n.Pos, site{s, ""})
 				continue
 			}
 			s := own[n.ID]

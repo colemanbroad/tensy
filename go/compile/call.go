@@ -170,12 +170,13 @@ func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, posi
 
 // apply evaluates a function body with its own names for the caller's indices.
 func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
-	if len(s.path) > 60 {
+	if len(s.calls) > 60 {
 		s.fail(e.Pos, "%s calls itself without end", f.ID)
 	}
 	file := s.file(f.File)
-	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), sizes: maps.Clone(file.sizes), inner: map[string][]int64{},
-		groups: map[string][]string{}, coords: map[string]*coord{}, path: append(slices.Clone(s.path), f.ID), looped: s.looped}
+	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), given: map[string]syntax.Pos{}, sizes: maps.Clone(file.sizes), inner: map[string][]int64{},
+		groups: map[string][]string{}, coords: map[string]*coord{}, looped: s.looped,
+		path: append(slices.Clone(s.path), f.ID), calls: append(slices.Clone(s.calls), syntax.Name{Pos: e.Pos, ID: f.ID})}
 	in.mode = s.prec.At(in.path, s.mode)
 
 	// Match the caller's indices with the parameter's.
@@ -333,7 +334,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 func (s *scope) body(e *syntax.Call, in *scope) *Val {
 	defer func() {
 		if r := recover(); r != nil {
-			if err, ok := r.(*syntax.Error); ok && len(s.path) == 1 {
+			if err, ok := r.(*syntax.Error); ok && len(s.calls) == 1 {
 				r = &syntax.Error{Pos: e.Pos, Msg: "in " + e.Fn.ID + ", " + err.Msg, From: cmp.Or(err.From, &err.Pos)}
 			}
 			panic(r)
@@ -352,7 +353,7 @@ func typeElem(t *syntax.Type) string {
 func (s *scope) bindParam(p syntax.Param, v *Val) {
 	v = s.store(v)
 	s.note(p.Pos, v)
-	s.vars[p.ID] = v
+	s.vars[p.ID], s.given[p.ID] = v, p.Pos
 	s.record(p.Name, v, true)
 }
 
@@ -391,11 +392,9 @@ func (s *scope) loop(e *syntax.Loop) *Val {
 	state := make([]*Val, len(e.Vars))
 	modes := make([]precision.Mode, len(e.Vars))
 	for i, x := range e.Init {
-		saved := s.mode
-		s.mode = s.prec.At(append(s.path, e.Vars[i].ID), saved)
-		modes[i] = s.mode
-		state[i] = s.store(s.eval(x))
-		s.mode = saved
+		in := s.named(e.Vars[i].ID)
+		modes[i] = in.mode
+		state[i] = in.store(in.eval(x))
 	}
 	for range 12 {
 		out, next := s.run(e, n, state, modes)
@@ -428,6 +427,9 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 		in.coords[e.Over] = &coord{at: i}
 		delete(in.vars, e.Over)
 		cur := all.with(now[:count])
+		for _, v := range e.Vars {
+			delete(in.given, v.ID) // a loop variable can hide a name from outside
+		}
 		for j, v := range e.Vars {
 			in.set(v, cur.Items[j], true)
 		}

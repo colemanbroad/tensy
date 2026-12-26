@@ -65,11 +65,11 @@ gptloss(p : GptW, tk : [b pos]&vo, y : [b pos]&vo) = mean{b pos} xent{vo}(gpt2(t
 
 # AdamW: weight decay multiplies p directly, outside Adam's moments.
 gpttrain(p : GptW, tk : [s b pos]&vo, y : [s b pos]&vo) → GptW
-    p, m, v = for s with p = p, m = 0, v = 0
+    trained, m, v = for s with p = p, m = 0, v = 0
         g  = grad{p}(gptloss)(p, tk, y)
         m' = d1 * m + (1 - d1) * g
         v' = d2 * v + (1 - d2) * g^2
         mh = m' / (1 - d1^(s + 1))
         vh = v' / (1 - d2^(s + 1))
         p - lr * (mh / (sqrt(vh) + 1e-8) + wd * p), m', v'
-    p
+    trained

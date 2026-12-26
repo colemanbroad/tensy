@@ -40,12 +40,12 @@ loss(p : Net, x[c n d]) = mean{c n} log(1 + exp((1 - 2 * c) * net(x, p)))
 
 train(p : Net, x[c n d]) → Net
     |step| = 1000
-    p, m, v = for step with p = p, m = 0, v = 0
+    trained, m, v = for step with p = p, m = 0, v = 0
         g  = grad{p}(loss)(p, x)
         m' = 0.9 * m + 0.1 * g
         v' = 0.99 * v + 0.01 * g^2
         p - 0.01 * m' / (sqrt(v') + 1e-8), m', v'
-    p
+    trained
 ```
 
 `*d` means multiply and sum over `d`. In the loss, `c` is 0 for points of the

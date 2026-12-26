@@ -230,7 +230,7 @@ func (f *folder) remember() {
 	now := map[string][]entry{}
 	var defs []syntax.Pos
 	for at, s := range f.sites {
-		if at == s.def || at == s.Def {
+		if at == s.Def {
 			defs = append(defs, at)
 		}
 	}
@@ -300,13 +300,10 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 	case "textDocument/hover":
 		return object{"contents": object{"kind": "markdown", "value": f.hover(at, sym, s.source)}, "range": span(at)}, nil
 	case "textDocument/definition":
-		if sym.def.Line == 0 {
-			sym.def = sym.Def
-		}
-		if sym.def.File == syntax.Library {
+		if sym.Def.File == syntax.Library {
 			return nil, nil // it has no file to open
 		}
-		return location(sym.def), nil
+		return location(sym.Def), nil
 	case "textDocument/references", "textDocument/documentHighlight":
 		out := []object{}
 		for _, p := range sym.Refs {

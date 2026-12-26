@@ -148,6 +148,8 @@ all of them. To pair the rest, put `for` around the call.
 
 A function body is one expression after `=`, or indented lines of which the
 last is the result. `a, b` returns two values, and `x, y = f(z)` unpacks them.
+A name gets a value only once in a function. A loop variable may reuse a name
+from outside the loop, as in `for i with w = w`.
 `assert` checks a fact about lengths when compiling, and rejects a condition
 that depends on data. Functions cannot call themselves. When you compile a
 function, its untyped parameters are `float` inputs.
@@ -237,6 +239,31 @@ lengths, such as `x[i=5]` when `i` has 3 entries, is reported when you compile.
 
 It also shows what a function returns and which lengths have to match although
 their names differ, as in `f(x[p], y[q]) → [p]float where |p| = |q|`.
+
+## Paths
+
+The path of a value lists the functions and variables that lead to it, starting
+with the function you compile.
+
+```tensy
+scaled(x[i])
+    top = max{i} abs(x)
+    x / top
+
+similar(x[i], y[i])
+    a = scaled(x)
+    b = scaled(y)
+    sum{i} a * b
+```
+
+`similar/a/scaled/top` and `similar/b/scaled/top` are the two maxima. `--probe`
+returns the values at such paths, and [precision rules](precision.md#scopes) use
+them too. The last line of a function and a line that assigns several names add
+no variable to the path.
+
+With `sum{i} scaled(x) * scaled(y)`, both maxima would be `similar/scaled/top`.
+Asking for that path is an error that shows which call needs a name. Probes
+cannot return values from inside a loop.
 
 ## Running
 

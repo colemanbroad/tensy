@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"tensy/precision"
 	"tensy/syntax"
 )
 
@@ -70,6 +71,12 @@ func TestRejects(t *testing.T) {
 		{"f(x[p]) → &p = |p| + 3", "1", "always outside index 'p'"},
 		{"f(a : int, b : int, c : int, d : int)\n    |p| = a * c\n    |q| = d\n    x = for p. 1.0\n    y = for q. 2.0\n    x + y{q → p}", "6", "two different lengths"},
 		{"scale(x[p], a) = x * a\nf(x[p], a[p]) = scale(x, a)", "2", "List it in the signature"},
+		{"f(x[p])\n    y = x + 1\n    y = y * 2\n    y", "3", "'y' already has a value from line 2"},
+		{"f(x[p])\n    x = x + 1\n    x", "2", "'x' already has a value from line 1"},
+		{"f(x[p])\n    y = x + 1\n    for p.\n        y = x\n        y", "4", "'y' already has a value from line 2"},
+		{"f(x[p])\n    y, y = x, x\n    y", "2", "'y' already has a value"},
+		{"f(x[p])\n    |i| = 3\n    for i with x = x\n        x = x + 1\n        x", "4", "'x' already has a value from line 3"},
+		{"eps = 1\neps = 2\nf(x[p]) = x + eps", "2", "'eps' already has a value from line 1"},
 		{"f(x[p]) = x{q=p}", "1", "a rename looks like x{old → new}"},
 		{"f(x[p]) = x{q}", "1", "a rename looks like x{old → new}"},
 		{"f(x[p q]) = x{p q → r}", "1", "renames 2 indices to 1"},
@@ -281,6 +288,47 @@ func TestRecordLengths(t *testing.T) {
 }
 
 // The programs in the documents must be valid. Each document can use the examples.
+// A path names the functions and variables on the way to a value.
+func TestPaths(t *testing.T) {
+	src := "norm(x[i])\n    d = x - mean{i} x\n    d / sqrt(sum{i} d^2)\n" +
+		"f(x[i])\n    |s| = 2\n    a = norm(x)\n    b = for s with a = norm(x^2)\n        c = norm(a)\n        c + s\n    y = norm(a) + x\n    y + b + norm(norm(x^3))\n" +
+		"same(x[i]) = norm(x) + norm(x)\n"
+	files := []*syntax.File{syntax.Parse("a.tensy", src)}
+	for _, c := range []struct{ fn, probe, want string }{
+		{"f", "f/a/norm/d", "probe:f/a/norm/d"},
+		{"f", "a/norm/d", "probe:f/a/norm/d probe:f/b/a/norm/d"},
+		{"f", "f/(a|y)/norm/d[i=1]", "probe:f/a/norm/d[i=1] probe:f/y/norm/d[i=1]"},
+		{"f", "f/b/a/norm/d", "probe:f/b/a/norm/d"},
+		{"f", "f/a", "probe:f/a"},
+		{"f", "f/norm/d", "a.tensy:11:13: 'f/norm/d' stands for two values, since norm is also called at line 11"},
+		{"f", "**/d", "stands for two values"},
+		{"same", "same/norm/d", "probe:same/norm/d"}, // one value, computed once
+	} {
+		m, err := Compile(files, c.fn, Options{Dims: map[string]int64{"i": 4}, Probes: []string{c.probe}})
+		got := fmt.Sprint(err)
+		if err == nil {
+			var paths []string
+			for _, l := range m.Outputs[m.Results:] {
+				paths = append(paths, l.Path)
+			}
+			got = strings.Join(paths, " ")
+		}
+		if err == nil && got != c.want || err != nil && !strings.Contains(got, c.want) {
+			t.Errorf("%s gives %s, want %s", c.probe, got, c.want)
+		}
+	}
+	for rule, want := range map[string]string{"f/a/norm": "", "norm/d": "", "f/b/c/norm": "", "f/norm/d": "", "f/c": "matched no scope or binding"} {
+		p, err := precision.Parse(rule + ": compute f64\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Compile(files, "f", Options{Dims: map[string]int64{"i": 4}, Precision: p})
+		if want == "" && (err != nil || !strings.Contains(m.MLIR, "f64")) || want != "" && !strings.Contains(fmt.Sprint(err), want) {
+			t.Errorf("a rule for %s gives %v, want %q", rule, err, want)
+		}
+	}
+}
+
 func TestDocuments(t *testing.T) {
 	paths, err := filepath.Glob("../../examples/*.tensy")
 	if err != nil {
