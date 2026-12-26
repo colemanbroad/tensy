@@ -2,31 +2,31 @@
 # Uses stdlib.tensy: lrelu, gelu, znorm, layernorm, attn, conv, upconv,
 # patchify, concat, mse.
 #
-# 12-layer ViT on 16^3 patches, hidden states after layers 4, 7 and 10
-# (0-based l=3, 6, 9) upsampled via transposed convolutions, and a U-Net
-# decoder of residual blocks with instance norm and leaky ReLU (0.01).
+# This 1D version groups 16 positions per token. Transformer layers 4, 7
+# and 10 feed the skip paths. The last layer starts the decoder.
+# The encoder uses [b tok dim]. Each decoder level has its own [p c].
 
-|j|  = 3   # query, key and value
-|rp| = 16  # patch size
-|r|  = 2   # each step up doubles the resolution
+|j|     = 3   # query, key and value
+|patch| = 16  # patch size
+|r|     = 2   # each step up doubles the resolution
 
 # ---- weights ----
 
 type VitBlockW
-    ga sa gb sb : [m]float
-    w           : [j m h c]float
-    u           : [h c m]float
-    bu          : [m]float
-    wa          : [m f]float
+    ga sa gb sb : [dim]float
+    w           : [j dim h d]float
+    u           : [h d dim]float
+    bu          : [dim]float
+    wa          : [dim f]float
     ba          : [f]float
-    wb          : [f m]float
-    bb          : [m]float
+    wb          : [f dim]float
+    bb          : [dim]float
 
 type VitW
-    we    : [rp a m]float
-    be    : [m]float
-    pe    : [n m]float
-    gf sf : [m]float
+    we    : [patch ch dim]float
+    be    : [dim]float
+    pe    : [tok dim]float
+    gf sf : [dim]float
     bl    : [l]VitBlockW
 
 type ResW
@@ -49,30 +49,30 @@ type UnetrUpW
 type UNetRW
     vt      : VitW
     e1      : ResPW
-    t2      : [r m d2]float
-    t3      : [r m d3]float
-    t4      : [r m d4]float
+    t2      : [r dim c2]float
+    t3      : [r dim c3]float
+    t4      : [r dim c4]float
     s2a s2b : StepW
     s3      : StepW
     u5 u4   : UnetrUpW
     u3 u2   : UnetrUpW
-    wo      : [c1' k]float
+    wo      : [c k]float
     bo      : [k]float
 
 # ---- ViT backbone ----
 
-vitattn(x[n m ...], w[j m h c], u[h c m], bu[m])
-    z = x *m w
-    attn{c n' c}(z[j=0], z[j=1]{n → n'}, z[j=2]{n → n'}) *{h c} u + bu
+vitattn(x[tok dim ...], w[j dim h d], u[h d dim], bu[dim])
+    z = x *dim w
+    attn{d tok' d}(z[j=0], z[j=1]{tok → tok'}, z[j=2]{tok → tok'}) *{h d} u + bu
 
-vitmlp(x[m ...], wa[m f], ba[f], wb[f m], bb[m]) = gelu(x *m wa + ba) *f wb + bb
+vitmlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim]) = gelu(x *dim wa + ba) *f wb + bb
 
-vitblock(x[n m ...], k : VitBlockW)
-    r = x + vitattn(layernorm{m}(x, k.ga, k.sa, 1e-5), k.w, k.u, k.bu)
-    r + vitmlp(layernorm{m}(r, k.gb, k.sb, 1e-5), k.wa, k.ba, k.wb, k.bb)
+vitblock(x[tok dim ...], k : VitBlockW)
+    r = x + vitattn(layernorm{dim}(x, k.ga, k.sa, 1e-5), k.w, k.u, k.bu)
+    r + vitmlp(layernorm{dim}(r, k.gb, k.sb, 1e-5), k.wa, k.ba, k.wb, k.bb)
 
-vit_enc(x[b p a], w : VitW) → [l b n m]float
-    scan l with x = patchify{p a rp m → n m}(x, w.we) + w.be + w.pe
+vit_enc(x[b p ch], w : VitW) → [l b tok dim]float
+    scan l with x = patchify{p ch patch dim → tok dim}(x, w.we) + w.be + w.pe
         vitblock(x, w.bl[l=l])
 
 # ---- decoder blocks ----
@@ -86,25 +86,43 @@ resp(x[b p c], k : ResPW) → [b p c"]float
     s = znorm{p}(x *c k.wp, 1e-5)
     lrelu(s + znorm{p}(conv{p c' u c"}(y, k.wb), 1e-5), 0.01)
 
-unetr_step(x[b p c], k : StepW) → [b p' c']float = res{b p' c'}(upconv(x, k.wt), k.k)
+# Each resolution owns its spatial and channel lengths. Only b is shared.
+type FeatureMap
+    data : [p c]float
 
-unetr_up(x[b p c], s[b p' c"], k : UnetrUpW) → [b p' c1]float
-    resp{b p' c0 → b p' c1}(concat{c' c" → c0}(upconv(x, k.wt), s), k.k)
+unetr_project(x[b tok dim], wt[r dim c]) → [b]FeatureMap
+    FeatureMap(data=upconv{tok dim r c → p c}(x, wt))
 
-unetr(x[b p a], w : UNetRW) → [b p k]float
-    z     = vit_enc(x, w.vt)
-    e1    = resp{b p a → b p c1}(x, w.e1)
-    e2_p4 = upconv{n m r d2 → p4 d2}(z[l=3], w.t2)
-    e2_p3 = unetr_step{b p4 d2 → b p3 d2}(e2_p4, w.s2a)
-    e2    = unetr_step{b p3 d2 → b p2 d2}(e2_p3, w.s2b)
-    e3_p4 = upconv{n m r d3 → p4 d3}(z[l=6], w.t3)
-    e3    = unetr_step{b p4 d3 → b p3 d3}(e3_p4, w.s3)
-    e4    = upconv{n m r d4 → p4 d4}(z[l=9], w.t4)
-    zf    = layernorm{m}(z[l=|l| - 1], w.vt.gf, w.vt.sf, 1e-5)
-    y4    = unetr_up{b n m p4 d4 → b p4 c4}(zf, e4, w.u5)
-    y3    = unetr_up{b p4 c4 p3 d3 → b p3 c3}(y4, e3, w.u4)
-    y2    = unetr_up{b p3 c3 p2 d2 → b p2 c2}(y3, e2, w.u3)
-    y1    = unetr_up{b p2 c2 p c1 → b p c1'}(y2, e1, w.u2)
-    y1 *c1' w.wo + w.bo
+unetr_step(x : [b]FeatureMap, w : StepW) → [b]FeatureMap
+    fine = upconv(x.data, w.wt)
+    FeatureMap(data=res{b p' c' → b p c}(fine, w.k))
 
-unetr_loss(w : UNetRW, x[b p a], y[b p k]) = mse{(b p k)}(unetr(x, w), y)
+unetr_up(x : [b]FeatureMap, skip : [b]FeatureMap, w : UnetrUpW) → [b]FeatureMap
+    fine = upconv(x.data, w.wt)
+    both = concat{c' c" → join}(fine, skip.data{p c → p' c"})
+    FeatureMap(data=resp{b p' join → b p c}(both, w.k))
+
+unetr(x[b p ch], w : UNetRW) → [b p k]float
+    z      = vit_enc(x, w.vt)
+    last   = layernorm{dim}(z[l=|l| - 1], w.vt.gf, w.vt.sf, 1e-5)
+    bottom = FeatureMap(data=last{tok dim → p c})
+
+    # Project the transformer taps to 1/8 resolution.
+    tap2 = unetr_project(z[l=3], w.t2{c2 → c})
+    tap3 = unetr_project(z[l=6], w.t3{c3 → c})
+    tap4 = unetr_project(z[l=9], w.t4{c4 → c})
+
+    # Build skips at full, half, quarter and eighth resolution.
+    skip1     = FeatureMap(data=resp{b p ch → b p c}(x, w.e1))
+    skip2_mid = unetr_step(tap2, w.s2a)
+    skip2     = unetr_step(skip2_mid, w.s2b)
+    skip3     = unetr_step(tap3, w.s3)
+    skip4     = tap4
+
+    y4 = unetr_up(bottom, skip4, w.u5)
+    y3 = unetr_up(y4, skip3, w.u4)
+    y2 = unetr_up(y3, skip2, w.u3)
+    y1 = unetr_up(y2, skip1, w.u2)
+    y1.data *c w.wo + w.bo
+
+unetr_loss(w : UNetRW, x[b p ch], y[b p k]) = mse{(b p k)}(unetr(x, w), y)

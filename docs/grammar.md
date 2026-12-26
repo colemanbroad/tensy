@@ -192,8 +192,34 @@ blend(a, p : Layer, q : Layer) = Layer(k=a * p.k + (1 - a) * q.k, b=a * p.b + (1
 
 An array of records is a record of arrays. Arithmetic, reductions, selections
 and `for` act on every field, and reading a field gives the same answer before
-or after. Each record that a function makes has its own lengths. Rename the
-index of one before you combine two of them.
+or after. Each record that a function makes has its own lengths.
+
+### Naming indices across resolutions
+
+Use index names for the roles of axes and variable names for the stages of a
+model. In [UNETR](../examples/unetr.tensy), the transformer uses `tok` for tokens
+and `dim` for embedding features. Every decoder stage uses `p` for spatial
+positions and `c` for channels.
+
+```tensy
+type FeatureMap
+    data : [p c]float
+
+unetr_up(x : [b]FeatureMap, skip : [b]FeatureMap, w : UnetrUpW) → [b]FeatureMap
+    fine = upconv(x.data, w.wt)
+    both = concat{c' c" → join}(fine, skip.data{p c → p' c"})
+    FeatureMap(data=resp{b p' join → b p c}(both, w.k))
+```
+
+The call `y3 = unetr_up(y4, skip3, w.u4)` tells you which skip the decoder
+uses. The two maps share the batch index `b`. Each has its own `p` and `c`,
+so `y4` can have 32 positions while `skip3` has 64.
+
+Keep the renames where the tensors meet. Here `upconv` doubles the resolution,
+giving `fine` the indices `[b p' c']`. Naming the skip's positions `p'` requires
+the two maps to have the same number of positions. Naming its channels `c"`
+keeps them separate from `c'` until `concat` joins them. The next stage gets
+a fresh map with the familiar names `p` and `c`.
 
 ## Gradients
 
