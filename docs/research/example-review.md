@@ -1,5 +1,9 @@
 # Four models as a language design test
 
+> **Historical.** This was written for the Python compiler, whose syntax had
+> features that Tensy no longer has. Its commands and programs run at commit
+> [`4855703c`](https://github.com/colemanbroad/tensy/tree/4855703c). See [the language](../grammar.md) for the current rules.
+
 Read the code blocks as design sketches. The linked examples run today.
 Each sketch reuses the corresponding model's weights and library functions
 unless it explicitly defines a different interface. The question is what
@@ -119,7 +123,7 @@ one training update with the reference before pursuing alias expansion.
 
 The [unrolled model](../../examples/unet.tensy) gives each level private
 spatial and channel lengths through a one-field record. The
-[working stages](../../examples/unet_levels.tensy) now carry tensors
+[working stages](https://github.com/colemanbroad/tensy/blob/4855703c/examples/unet_levels.tensy) now carry tensors
 directly. The scan infers per-level lengths from the seed and the step's
 declared input and result. This sketch goes further by omitting step
 return types and inferring the channel alignment at the head.
@@ -160,7 +164,7 @@ the record actually made the model easier to understand.
 
 ## GAT · Put the references in the input
 
-[Working GAT](../../examples/graph_rows.tensy) already works for dense and
+[Working GAT](https://github.com/colemanbroad/tensy/blob/4855703c/examples/graph_rows.tensy) already works for dense and
 packed neighborhoods. If a caller owns vertex records, bundle their
 features and source references. Name the score vectors by their roles.
 
@@ -193,7 +197,7 @@ reuse their input buffers directly.
 
 Moving the source projection before the gather reduces its work from one
 dot per edge to one per vertex. In two runs of
-[`bench/packed_rows.py`](../../bench/packed_rows.py) on CPU with 512 vertices,
+[`bench/packed_rows.py`](https://github.com/colemanbroad/tensy/blob/4855703c/bench/packed_rows.py) on CPU with 512 vertices,
 4,096 edges and width 16, the warm packed forward medians changed as follows.
 The rewrite also expresses the weighted sum as a contraction.
 

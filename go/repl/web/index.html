@@ -29,12 +29,12 @@
         <option value="f64">f64</option>
       </select>
 
-      <label class="ctrl-label" for="grad-select" title="Run reverse-mode source-to-source AD with respect to a parameter">AD grad</label>
+      <label class="ctrl-label" for="grad-select" title="Also compute the gradient for a parameter">Grad</label>
       <select id="grad-select" class="select">
         <option value="">off</option>
       </select>
 
-      <label class="check-pill" title="Recompute forward intermediates instead of saving min-cut residuals">
+      <label class="check-pill" title="Recompute loop steps in the backward pass instead of saving them">
         <input type="checkbox" id="remat-check">
         <span>remat</span>
       </label>
@@ -99,9 +99,8 @@
     <section class="pane vis-pane">
       <div class="tabbar">
         <button class="tab active" data-tab="vis">Visualize</button>
-        <button class="tab" data-tab="shapes">Shapes &amp; Domains</button>
+        <button class="tab" data-tab="shapes">Shapes</button>
         <button class="tab" data-tab="diagram">Penrose Diagram</button>
-        <button class="tab" data-tab="ad">AD Source</button>
         <button class="tab" data-tab="mlir">StableHLO MLIR</button>
         <button class="tab" data-tab="sched">Policies</button>
       </div>
@@ -170,10 +169,10 @@
         </div>
       </div>
 
-      <!-- TAB 2: SHAPES & DOMAINS -->
+      <!-- TAB 2: SHAPES -->
       <div class="tab-panel" id="panel-shapes">
         <div class="inspector-scroll" id="shapes-content">
-          <p class="muted">Live inferred shapes and domains appear here as you type.</p>
+          <p class="muted">Live inferred shapes appear here as you type.</p>
         </div>
       </div>
 
@@ -194,18 +193,7 @@
         </div>
       </div>
 
-      <!-- TAB 4: AD SOURCE -->
-      <div class="tab-panel" id="panel-ad">
-        <div class="subbar">
-          <span class="muted" id="ad-subtitle">Select an AD parameter in the top bar or click Generate AD.</span>
-          <div class="ctrl-spacer"></div>
-          <button id="ad-gen-btn" class="mini-btn">Generate AD</button>
-          <button id="ad-copy-btn" class="mini-btn">Copy</button>
-        </div>
-        <pre class="code-viewer mono" id="ad-code-view"></pre>
-      </div>
-
-      <!-- TAB 5: STABLEHLO MLIR -->
+      <!-- TAB 4: STABLEHLO MLIR -->
       <div class="tab-panel" id="panel-mlir">
         <div class="subbar">
           <div class="mlir-badges" id="mlir-badges"></div>
@@ -215,7 +203,7 @@
         <pre class="code-viewer mono" id="mlir-code-view"></pre>
       </div>
 
-      <!-- TAB 6: EXTERNAL SCHEDULE -->
+      <!-- TAB 5: EXTERNAL SCHEDULE -->
       <div class="tab-panel" id="panel-sched">
         <div class="subbar">
           <span class="muted">External policies</span>
@@ -228,14 +216,10 @@
           <label for="prec-editor">Precision (can change numerical results)</label>
           <textarea id="prec-editor" class="text-input mono" rows="4" spellcheck="false" placeholder="*: f32&#10;mlp: storage bf16; compute bf16; accumulate f32"></textarea>
           <label for="sched-editor">Schedule</label>
-          <textarea id="sched-editor" class="text-input mono" rows="7" placeholder="# e.g.&#10;*:   separable auto&#10;out: layout z h w"></textarea>
+          <textarea id="sched-editor" class="text-input mono" rows="7" placeholder="# e.g.&#10;gpttrain: recompute&#10;out: layout z h w"></textarea>
           <div class="info-card">
             <h4>Compiler Default Schedule (editable lockfile)</h4>
             <pre class="mono" id="sched-default-view" style="margin:0;white-space:pre-wrap;color:var(--cyan)"></pre>
-          </div>
-          <div class="info-card" id="sched-notes-card">
-            <h4>Compiler Notes</h4>
-            <div id="sched-notes-view" class="mono muted">None.</div>
           </div>
         </div>
       </div>

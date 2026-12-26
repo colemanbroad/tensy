@@ -1,47 +1,12 @@
-# 3D ViT encoder, from ssl-lejepa lib/encoders/vit3d.py, in draft Tensy syntax.
-# Uses stdlib.tensy: gelu, affine, layernorm, attn, concat.
+# 3D ViT encoder, from ssl-lejepa lib/encoders/vit3d.py.
+# Uses stdlib.tensy: gelu, affine, layernorm, attn, concat, mse.
 #
 # Not translated (all off by default): qk_norm, dropout, token dropout.
 # Register tokens live in residreg; resid is the encoder without them.
+#
+# Volumes have voxels vz vy vx. A grid gz gy gx of patches, each pz py px, covers them.
 
-type Batch int
-type Tok int
-type Dim int
-type Head int
-type HeadDim int
-type Hidden int
-type Layer int
-type Chan int
-type Z int
-type Y int
-type X int
-type Gz int
-type Gy int
-type Gx int
-type Pz int
-type Py int
-type Px int
-type Reg int
-
-b : Batch
-tok tok' : Tok
-dim : Dim
-h : Head
-c : HeadDim
-f : Hidden
-j = 3
-l : Layer
-ch : Chan
-vz : Z
-vy : Y
-vx : X
-gz : Gz
-gy : Gy
-gx : Gx
-pz : Pz
-py : Py
-px : Px
-reg : Reg
+|j| = 3  # query, key and value
 
 # ---- weights ----
 
@@ -65,55 +30,49 @@ type EncW
 # ---- layers ----
 
 mlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim])
-    hd = gelu(affine{dim f}(x, wa, ba))
-    affine{f dim}(hd, wb, bb)
+    affine{f dim}(gelu(affine{dim f}(x, wa, ba)), wb, bb)
 
 mha(x[tok dim ...], w[j dim h c], bq[j h c], wo[h c dim], bo[dim])
-    qkv = x *dim w + bq  # [j tok h c ...]
-    o   = attn{tok c tok' c}(qkv[j = 0], qkv[j = 1]{tok'=tok}, qkv[j = 2]{tok'=tok})
-    o *{h c} wo + bo
+    z = x *dim w + bq
+    attn{c tok' c}(z[j=0], z[j=1]{tok'=tok}, z[j=2]{tok'=tok}) *{h c} wo + bo
 
-block(x[tok dim ...], p : [...]BlockW)
-    a = layernorm{dim}(x, p.g1, p.t1, 1e-5)
-    r = x + mha{tok dim j h c}(a, p.wq, p.bq, p.wo, p.bo)
-    s = layernorm{dim}(r, p.g2, p.t2, 1e-5)
-    r + mlp(s, p.wa, p.ba, p.wb, p.bb)
+block(x[tok dim ...], p : BlockW)
+    r = x + mha(layernorm{dim}(x, p.g1, p.t1, 1e-5), p.wq, p.bq, p.wo, p.bo)
+    r + mlp(layernorm{dim}(r, p.g2, p.t2, 1e-5), p.wa, p.ba, p.wb, p.bb)
 
-# Unravel each spatial axis into (grid, patch) and apply one linear map.
-patchembed(x[ch vz vy vx ...], wp[ch pz py px dim], bp[dim])
-    t = x{(gz pz)=vz (gy py)=vy (gx px)=vx}  # checks |vz| == |gz|*|pz|, etc.
-    t *{ch pz py px} wp + bp  # -> [gz gy gx dim ...]float
+# Splits each spatial index into grid and patch and applies one linear map.
+patchembed(x[ch vz vy vx ...], wp[ch pz py px dim], bp[dim]) → [gz gy gx dim ...]
+    x{(gz pz)=vz (gy py)=vy (gx px)=vx} *{ch pz py px} wp + bp
 
-# Sin/cos of one coordinate: first half of d is sin, second half is cos.
-band(co : [...]float, u : [...]int, d : int)
+# Entry u of a sine and cosine embedding with d entries.
+band(co[...], u : [...]int, d : int)
     i = u if u < d / 2 else u - d / 2
     w = 10000 ^ (-2 * i / d)
     sin(co * w) if u < d / 2 else cos(co * w)
 
-# 3D sin/cos position embedding at any (possibly fractional) token coordinates.
-sincos(cz : [...]float, cy : [...]float, cx : [...]float) → [d ...]float
-    dz    = 2 * floor(d / 6)
-    dx    = d - 2 * dz
-    ex[d] = band(cx, d - 2 * dz, dx)
-    ey[d] = band(cy, d - dz, dz) if d < 2 * dz else ex
-    e[d]  = band(cz, d, dz)      if d < dz     else ey
-    e
+# Position embedding of token coordinates, which may be fractional.
+sincos(cz[...], cy[...], cx[...]) → [d ...]float
+    dz = 2 * (|d| // 6)
+    for d. band(cz, d, dz) if d < dz else band(cy, d - dz, dz) if d < 2 * dz else band(cx, d - 2 * dz, |d| - 2 * dz)
 
-# Residual stream after every block, before final norm (all layers).
-resid(h0[tok dim ...], p : EncW)
+# Tokens after every block, before the final norm.
+resid(h0[tok dim ...], p : EncW) → [l tok dim ...]
     scan l with x = h0
-        block{tok dim}(x, p.bl)
+        block(x, p.bl[l=l])
 
-# resid with learned register tokens: joined before block 0, dropped after last block.
-residreg(h0[(grid) dim ...], p : EncW, rg[reg dim])
-    tokens = h0{tok=ravel(grid)}
-    x0     = concat{tok reg → tok'}(tokens, rg)
-    xl = scan l with x = x0
-        block{tok' dim}(x, p.bl)
-    xl[tok' = (for tok. tok)]{(grid)=tok}
+# resid with learned register tokens, which join before block 0 and leave after the last.
+residreg(h0[(grid) dim ...], p : EncW, rg[reg dim]) → [l (grid) dim ...]
+    xl = scan l with x = concat{tok reg → tok'}(h0{tok=(grid)}, rg)
+        block{tok' dim}(x, p.bl[l=l])
+    |tok| = |grid|
+    (for tok. xl[tok'=tok]){(grid)=tok}
 
-# forward_features: patch tokens + positions -> final norm.
+# Final features of the patch tokens.
 trunk(h0[tok dim ...], p : EncW)
-    assert l > 0
-    xl = resid{tok dim}(h0, p)
-    layernorm{dim}(xl[l = l - 1], p.gn, p.bn, 1e-5)
+    xl = resid(h0, p)
+    layernorm{dim}(xl[l=|l| - 1], p.gn, p.bn, 1e-5)
+
+vit3d_loss(p : EncW, x[b ch vz vy vx], y[b dim])
+    patches = patchembed(x, p.wp, p.bp)
+    pos     = for gz gy gx. sincos{→ dim}(gz, gy, gx)
+    mse{(b dim)}(mean{tok} trunk((patches + pos){tok=(gz gy gx)}, p), y)

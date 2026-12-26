@@ -1,34 +1,29 @@
-# DQN with a ring replay buffer and periodically refreshed target network.
+# DQN with a replay buffer and a target network.
 #
-# Each step `s` writes one transition into ring slot `s % |c|`, refreshes
-# the target network every `ku` steps, and takes one SGD step on `grad{w}(tdloss)`.
+# Each step s writes one transition into slot s % |c| of the buffer, copies w
+# to the target network every ku steps, and takes one gradient step.
 
 gm = 0.99
 lr = 0.01
 ku = 4
 
-qv(o[f ...], w[f a ...]) = o *f w
+# One move: observation, action, reward, next observation, and 1 at the end of a game.
+type Move
+    o o2 : [f]float
+    a    : &a
+    r dn : float
 
-tdloss(w[f a ...], wt[f a ...], o[m f ...], ac : [m ...]&a, r[m ...], o2[m f ...], dn[m ...])
-    tg = r + gm * (1 - dn) * (max{a} qv(o2, wt))
-    mean{m} (qv(o, w)[a = ac] - tg)^2
+# w scores each action a. wt is the target network.
+tdloss(w[f a], wt[f a], batch : [m]Move)
+    best = max{a} batch.o2 *f wt
+    goal = batch.r + gm * (1 - batch.dn) * best
+    mean{m} ((batch.o *f w)[a=batch.a] - goal)^2
 
-dqn(w0[f a], no[s f], na : [s]&a, nr[s], n2[s f], nd[s], ix : [s m]&c)
-    assert c > 0
-    z_o = for c. 0.0 * c * no[s = 0]
-    z_a = for c. 0 * c
-    z_r = for c. 0.0 * c
-    z_2 = for c. 0.0 * c * n2[s = 0]
-    z_d = for c. 0 * c
-    ob, ab, rb, b2, db, w, tn = for s with ob = z_o, ab = z_a, rb = z_r, b2 = z_2, db = z_d, w = w0, tn = w0
-        nw  = for c. c == (s % |c|)
-        ob' = no if nw else ob
-        ab' = na if nw else ab
-        rb' = nr if nw else rb
-        b2' = n2 if nw else b2
-        db' = nd if nw else db
-        tn' = w if (s % ku) == 0 else tn
-        g   = grad{w}(tdloss)(w, tn', ob'[c = ix], ab'[c = ix], rb'[c = ix], b2'[c = ix], db'[c = ix])
-        w'  = w - lr * g
-        ob', ab', rb', b2', db', w', tn'
+# ix[s m] are the buffer slots that step s learns from.
+dqn(w[f a], moves : [s]Move, ix : [s m]&c, slots : int) → [f a]
+    |c| = slots
+    buffer, w, wt = for s with buffer = (for c. 0 * moves[s=0]), w = w, wt = w
+        buffer' = for c. moves if c == s % |c| else buffer
+        wt'     = w if s % ku == 0 else wt
+        buffer', w - lr * grad{w}(tdloss)(w, wt', buffer'[c=ix]), wt'
     w

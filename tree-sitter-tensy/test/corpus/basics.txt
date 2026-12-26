@@ -1,418 +1,147 @@
 ==================
-Function with opt-in broadcast and dim binding
+Record, length and constant
 ==================
 
-softmax(x[i ...])
-    ex = exp(x - max{i} x)
-    ex / sum{i} ex
+type W
+    k u : [i o]float  # comment
+    pos : [n]&i
 
-y = softmax{t}(x)
+|j| = 3
+eps = 1e-5
 
 ---
 
 (source_file
-  (function_definition
-    name: (identifier)
-    parameters: (parameter_list
-      (parameter
-        name: (identifier)
-        shape: (axis_spec
-          (axis_item
-            name: (identifier))
-          (axis_item
-            (ellipsis)))))
-    body: (block
-      (assignment
-        left: (identifier)
-        right: (call_expression
-          callee: (identifier)
-          arguments: (argument_list
-            (binary_expression
-              left: (identifier)
-              right: (reduce_expression
-                operator: (dim_bind
-                  target: (identifier)
-                  bindings: (brace_group
-                    (identifier)))
-                body: (identifier))))))
-      (expression_statement
-        (binary_expression
-          left: (identifier)
-          right: (reduce_expression
-            operator: (dim_bind
-              target: (identifier)
-              bindings: (brace_group
-                (identifier)))
-            body: (identifier))))))
-  (assignment
-    left: (identifier)
-    right: (call_expression
-      callee: (dim_bind
-        target: (identifier)
-        bindings: (brace_group
-          (identifier)))
-      arguments: (argument_list
-        (identifier)))))
+  (type_definition (identifier)
+    (type_body
+      (field_declaration (identifier) (identifier) (type (shape (index) (index)) (identifier)))
+      (comment)
+      (field_declaration (identifier) (type (shape (index)) (position_type (identifier))))))
+  (length_statement (length (index)) (number))
+  (assignment (target (identifier)) (number)))
 
 ==================
-Output axes, contractions, unravel, and struct type
+Signature with groups and extra indices
 ==================
 
-type GptBlockW
-    ga sa : [m]float
-    w     : [j m h c]float
-
-o = attn{pos c pos' c}(z.q, z.k{pos'=pos}, z.v{pos'=pos})
-y = concat{tok reg -> a}(h0, rg)
-t = x{(gz pz)=vz (gy py)=vy}
-u = o *{h c} p.u + p.bu
+f(x[(i) ...], w : W, eps) -> [i ...]float = x
 
 ---
 
 (source_file
-  (type_definition
-    name: (identifier)
-    body: (type_body
-      (type_declaration
-        name: (identifier)
-        name: (identifier)
-        type: (type_expression
-          shape: (axis_spec
-            (axis_item
-              name: (identifier)))
-          element: (identifier)))
-      (type_declaration
-        name: (identifier)
-        type: (type_expression
-          shape: (axis_spec
-            (axis_item
-              name: (identifier))
-            (axis_item
-              name: (identifier))
-            (axis_item
-              name: (identifier))
-            (axis_item
-              name: (identifier)))
-          element: (identifier)))))
-  (assignment
-    left: (identifier)
-    right: (call_expression
-      callee: (dim_bind
-        target: (identifier)
-        bindings: (brace_group
-          (identifier)
-          (identifier)
-          (identifier)
-          (identifier)))
-      arguments: (argument_list
-        (member_expression
-          object: (identifier)
-          name: (identifier))
-        (dim_bind
-          target: (member_expression
-            object: (identifier)
-            name: (identifier))
-          bindings: (brace_group
-            (axis_binding
-              target: (identifier)
-              source: (identifier))))
-        (dim_bind
-          target: (member_expression
-            object: (identifier)
-            name: (identifier))
-          bindings: (brace_group
-            (axis_binding
-              target: (identifier)
-              source: (identifier)))))))
-  (assignment
-    left: (identifier)
-    right: (call_expression
-      callee: (dim_bind
-        target: (identifier)
-        bindings: (brace_group
-          (identifier)
-          (identifier)
-          (identifier)))
-      arguments: (argument_list
-        (identifier)
-        (identifier))))
-  (assignment
-    left: (identifier)
-    right: (dim_bind
-      target: (identifier)
-      bindings: (brace_group
-        (axis_binding
-          target: (dim_tuple
-            (identifier)
-            (identifier))
-          source: (identifier))
-        (axis_binding
-          target: (dim_tuple
-            (identifier)
-            (identifier))
-          source: (identifier)))))
-  (assignment
-    left: (identifier)
-    right: (binary_expression
-      left: (contraction_expression
-        left: (identifier)
-        operator: (contraction)
-        right: (member_expression
-          object: (identifier)
-          name: (identifier)))
-      right: (member_expression
-        object: (identifier)
-        name: (identifier)))))
-
-==================
-Fine-grained nested expressions, pack fold, and domain definitions
-==================
-
-l : Layer = 12
-ccstep1(lb[p ...], fg[p ...])
-    lm = lb[p = p - 1] if p > 0 else bg
-    lmin(lb, lm) if fg else bg
-components_nd(fg : [(s) ...]bool)
-    lb = for p of s with x = lp
-        ccstep1{p}(x, fg)
-    lb[i = i - 1]
-
----
-
-(source_file
-  (type_declaration
-    name: (identifier)
-    type: (type_expression
-      element: (identifier))
-    value: (number))
-  (function_definition
-    name: (identifier)
-    parameters: (parameter_list
-      (parameter
-        name: (identifier)
-        shape: (axis_spec
-          (axis_item
-            name: (identifier))
-          (axis_item
-            (ellipsis))))
-      (parameter
-        name: (identifier)
-        shape: (axis_spec
-          (axis_item
-            name: (identifier))
-          (axis_item
-            (ellipsis)))))
-    body: (block
-      (assignment
-        left: (identifier)
-        right: (if_expression
-          consequence: (index_expression
-            tensor: (identifier)
-            indices: (index_list
-              (index_item
-                target: (identifier)
-                value: (binary_expression
-                  left: (identifier)
-                  right: (number)))))
-          condition: (binary_expression
-            left: (identifier)
-            right: (number))
-          alternative: (identifier)))
-      (expression_statement
-        (if_expression
-          consequence: (call_expression
-            callee: (identifier)
-            arguments: (argument_list
-              (identifier)
-              (identifier)))
-          condition: (identifier)
-          alternative: (identifier)))))
-  (function_definition
-    name: (identifier)
-    parameters: (parameter_list
-      (parameter
-        name: (identifier)
-        type: (type_expression
-          shape: (axis_spec
-            (axis_item
-              (axis_item
-                name: (identifier)))
-            (axis_item
-              (ellipsis)))
-          element: (identifier))))
-    body: (block
-      (loop_assignment
-        left: (identifier)
-        right: (loop_expression
-          axis: (identifier)
-          pack: (identifier)
-          bindings: (loop_with
-            (loop_bind
-              name: (identifier)
-              init: (identifier)))
-          body: (block
-            (expression_statement
-              (call_expression
-                callee: (dim_bind
-                  target: (identifier)
-                  bindings: (brace_group
-                    (identifier)))
-                arguments: (argument_list
-                  (identifier)
-                  (identifier)))))))
-      (expression_statement
-        (index_expression
-          tensor: (identifier)
-          indices: (index_list
-            (index_item
-              target: (identifier)
-              value: (binary_expression
-                left: (identifier)
-                right: (number)))))))))
-
-==================
-Grouped indices followed by a record
-==================
-
-b : Batch
-p o : Spatial
-c m d e k : Chan
-
-type DConvW
-    ga sa : [m]float
-
----
-
-(source_file
-  (type_declaration
-    name: (identifier)
-    type: (type_expression
-      element: (identifier)))
-  (type_declaration
-    name: (identifier)
-    name: (identifier)
-    type: (type_expression
-      element: (identifier)))
-  (type_declaration
-    name: (identifier)
-    name: (identifier)
-    name: (identifier)
-    name: (identifier)
-    name: (identifier)
-    type: (type_expression
-      element: (identifier)))
-  (type_definition
-    name: (identifier)
-    body: (type_body
-      (type_declaration
-        name: (identifier)
-        name: (identifier)
-        type: (type_expression
-          shape: (axis_spec
-            (axis_item
-              name: (identifier)))
-          element: (identifier))))))
-
-==================
-Index declarations and coordinate values
-==================
-
-b : Batch
-t : [b]Time
-pos : [b]&t
-
----
-
-(source_file
-  (type_declaration
-    (identifier)
-    (type_expression
-      (identifier)))
-  (type_declaration
-    (identifier)
-    (type_expression
-      (axis_spec
-        (axis_item
-          (identifier)))
-      (identifier)))
-  (type_declaration
-    (identifier)
-    (type_expression
-      (axis_spec
-        (axis_item
-          (identifier)))
-      (ix_type
-        (identifier)))))
-
-==================
-Numeric lengths, reference vectors and comprehensions
-==================
-
-type Time int
-b = 3; t : [b]Time = [1 14 9]; u : [3]&t = [0, 2, 1]
-ramp(x[i]) = for k in i. k / i
-grid(x[i j]) = for i j. i + j
-
----
-
-(source_file
-  (type_definition
-    (identifier)
-    (identifier))
-  (assignment
-    (identifier)
-    (number))
-  (type_declaration
-    (identifier)
-    (type_expression
-      (axis_spec
-        (axis_item
-          (identifier)))
-      (identifier))
-    (vector_literal
-      (number)
-      (number)
-      (number)))
-  (type_declaration
-    (identifier)
-    (type_expression
-      (axis_spec
-        (axis_item
-          (number)))
-      (ix_type
-        (identifier)))
-    (vector_literal
-      (number)
-      (number)
-      (number)))
-  (function_definition
-    (identifier)
+  (function_definition (identifier)
     (parameter_list
-      (parameter
-        (identifier)
-        (axis_spec
-          (axis_item
-            (identifier)))))
-    (comprehension
-      (identifier)
-      (identifier)
-      (binary_expression
-        (identifier)
-        (identifier))))
-  (assignment
-    (call_expression
-      (identifier)
-      (argument_list
-        (index_expression
-          (identifier)
-          (index_list
-            (index_item
-              (identifier))
-            (index_item
-              (identifier))))))
-    (comprehension
-      (identifier)
-      (identifier)
-      (binary_expression
-        (identifier)
-        (identifier)))))
+      (parameter (identifier) (type (shape (group (index)) (ellipsis))))
+      (parameter (identifier) (type (identifier)))
+      (parameter (identifier)))
+    (type (shape (index) (ellipsis)) (identifier))
+    (identifier)))
+
+==================
+A reduction takes the whole product and stops at a sum
+==================
+
+f(x) = sum{i j} x * y + 1
+
+---
+
+(source_file
+  (function_definition (identifier) (parameter_list (parameter (identifier)))
+    (binary_expression
+      (reduction (index) (index) (binary_expression (identifier) (identifier)))
+      (number))))
+
+==================
+Contractions, powers and signs
+==================
+
+f(x) = -x^2 *{h c} y *d z
+
+---
+
+(source_file
+  (function_definition (identifier) (parameter_list (parameter (identifier)))
+    (contraction
+      (contraction
+        (unary_expression (power (identifier) (number)))
+        (contract_operator (index) (index))
+        (identifier))
+      (contract_operator)
+      (identifier))))
+
+==================
+Calls, selections and renames
+==================
+
+f(x) = g{a (h w) → c}(x[i=0 j=k + 1], w.p.q){e=(f g)}
+
+---
+
+(source_file
+  (function_definition (identifier) (parameter_list (parameter (identifier)))
+    (rename
+      (call (identifier)
+        (index_list (index) (group (index) (index)) (index))
+        (arguments
+          (selection (identifier)
+            (select (index) (number))
+            (select (index) (binary_expression (identifier) (number))))
+          (member (member (identifier) (identifier)) (identifier))))
+      (swap (index) (group (index) (index))))))
+
+==================
+Gradients and records
+==================
+
+f(w, x) = grad{w}(loss)(w, x), W(k=1, u=x)
+
+---
+
+(source_file
+  (function_definition (identifier) (parameter_list (parameter (identifier)) (parameter (identifier)))
+    (tuple
+      (gradient (identifier) (identifier) (arguments (identifier) (identifier)))
+      (call (identifier) (arguments (named_argument (identifier) (number)) (named_argument (identifier) (identifier)))))))
+
+==================
+Blocks end where their indentation does
+==================
+
+f(x)
+    assert |i| > 1
+    a, y[i j] = x, for i j. i - j if i > j else 0
+    z = for i.
+        q = x[p=i]
+        q * 2
+    for l with s = z, t = 0
+
+        # a comment inside
+        s + 1, t
+  # still inside
+    sum{i} for i.
+        x
+# a comment outside
+g(x) = x
+
+---
+
+(source_file
+  (function_definition (identifier) (parameter_list (parameter (identifier)))
+    (block
+      (assert_statement (binary_expression (length (index)) (number)))
+      (assignment (target (identifier)) (target (identifier) (shape (index) (index)))
+        (tuple (identifier)
+          (for_expression (index) (index)
+            (if_expression (binary_expression (identifier) (identifier)) (binary_expression (identifier) (identifier)) (number)))))
+      (assignment (target (identifier))
+        (for_expression (index)
+          (block
+            (assignment (target (identifier)) (selection (identifier) (select (index) (identifier))))
+            (binary_expression (identifier) (number)))))
+      (fold (index) (loop_variable (identifier) (identifier)) (loop_variable (identifier) (number))
+        (comment)
+        (block (tuple (binary_expression (identifier) (number)) (identifier))))
+      (comment)
+      (reduction (index) (for_expression (index) (block (identifier))))))
+  (comment)
+  (function_definition (identifier) (parameter_list (parameter (identifier))) (identifier)))

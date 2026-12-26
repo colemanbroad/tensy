@@ -1,0 +1,224 @@
+// Package compile evaluates Tensy programs into graphs of tensor operations.
+// Checking a function is the same evaluation with made-up lengths.
+//
+// Every axis of a value has a name. The first character tells its kind:
+//
+//	p     an index in scope
+//	p#3   the coordinate of `for p` number 3, one entry per iteration
+//	.p    an index inside a record field, hidden until the field is read
+//	…p    an extra index of the caller, carried through `...`
+//	i|h   one of several indices passed for a parameter index (i)
+package compile
+
+import (
+	"slices"
+	"strings"
+
+	"tensy/graph"
+	"tensy/syntax"
+)
+
+// Val is a tensor (Node), a record (Rec, Keys, Items) or a tuple (Items).
+type Val struct {
+	Node  *graph.Node
+	Axes  []string
+	Index string // i for positions of type &i
+	Rec   string
+	Keys  []string
+	Items []*Val
+	guard bool // a condition that other factors depend on
+}
+
+func bound(axis string) bool  { return strings.Contains(axis, "#") }
+func hidden(axis string) bool { return strings.HasPrefix(axis, ".") }
+
+// plain names an axis the way the source does.
+func plain(axis string) string {
+	axis = strings.TrimLeft(axis, ".…")
+	if at := strings.IndexAny(axis, "#|"); at >= 0 {
+		return axis[:at]
+	}
+	return axis
+}
+
+// each rebuilds a value from its tensors.
+func (v *Val) each(f func(*Val) *Val) *Val {
+	if v.Node != nil {
+		return f(v)
+	}
+	out := *v
+	out.Items = make([]*Val, len(v.Items))
+	for i, x := range v.Items {
+		out.Items[i] = x.each(f)
+	}
+	return &out
+}
+
+func (v *Val) leaves() []*Val {
+	if v.Node != nil {
+		return []*Val{v}
+	}
+	var out []*Val
+	for _, x := range v.Items {
+		out = append(out, x.leaves()...)
+	}
+	return out
+}
+
+func (v *Val) with(nodes []*graph.Node) *Val {
+	i := 0
+	return v.each(func(x *Val) *Val {
+		out := *x
+		out.Node = nodes[i]
+		i++
+		return &out
+	})
+}
+
+func (v *Val) nodes() []*graph.Node {
+	var out []*graph.Node
+	for _, x := range v.leaves() {
+		out = append(out, x.Node)
+	}
+	return out
+}
+
+// outer lists the visible axes shared by all parts of a value.
+func (v *Val) outer() []string {
+	var out []string
+	for _, x := range v.leaves() {
+		for _, a := range x.Axes {
+			if !hidden(a) && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+func (v *Val) free() []string { return slices.DeleteFunc(v.outer(), bound) }
+
+func (v *Val) dim(axis string) int64 { return v.Node.Dims[slices.Index(v.Axes, axis)] }
+
+func (v *Val) has(axis string) bool { return slices.Contains(v.outer(), axis) }
+
+// elem names the element type.
+func (v *Val) elem() string {
+	switch {
+	case v.Rec != "":
+		return v.Rec
+	case v.Node == nil:
+		parts := make([]string, len(v.Items))
+		for i, x := range v.Items {
+			parts[i] = x.String()
+		}
+		return "(" + strings.Join(parts, ", ") + ")"
+	case v.Index != "":
+		return "&" + plain(v.Index)
+	case v.Node.DT == "i64":
+		return "int"
+	case v.Node.DT == "i1":
+		return "bool"
+	}
+	return "float"
+}
+
+// String writes a type such as [b p]float.
+func (v *Val) String() string {
+	if v.Node == nil && v.Rec == "" {
+		return v.elem()
+	}
+	axes := names(v.outer())
+	if len(axes) == 0 {
+		return v.elem()
+	}
+	return "[" + strings.Join(axes, " ") + "]" + v.elem()
+}
+
+// names are the visible spellings of some axes. Extra indices print as "...".
+func names(axes []string) []string {
+	var out []string
+	extra := false
+	for _, a := range axes {
+		switch {
+		case bound(a):
+		case strings.HasPrefix(a, "…"):
+			extra = true
+		case !slices.Contains(out, plain(a)):
+			out = append(out, plain(a))
+		}
+	}
+	if extra {
+		out = append(out, "...")
+	}
+	return out
+}
+
+// rename maps axis names, leaving others alone.
+func (v *Val) rename(to map[string]string) *Val {
+	return v.each(func(x *Val) *Val {
+		out := *x
+		out.Axes = slices.Clone(x.Axes)
+		for i, a := range out.Axes {
+			if b, ok := to[a]; ok {
+				out.Axes[i] = b
+			}
+		}
+		if b, ok := to[x.Index]; ok {
+			out.Index = b
+		}
+		return &out
+	})
+}
+
+func subset(a, b []string) bool {
+	return !slices.ContainsFunc(a, func(x string) bool { return !slices.Contains(b, x) })
+}
+
+// arrange transposes and repeats a tensor to have exactly these axes.
+func (c *Compiler) arrange(v *Val, axes []string, dims []int64) *graph.Node {
+	perm := make([]int, 0, len(v.Axes))
+	at := make([]int, 0, len(v.Axes))
+	for i, a := range axes {
+		if j := slices.Index(v.Axes, a); j >= 0 {
+			perm = append(perm, j)
+			at = append(at, i)
+		}
+	}
+	return c.g.Broadcast(c.g.Transpose(v.Node, perm), dims, at)
+}
+
+// order puts some axes first and repeats the tensor along missing ones.
+func (c *Compiler) order(v *Val, first []string, dims []int64) *Val {
+	axes, all := slices.Clone(first), slices.Clone(dims)
+	for i, a := range v.Axes {
+		if !slices.Contains(axes, a) {
+			axes, all = append(axes, a), append(all, v.Node.Dims[i])
+		}
+	}
+	return &Val{Node: c.arrange(v, axes, all), Axes: axes, Index: v.Index}
+}
+
+// like puts the indices of v that are in want first, in that order.
+func (c *Compiler) like(v *Val, want []string) *Val {
+	axes, dims := []string{}, []int64{}
+	for _, a := range want {
+		if v.has(a) && !slices.Contains(axes, a) {
+			axes, dims = append(axes, a), append(dims, v.dim(a))
+		}
+	}
+	return c.order(v, axes, dims)
+}
+
+// declared is the order of the indices in f's result. Without a declared
+// result, it is the order of the parameters.
+func declared(f *syntax.Func) (out []string) {
+	slots := f.Slots()
+	if f.Result != nil {
+		slots = f.Result.Slots
+	}
+	for _, s := range slots {
+		out = append(out, s.Name)
+	}
+	return out
+}

@@ -1,0 +1,500 @@
+package compile
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"tensy/graph"
+	"tensy/policy"
+	"tensy/precision"
+	"tensy/schedule"
+	"tensy/syntax"
+)
+
+// Compiler holds what all functions of one compilation share.
+type Compiler struct {
+	g          *graph.Graph
+	funcs      map[string]*syntax.Func
+	records    map[string]*syntax.Record
+	files      map[string]*syntax.File
+	constants  map[string]*scope
+	prec       *precision.Resolver
+	host       precision.Mode
+	opts       Options
+	inputs     []Leaf
+	args       []*graph.Node
+	lengths    map[string]int64 // of each index of a parameter or record in it
+	binders    int
+	probes     []*probe
+	probed     []*Val
+	probeNames []string
+	seen       map[string]bool
+	sample     *sampler // set when checking
+	report     *Report
+}
+
+type Options struct {
+	Grad       string             // also return the gradient for this parameter
+	Float      string             // format of floating inputs and outputs, f32 unless f64
+	Dims       map[string]int64   // length of each index name
+	Shapes     map[string][]int64 // shapes of single inputs, such as "w.inc.wa"
+	Static     map[string]int64   // integer arguments fixed when compiling
+	Probes     []string
+	Precision  *precision.Policy
+	Schedule   *schedule.Schedule
+	Inspection *Inspection
+	Remat      bool // recompute loop steps in the backward pass
+}
+
+// Leaf describes one array going in or out of a compiled function.
+type Leaf struct {
+	Path  string
+	Axes  []string
+	Dims  []int64
+	DType string
+	Index string `json:",omitempty"` // i for positions of type &i
+}
+
+type Module struct {
+	MLIR            string
+	Inputs          []Leaf
+	Outputs         []Leaf // results, then probes
+	Results         int    // how many outputs are results
+	UnmatchedProbes []string
+	Schedule        string // the choices made, in schedule syntax
+}
+
+// Inspection records numerical choices for the editor.
+type Inspection struct {
+	Bindings []Binding
+	Schedule map[string]schedule.Decision
+}
+
+type Binding struct {
+	Source, Name, Context string
+	Line, Col             int // one-based line, zero-based column
+	Mode                  precision.Mode
+	StorageOnly           bool
+	DType                 string
+	Axes                  []string
+	Dims                  []int64
+}
+
+func newCompiler(files []*syntax.File) *Compiler {
+	c := &Compiler{g: graph.New(), funcs: map[string]*syntax.Func{}, records: map[string]*syntax.Record{}, files: map[string]*syntax.File{},
+		constants: map[string]*scope{}, lengths: map[string]int64{}, seen: map[string]bool{}, host: precision.Uniform("f32")}
+	for _, f := range files {
+		c.files[f.Path] = f
+		for _, fn := range f.Funcs {
+			c.funcs[fn.ID] = fn
+		}
+		for _, r := range f.Records {
+			c.records[r.ID] = r
+		}
+	}
+	return c
+}
+
+// file evaluates the constants of a source file once.
+func (c *Compiler) file(path string) *scope {
+	if s := c.constants[path]; s != nil {
+		return s
+	}
+	s := &scope{Compiler: c, vars: map[string]*Val{}, sizes: map[string]int64{}, inner: map[string][]int64{}, coords: map[string]*coord{}, mode: c.host}
+	c.constants[path] = s
+	for _, st := range c.files[path].Consts {
+		s.statement(st)
+	}
+	return s
+}
+
+// caught turns a panic with a source error into a plain error.
+func caught(err *error) {
+	switch r := recover().(type) {
+	case nil:
+	case *syntax.Error:
+		*err = r
+	default:
+		panic(r)
+	}
+}
+
+// Compile lowers one function to a StableHLO module.
+func Compile(files []*syntax.File, name string, opts Options) (m *Module, err error) {
+	defer caught(&err)
+	c := newCompiler(files)
+	for _, f := range files {
+		if len(f.Errors) > 0 {
+			return nil, f.Errors[0]
+		}
+	}
+	if err := c.declare(files); len(err) > 0 {
+		return nil, err[0]
+	}
+	f := c.funcs[name]
+	if f == nil {
+		return nil, fmt.Errorf("there is no function '%s'", name)
+	}
+	if opts.Grad != "" {
+		f = differentiated(f, opts.Grad)
+	}
+	if opts.Float == "" {
+		opts.Float = "f32"
+	}
+	if opts.Float != "f32" && opts.Float != "f64" {
+		return nil, fmt.Errorf("inputs can be f32 or f64, not %q", opts.Float)
+	}
+	c.opts, c.host, c.prec = opts, precision.Uniform(opts.Float), opts.Precision.Resolver()
+	c.g.Remat = opts.Remat || opts.Schedule.Recompute(name)
+	for _, p := range opts.Probes {
+		q, err := parseProbe(p)
+		if err != nil {
+			return nil, err
+		}
+		c.probes = append(c.probes, q)
+	}
+	v := c.enter(f)
+	if err := c.prec.Check(); err != nil {
+		return nil, err
+	}
+	for path := range opts.Shapes {
+		if !slices.ContainsFunc(c.inputs, func(l Leaf) bool { return l.Path == path }) {
+			return nil, fmt.Errorf("%s has no input '%s'", name, path)
+		}
+	}
+	m = &Module{Inputs: c.inputs}
+	var outs []*graph.Node
+	output := func(path string, x *Val, want []string) {
+		x = c.like(x, want)
+		if graph.Float(x.Node.DT) {
+			x = &Val{Node: c.g.Convert(x.Node, opts.Float), Axes: x.Axes}
+		}
+		leaf := Leaf{Path: path, Dims: x.Node.Dims, DType: x.Node.DT}
+		for _, a := range x.Axes {
+			leaf.Axes = append(leaf.Axes, plain(a))
+		}
+		outs = append(outs, x.Node)
+		m.Outputs = append(m.Outputs, leaf)
+	}
+	var usual []string
+	if opts.Grad == "" {
+		usual = declared(f)
+	}
+	v.paths("out", func(path string, x *Val) {
+		order := usual
+		if want := strings.Fields(opts.Schedule.Layout(path).Value); len(want) == len(x.Axes) && subset(want, names(x.Axes)) {
+			order = want
+		}
+		output(path, x, order)
+	})
+	m.Results = len(outs)
+	for i, x := range c.probed {
+		output(c.probeNames[i], x, nil)
+	}
+	for _, p := range c.probes {
+		if !p.matched {
+			m.UnmatchedProbes = append(m.UnmatchedProbes, p.raw)
+		}
+	}
+	m.decisions(opts)
+	m.MLIR = c.g.Module(c.args, outs)
+	return m, nil
+}
+
+// differentiated wraps f in a function that returns its value and gradient.
+func differentiated(f *syntax.Func, wrt string) *syntax.Func {
+	call := &syntax.Call{Pos: f.Pos, Fn: f.Name, Grad: "value_and_grad", Wrt: syntax.Name{Pos: f.Pos, ID: wrt}}
+	for i := range f.Params {
+		call.Args = append(call.Args, &f.Params[i].Name)
+	}
+	return &syntax.Func{Name: syntax.Name{Pos: f.Pos}, Params: f.Params, Body: &syntax.Block{Result: call}}
+}
+
+// enter evaluates the function being compiled or checked.
+func (c *Compiler) enter(f *syntax.Func) *Val {
+	file := c.file(f.File)
+	s := &scope{Compiler: c, fn: f, vars: map[string]*Val{}, sizes: map[string]int64{}, inner: map[string][]int64{},
+		groups: map[string][]string{}, coords: map[string]*coord{}}
+	if f.ID != "" {
+		s.path = []string{f.ID}
+	}
+	for k, v := range file.vars {
+		s.vars[k] = v
+	}
+	for k, n := range file.sizes {
+		s.sizes[k] = n
+	}
+	s.mode = c.prec.At(s.path, c.host)
+	for _, p := range f.Params {
+		saved := s.mode
+		s.mode = c.prec.At(append(s.path, p.ID), saved)
+		s.bindParam(p, s.input(p))
+		s.mode = saved
+	}
+	// An index that only the result has gets its length from the caller.
+	if f.Result != nil {
+		for _, slot := range f.Result.Slots {
+			if n := s.length(f.Result.Pos, "", "", slot.Name); n >= 0 && s.sizes[slot.Name] == 0 && s.groups[slot.Name] == nil {
+				s.inner[slot.Name] = []int64{n}
+			}
+		}
+	}
+	v := s.result(f, s.block(f.Body))
+	s.record(f.Name, v, false)
+	return v
+}
+
+// paths visits every tensor of a value with a name such as out.w.k or out_1.
+func (v *Val) paths(at string, visit func(string, *Val)) {
+	if v.Node != nil {
+		visit(at, v)
+		return
+	}
+	for i, x := range v.Items {
+		if v.Rec != "" {
+			x.paths(at+"."+v.Keys[i], visit)
+		} else {
+			x.paths(fmt.Sprintf("%s_%d", at, i), visit)
+		}
+	}
+}
+
+// input makes the value of a parameter of the compiled function.
+func (s *scope) input(p syntax.Param) *Val {
+	t := p.Type
+	if t == nil {
+		t = &syntax.Type{Pos: p.Pos}
+	}
+	if n, ok := s.opts.Static[p.ID]; ok && !t.Shaped && (t.Elem == "int" || p.Type == nil) {
+		return &Val{Node: s.g.Int(n)}
+	}
+	if s.sample != nil && !t.Shaped && t.Elem == "int" {
+		return &Val{Node: s.g.Int(s.sample.integer())}
+	}
+	return s.leaf(p.ID, "", t, nil, nil, 0)
+}
+
+// leaf builds the tensors of a type. home is the record holding it, and depth how many records enclose it.
+func (s *scope) leaf(path, home string, t *syntax.Type, axes []string, dims []int64, depth int) *Val {
+	dots := strings.Repeat(".", depth)
+	for _, slot := range t.Slots {
+		if slot.Many && s.sample != nil {
+			// A parameter index (i) must work for several indices.
+			s.groups[slot.Name] = nil
+			for k := range 2 {
+				a := fmt.Sprintf("%s|%d", slot.Name, k)
+				s.groups[slot.Name] = append(s.groups[slot.Name], a)
+				axes, dims = append(axes, a), append(dims, s.sample.length(a))
+			}
+			continue
+		}
+		axes = append(axes, dots+slot.Name)
+		dims = append(dims, s.length(t.Pos, path, home, slot.Name))
+	}
+	if t.Rest && s.sample != nil {
+		axes, dims = append(axes, "…extra"), append(dims, s.sample.length("…extra"))
+	}
+	if r := s.records[t.Elem]; r != nil {
+		out := &Val{Rec: r.ID}
+		for _, f := range r.Fields {
+			out.Keys = append(out.Keys, f.ID)
+			out.Items = append(out.Items, s.leaf(path+"."+f.ID, path, f.Type, axes, dims, depth+1))
+		}
+		return out
+	}
+	if want, ok := s.opts.Shapes[path]; ok {
+		if len(want) != len(axes) {
+			s.fail(t.Pos, "%s has %d indices, but the shape given for it has %d", path, len(axes), len(want))
+		}
+		dims = want
+		for i, a := range axes {
+			key := plain(a)
+			if home := s.home(path, a); home != "" {
+				key = home + "/" + key
+			}
+			if n, ok := s.lengths[key]; ok && n != dims[i] {
+				s.fail(t.Pos, "index '%s' of %s has length %d, but it has length %d elsewhere in the same record", plain(a), path, dims[i], n)
+			}
+			s.lengths[key] = dims[i]
+		}
+	}
+	for i, n := range dims {
+		if n < 0 {
+			s.fail(t.Pos, "index '%s' of %s needs a length. Give it with --dims %s=… or --shapes %s=…", plain(axes[i]), path, plain(axes[i]), path)
+		}
+	}
+	v := &Val{Axes: slices.Clone(axes)}
+	leaf := Leaf{Path: path, Dims: slices.Clone(dims), DType: s.host.Storage}
+	for _, a := range axes {
+		leaf.Axes = append(leaf.Axes, plain(a))
+	}
+	switch {
+	case t.Elem == "bool":
+		leaf.DType = "i1"
+	case t.Elem == "int":
+		leaf.DType = "i64"
+	case strings.HasPrefix(t.Elem, "&"):
+		leaf.DType, leaf.Index, v.Index = "i64", t.Elem[1:], dots+t.Elem[1:]
+	}
+	v.Node = s.g.Arg(len(s.args), leaf.Dims, leaf.DType)
+	s.args = append(s.args, v.Node)
+	s.inputs = append(s.inputs, leaf)
+	return v
+}
+
+// home is the path of the record that an axis belongs to.
+func (s *scope) home(path, axis string) string {
+	depth := len(axis) - len(strings.TrimLeft(axis, "."))
+	parts := strings.Split(path, ".")
+	return strings.Join(parts[:depth], ".")
+}
+
+// length finds how long an index of a parameter is, or -1 when nothing says so.
+// A top-level |j| = 3 applies to every type written in that file.
+func (s *scope) length(at syntax.Pos, path, home, name string) int64 {
+	key := name
+	if home != "" {
+		key = home + "/" + name
+	}
+	fixed, ok := s.file(at.File).sizes[name]
+	switch {
+	case ok:
+		return fixed
+	case s.sample != nil:
+		return s.sample.length(key)
+	}
+	if n, ok := s.lengths[key]; ok {
+		return n
+	}
+	if n, ok := s.opts.Dims[name]; ok {
+		return n
+	}
+	return -1
+}
+
+// ---- decisions, probes and types for the editor ----
+
+func (m *Module) decisions(opts Options) {
+	out, info := &schedule.Schedule{}, map[string]schedule.Decision{}
+	for _, l := range m.Outputs[:m.Results] {
+		if len(l.Axes) == 0 {
+			continue
+		}
+		out.Add(l.Path, "layout", l.Axes...)
+		d := schedule.Decision{Value: strings.Join(l.Axes, " ")}
+		if rule := opts.Schedule.Layout(l.Path); rule.Value == d.Value {
+			d = rule
+		}
+		info[l.Path+" layout"] = d
+	}
+	m.Schedule = out.Format()
+	if opts.Inspection != nil {
+		opts.Inspection.Schedule = info
+	}
+}
+
+// probe asks for a value inside the program, such as "gpt2/xl" or "**/softmax/ex[b=0]".
+type probe struct {
+	raw     string
+	path    []string
+	at      map[string]int64
+	matched bool
+}
+
+func parseProbe(raw string) (*probe, error) {
+	p := &probe{raw: raw, at: map[string]int64{}}
+	path, picks, sliced := strings.Cut(strings.TrimSpace(raw), "[")
+	if sliced {
+		picks, ok := strings.CutSuffix(picks, "]")
+		if !ok {
+			return nil, fmt.Errorf("probe %q lacks a closing ]", raw)
+		}
+		for _, pick := range strings.FieldsFunc(picks, func(r rune) bool { return r == ',' || r == ' ' }) {
+			name, n, _ := strings.Cut(pick, "=")
+			at, err := strconv.ParseInt(n, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("probe %q: write a position as i=0, not %q", raw, pick)
+			}
+			p.at[name] = at
+		}
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part = strings.TrimSpace(part); part != "" {
+			p.path = append(p.path, part)
+		}
+	}
+	if len(p.path) == 0 {
+		return nil, errors.New("a probe needs a path such as f/x")
+	}
+	return p, nil
+}
+
+// probe keeps a value that a probe asks for. Values inside loops have no single result.
+func (s *scope) probe(name string, v *Val) {
+	if s.looped || len(s.path) == 0 {
+		return
+	}
+	path := append(slices.Clone(s.path), name)
+	for _, p := range s.probes {
+		if !policy.MatchSegments(p.path, path) {
+			continue
+		}
+		p.matched = true
+		key := "probe:" + strings.Join(path, "/")
+		var picks []string
+		x := v
+		for _, axis := range slices.Sorted(keys(p.at)) {
+			n := p.at[axis]
+			picks = append(picks, fmt.Sprintf("%s=%d", axis, n))
+			x = x.each(func(x *Val) *Val {
+				i := slices.IndexFunc(x.Axes, func(a string) bool { return plain(a) == axis })
+				if i < 0 {
+					return x
+				}
+				size := x.Node.Dims[i]
+				if n < -size || n >= size {
+					panic(&syntax.Error{Pos: s.fn.Pos, Msg: fmt.Sprintf("probe %s: %s=%d is outside 0 to %d", p.raw, axis, n, size-1)})
+				}
+				return &Val{Node: s.g.At(x.Node, i, s.g.Int((n+size)%size)), Axes: slices.Delete(slices.Clone(x.Axes), i, i+1)}
+			})
+		}
+		if len(picks) > 0 {
+			key += "[" + strings.Join(picks, ",") + "]"
+		}
+		if s.seen[key] {
+			continue
+		}
+		s.seen[key] = true
+		x.paths(key, func(path string, x *Val) {
+			s.probed, s.probeNames = append(s.probed, x), append(s.probeNames, path)
+		})
+	}
+}
+
+func keys[V any](m map[string]V) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// record tells the editor about a binding.
+func (s *scope) record(n syntax.Name, v *Val, storage bool) {
+	if s.report != nil && len(s.path) <= 1 {
+		s.report.Types[n.Pos] = v.String()
+	}
+	if s.opts.Inspection == nil || s.fn == nil {
+		return
+	}
+	b := Binding{Source: n.File, Name: n.ID, Context: strings.Join(s.path, " → "), Line: n.Line, Col: n.Col, Mode: s.mode, StorageOnly: storage}
+	if v.Node != nil {
+		b.DType, b.Axes, b.Dims = v.Node.DT, names(v.Axes), v.Node.Dims
+	}
+	s.opts.Inspection.Bindings = append(s.opts.Inspection.Bindings, b)
+}

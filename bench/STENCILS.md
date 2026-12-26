@@ -1,5 +1,9 @@
 # Neighborhoods and sliding windows
 
+> **Historical.** This was written for the Python compiler, whose syntax had
+> features that Tensy no longer has. Its commands and programs run at commit
+> [`4855703c`](https://github.com/colemanbroad/tensy/tree/4855703c). See [the language](../docs/grammar.md) for the current rules.
+
 Run `just bench-stencils` to check the examples and measure JAX on your
 device. The first two tables compare the compiler at `12f8a155` with the
 original streaming implementation on the same CPU using JAX 0.12.2. Timings are medians of warmed,
@@ -71,7 +75,7 @@ differentiation.
 
 ## Separating samples from weights
 
-The [current benchmark](stencils.py) uses `samples = patch{k=k}(x, 0)` followed
+The [current benchmark](https://github.com/colemanbroad/tensy/blob/4855703c/bench/stencils.py) uses `samples = patch{k=k}(x, 0)` followed
 by `samples *k kern`. The same [patch function](../examples/patches.tensy)
 serves a local maximum with `-inf` padding and no kernel tensor.
 

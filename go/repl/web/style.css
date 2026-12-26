@@ -420,22 +420,6 @@ html, body {
   margin-bottom: 3px;
 }
 
-.hover-card .hc-doms {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 4px;
-}
-
-.hover-card .hc-dom {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(187, 154, 247, 0.13);
-  color: var(--accent-2);
-}
-
 /* Diagnostics Bar */
 .diag-bar {
   max-height: 108px;

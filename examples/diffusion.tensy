@@ -1,12 +1,7 @@
-# Denoising diffusion (Ho et al., DDPM)
-#
-# Linear noise schedule, cumulative product alpha_bar, sinusoidal time
-# embedding, MLP denoiser, training loss (`dloss`), and reverse sampler.
+# Denoising diffusion (Ho et al., DDPM).
+# Uses stdlib.tensy: silu, mse.
 
-type Step int
-
-j = 2
-t t' s : Step
+|j| = 2  # sine and cosine
 
 b1 = 1e-4
 b2 = 0.02
@@ -19,34 +14,31 @@ type DenW
     c2 : [d]float
     om : [f]float
 
-# Linear noise schedule
-beta(x[t]) → [t] = for t. b1 + (b2 - b1) * t / (|t| - 1)
+# Noise added at each step t.
+beta() → [t] = for t. b1 + (b2 - b1) * t / (|t| - 1)
 
-# cumulative product alpha_bar.
-abar(be[t]) → [t] = for t. prod{t'} ((1 - be[t = t']) if t' ≤ t else 1)
+# Fraction of the signal left after step t.
+abar(be[t]) → [t]
+    scan t with left = 1
+        left * (1 - be)
 
-# Sinusoidal embedding of a time value along Pair = {sn, cs}.
-temb(tv[...], om[f]) → [j f ...]
-    for j.
-        angle = tv * om
-        sin(angle) if j == 0 else cos(angle)
+temb(tv[...], om[f]) → [j f ...] = for j f. sin(tv * om) if j == 0 else cos(tv * om)
 
-# Time-conditioned noise predictor.
-eps(x[d ...], tv[...], w : [...]DenW)
+# Predicts the noise in x at time tv.
+eps(x[d ...], tv[...], w : DenW) → [d ...]
     silu(x *d w.w1 + temb(tv, w.om) *{j f} w.wt + w.c1) *k w.w2 + w.c2
 
-# Training loss: noise x0 to step tt and predict the added noise ep.
-dloss(x0[b d ...], ep[b d ...], tt : [b ...]&t, ab[t], w : [...]DenW)
-    at = ab[t = tt]
-    xt = sqrt(at) * x0 + sqrt(1 - at) * ep
-    mean{(b d)} (eps(xt, tt, w) - ep)^2
+# Adds noise ep to x0 up to step tt, then scores the prediction of ep.
+dloss(w : DenW, x0[b d], ep[b d], tt : [b]&t, ab[t])
+    at = ab[t=tt]
+    mse{(b d)}(eps(sqrt(at) * x0 + sqrt(1 - at) * ep, tt, w), ep)
 
-# Reverse sampling from noise xT over steps s = 0..|s|-1 (t running down).
-ddpm_sample(xT[b d], z[s b d], be[t], w : DenW)
+# Turns noise into samples. Step s runs from 0 while time runs down.
+ddpm_sample(x[b d], z[s b d], be[t], w : DenW) → [b d]
     ab = abar(be)
-    for s with x = xT
-        tv = |s| - 1 - s
-        bt = be[t = tv]
-        at = ab[t = tv]
-        ns = sqrt(bt) * z if tv > 0 else 0
-        (x - bt / sqrt(1 - at) * eps(x, tv, w)) / sqrt(1 - bt) + ns
+    for s with x = x
+        tv    = |s| - 1 - s
+        bt    = be[t=tv]
+        at    = ab[t=tv]
+        noise = sqrt(bt) * z if tv > 0 else 0
+        (x - bt / sqrt(1 - at) * eps(x, tv, w)) / sqrt(1 - bt) + noise

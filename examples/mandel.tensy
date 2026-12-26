@@ -1,8 +1,10 @@
-t = 100
+# Counts how many steps each point of the complex plane stays within radius 2.
 
-mandelbrot(cr[x], ci[y]) → [y x]
-    zero = 0.0 * (ci + cr)
-    zr, zi = scan t with ar = zero, ai = zero
-        es = ar * ar + ai * ai > 4.0
-        ar if es else ar * ar - ai * ai + cr, ai if es else 2.0 * ar * ai + ci
-    Σ_t (zr * zr + zi * zi ≤ 4.0)
+|t| = 100
+
+mandelbrot(cr[x], ci[y]) → [y x]int
+    for y x.
+        zr, zi = scan t with zr = 0, zi = 0
+            gone = zr * zr + zi * zi > 4
+            zr if gone else zr * zr - zi * zi + cr, zi if gone else 2 * zr * zi + ci
+        sum{t} (zr * zr + zi * zi ≤ 4)

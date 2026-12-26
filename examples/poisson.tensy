@@ -1,16 +1,16 @@
 # Linear triangular elements for -Δu = source with prescribed boundary values.
 # v = vertex, e = triangle, a = local corner, d = Cartesian component.
 # Use nondegenerate triangles and fix at least one vertex per connected component.
-# Run the example with uv run bench/poisson.py.
+
+|a| = 3
+|d| = 2
 
 triangle_geometry(x[v d], node : [e a]&v)
-    assert a == 3
-    assert d == 2
     point = x[v=node]
     # Rotate the opposite edge left. The signed double area handles either winding.
-    edge[e a d]   = point[a=(a + 2) % 3] - point[a=(a + 1) % 3]
-    normal[e a d] = -edge[d=1] if d == 0 else edge[d=0]
-    det           = normal[a=0] *d edge[a=1]
+    edge   = for a. point[a=(a + 2) % 3] - point[a=(a + 1) % 3]
+    normal = for d. -edge[d=1] if d == 0 else edge[d=0]
+    det    = normal[a=0] *d edge[a=1]
     abs(det) / 2, normal / det
 
 # The gradient of the Dirichlet energy applies the stiffness matrix.
@@ -19,28 +19,31 @@ dirichlet(u[v], node : [e a]&v, basis_grad[e a d], area[e])
     du = u[v=node] *a basis_grad
     0.5 * (area *e (du *d du))
 
-stiffness(u[v], node : [e a]&v, basis_grad[e a d], area[e])
+stiffness(u[v], node : [e a]&v, basis_grad[e a d], area[e]) → [v]
     grad{u}(dirichlet)(u, node, basis_grad, area)
 
-# Avoid evaluating 0/0 in a masked step after convergence.
-cg_ratio(num, den, active : bool) = (num if active else 0.0) / (den if active else 1.0)
+# Avoids 0/0 in a masked step after convergence.
+cg_ratio(num, den, active : bool) = (num if active else 0) / (den if active else 1)
 
 # Constant source per triangle. Clamp fixed vertices and solve on the free ones.
-poisson(x[v d], node : [e a]&v, source[e], fixed : [v]bool, value[v], steps : int, tol)
+poisson(source[e], x[v d], node : [e a]&v, fixed : [v]bool, value[v], steps : int, tol) → [v]
+    |step|           = steps
     area, basis_grad = triangle_geometry(x, node)
     share            = area * source / 3
-    load[v]          = sum{(e a)} share * (node == v)
-    start            = value if fixed else 0.0
-    r0               = 0.0 if fixed else load - stiffness(start, node, basis_grad, area)
+    load             = for v. sum{e a} share * (node == v)
+    start            = value if fixed else 0
+    r0               = 0 if fixed else load - stiffness(start, node, basis_grad, area)
     rr0              = r0 *v r0
-    cutoff           = tol^2 * rr0
     # Conjugate gradient. Freeze the solution once the relative tolerance is met.
-    u, r, p, rr = for step to steps with u = start, r = r0, p = r0, rr = rr0
-        ap     = 0.0 if fixed else stiffness(p, node, basis_grad, area)
-        active = rr > cutoff
+    u, r, p, rr = for step with u = start, r = r0, p = r0, rr = rr0
+        ap     = 0 if fixed else stiffness(p, node, basis_grad, area)
+        active = rr > tol^2 * rr0
         alpha  = cg_ratio(rr, p *v ap, active)
         r'     = r - alpha * ap
         rr'    = r' *v r'
-        beta   = cg_ratio(rr', rr, active)
-        u + alpha * p, r', r' + beta * p, rr'
+        u + alpha * p, r', r' + cg_ratio(rr', rr, active) * p, rr'
     u
+
+# Squared distance to a target solution, for recovering the source by gradient descent.
+poisson_misfit(source[e], x[v d], node : [e a]&v, fixed : [v]bool, value[v], target[v], steps : int, tol)
+    0.5 * sum{v} (poisson(source, x, node, fixed, value, steps, tol) - target)^2

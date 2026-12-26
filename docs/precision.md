@@ -27,50 +27,34 @@ The dot takes BF16 operands and produces an FP32 result. Binding that result
 to `h` rounds it to BF16. The final sum reads those rounded values into
 FP32. Widening them cannot recover the discarded bits.
 
-`tensy bind` accepts the same flag. In the Go REPL, paste the rules into
-**Policies → Precision**. The Python/JAX backend uses its own configuration.
+`tensy bind` accepts the same flag. In the REPL, paste the rules into
+**Policies → Precision**.
 
 ## Inspecting a compiled run in the editor
 
-Add `--inspect` to a Go `tensy hlo` command to print JSON instead of MLIR.
-Save the result beside the source as `.tensy-inspect.json` to enable compiled
-hovers in the Python language server. For the example above, run
+Add `--inspect` to `tensy hlo` to print JSON instead of StableHLO. Save the
+result beside the source as `.tensy-inspect.json`, and hovers show what the
+compiler chose.
 
 ```sh
 tensy hlo --inspect --fn project --dims b=2,i=3,o=5 --precision project.prec project.tensy > .tensy-inspect.json
 ```
 
-Hovering over `h` adds the following information to the static type.
+Hovering over `h` then adds this line below its type.
 
 ```text
-project
-[b=2 o=5] bf16
-Storage      bf16  project.prec:2
-Compute      bf16  project.prec:2
-Accumulate   f32   project.prec:2
+project  [b=2 o=5] bf16, computed in bf16, summed in f32
 ```
 
-Each setting points to its winning rule, including inherited settings.
-The shape and element format describe the lowered tensor. The settings
-describe the scope. An expression can inherit an accumulation policy even
-when it performs no reduction. Parameters and individual tuple members
-show storage only. Integer tensors show their concrete type and shape.
+A function that is called several times has one line per call, up to four.
+Parameters and the parts of an unpacked tuple show only their format, since
+nothing is computed there. The device can still change how it stores and
+combines operations.
 
-Hover over a function call for that call's decisions. Hover over the
-definition to compare up to four contexts. In `pair → double@3:9`, the call
-to `double` starts on line 3, column 9 of the caller. The entry function
-also shows the output layouts, separable setting, requested bounds policy
-and, with `--expand`, the AD checkpoint choice. The JSON includes compiler
-notes and all contexts. These settings cannot predict physical allocation
-or optimizations by the device backend.
-
-The server never builds code on hover. It checks the snapshot against the
-analyzed sources, including unsaved edits, and local `.prec` and `.sched`
-files on disk. Keep compiled sources in one folder for editor inspection.
-Policies outside that folder are identified by their saved origins and
-are not re-read. Generate a new snapshot after changing a policy, dimensions,
-host format or entry point. Delete the JSON to return to static hovers.
-The file contains absolute paths and is intended for local use.
+The editor never compiles anything itself. It ignores the file once a source
+has changed, including unsaved edits. It does not notice changes to the policy
+or the lengths, so make a new file after those, or delete it. The file contains
+absolute paths and is meant for local use.
 
 ## Choosing formats
 
@@ -95,7 +79,7 @@ instruction selection. Measure memory and speed on the intended device.
 ## Scopes
 
 Rules use the same slash-separated paths as probes. A suffix like `mlp`
-matches every call to that function or binding of that name. Use `mha/qkv`
+matches every call to that function or binding of that name. Use `mha/z`
 to narrow the match. Within a path, `*` matches one segment, `**` matches
 zero or more and `(a|b)` matches either name. A standalone `*` sets the
 entry defaults once. Lines can include `#` comments.
@@ -106,24 +90,24 @@ including calls inside it. Its siblings keep the enclosing settings.
 An individual parameter or destructured tuple member only controls storage
 because it has no expression of its own.
 
-Rules match paths after autodiff expansion. Inspect generated names when
-targeting backward computations. Invalid directives and targets that match
+The backward pass uses the formats of the values that it differentiates. Invalid directives and targets that match
 nothing in the compiled entry point are errors.
 
 ## JEM2 example
 
-We compared the [four policies](research/jem/precision/)
-on the same seeded training step. The storage policy rounds bindings in
-`mlp` and `mha/qkv` to BF16. The mixed policy also uses BF16 compute there
+We compared the [four policies](research/jem/precision/) on the same seeded
+training step, after checking its loss, gradients and next state against
+PyTorch. The storage policy rounds bindings in
+`mlp` and `mha/z` to BF16. The mixed policy also uses BF16 compute there
 and keeps FP32 accumulation. All runs use FP32 host values, including the
 FP64 internal reference.
 
 | Policy | CPU median ms | Temporary MiB | Absolute loss error | Relative gradient L2 error | Max absolute weight error |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Reference | 15.380 | 24.22 | 0 | 0 | 0 |
-| FP32 | 10.548 | 12.08 | 0 | 5.47e-7 | 2.00e-8 |
-| BF16 storage | 10.675 | 12.08 | 5.13e-5 | 2.69e-3 | 3.73e-6 |
-| Mixed | 10.914 | 12.08 | 4.24e-5 | 3.99e-3 | 1.03e-5 |
+| Reference | 9.024 | 50.02 | 0 | 0 | 0 |
+| FP32 | 5.719 | 24.98 | 0 | 5.66e-7 | 1.49e-8 |
+| BF16 storage | 6.321 | 24.77 | 5.13e-5 | 2.72e-3 | 3.70e-6 |
+| Mixed | 7.116 | 24.35 | 1.03e-5 | 3.89e-3 | 9.84e-6 |
 
 These are results from one PJRT CPU run. Each timing covers the same step
 with unchanged inputs, repeated ten times after three warmups. Compilation
@@ -131,5 +115,9 @@ is excluded. Temporary memory is the executable's workspace estimate.
 Total peak memory and long-run convergence remain unmeasured.
 
 FP32 was fastest in this run. The two BF16 policies increased gradient
-error without reducing workspace. The loss alone obscures the difference
+error and barely reduced workspace. The loss alone obscures the difference
 between them.
+
+The attention weights of all layers are the largest saved values. Compile
+with `--remat` to recompute each layer in the backward pass instead, which
+lowers the FP32 workspace to 15.25 MiB.

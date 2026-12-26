@@ -1,16 +1,17 @@
-# Compressible neo-Hookean energy under plane strain. Use triangle_geometry
-# from poisson.tensy on the reference mesh. y holds the current positions.
-# The deformation must preserve orientation on every triangle (det > 0).
-# Run with uv run bench/elasticity.py.
+# Compressible neo-Hookean energy under plane strain.
+# Uses triangle_geometry from poisson.tensy on the reference mesh.
+# y holds the current positions. Every triangle must keep its orientation (det > 0).
+
+|d|  = 2
+|d'| = 2
+
 neo_hookean(y[v d'], node : [e a]&v, basis_grad[e a d], area[e], mu, lam)
-    assert d == 2
-    assert d' == 2
     f     = y[v=node] *a basis_grad
-    det   = f[d'=0, d=0] * f[d'=1, d=1] - f[d'=0, d=1] * f[d'=1, d=0]
-    norm2 = sum{(d' d)} f^2
+    det   = f[d'=0 d=0] * f[d'=1 d=1] - f[d'=0 d=1] * f[d'=1 d=0]
+    norm2 = sum{d' d} f^2
     area *e (mu / 2 * (norm2 - 2) - mu * log(det) + lam / 2 * log(det)^2)
 
-# x is the undeformed mesh. Each vertex contributes to every adjacent element.
+# Energy and force on each vertex. x is the undeformed mesh.
 elasticity(x[v d], y[v d'], node : [e a]&v, mu, lam)
     area, basis_grad = triangle_geometry(x, node)
     energy, g        = value_and_grad{y}(neo_hookean)(y, node, basis_grad, area, mu, lam)

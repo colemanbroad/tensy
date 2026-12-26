@@ -1,24 +1,27 @@
-# Graph neural networks on edge lists: GCN, GAT, and E(n)-equivariant EGNN.
+# Graph neural networks on edge lists: GCN, GAT and the E(n)-equivariant EGNN.
+# Uses stdlib.tensy: relu, lrelu, silu, mse.
 #
-# A graph is an edge list `sr[e]`, `ds[e]` of bounded node indices `&v`.
-# Reading along edges is a gather (`x[v = sr]`); aggregating incoming messages
-# `sum{e} val * (ds == v)` lowers to O(|E|) `stablehlo.scatter`.
+# Edge e goes from node sr[e] to node ds[e]. `x[v=sr]` reads a node's value
+# along edges. `sum{e} m * (ds == v)` adds up the messages that reach node v,
+# and compiles to one scatter over the edges.
 
-# GCN (Kipf & Welling): degree-normalized aggregation with self-loop.
-gcn(x[v m ...], sr : [e]&v, ds : [e]&v, w[m m']) → [v m' ...]
-    dg[v] = 1 + sum{e} (1.0 * (ds == v))
-    sq    = sqrt(dg[v = sr] * dg[v = ds])
-    ag[v] = sum{e} (x[v = sr] / sq) * (ds == v)
+# GCN (Kipf & Welling): sums normalized by degree, with a self-loop.
+gcn(x[v m], sr : [e]&v, ds : [e]&v, w[m m']) → [v m']
+    dg = for v. 1 + sum{e} (ds == v)
+    sq = sqrt(dg[v=sr] * dg[v=ds])
+    ag = for v. sum{e} x[v=sr] / sq * (ds == v)
     relu((x / dg + ag) *m w)
 
-# GAT (Velickovic et al., single head): softmax over each node's incoming edges.
-gat(x[v m ...], sr : [e]&v, ds : [e]&v, w[m m'], a1[m'], a2[m']) → [v m' ...]
-    z  = x *m w
-    sc = lrelu(z[v = ds] *m' a1 + z[v = sr] *m' a2, 0.2)
-    ex = exp(sc - max{e} sc)
-    for v. (sum{e} (ex * z[v = sr]) * (ds == v)) / (sum{e} ex * (ds == v))
+# GAT (Velickovic et al., one head): softmax over the edges that enter each node.
+gat(x[v m], sr : [e]&v, ds : [e]&v, w[m m'], a1[m'], a2[m']) → [v m']
+    z     = x *m w
+    sc    = lrelu(z[v=ds] *m' a1 + z[v=sr] *m' a2, 0.2)
+    top   = for v. max{e} (sc if ds == v else -inf)
+    ex    = exp(sc - stopgrad(top[v=ds]))
+    total = for v. sum{e} ex * (ds == v)
+    for v. sum{e} ex / total[v=ds] * z[v=sr] * (ds == v)
 
-# EGNN (Satorras et al.): E(n)-equivariant feature & coordinate updates.
+# EGNN (Satorras et al.): updates features h and coordinates p.
 type EgnnW
     we1 : [m j]float
     we2 : [m j]float
@@ -29,14 +32,25 @@ type EgnnW
     wh2 : [j m']float
     wh  : [m']float
 
-emsg(h[v m ...], p[v k ...], sr : [e]&v, ds : [e]&v, w : EgnnW) → [e j ...]
-    hd = h[v = ds] *m w.we1 + h[v = sr] *m w.we2
-    silu(hd + (sum{k} (p[v = ds] - p[v = sr])^2) * w.wd + w.we)
+emsg(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [e j]
+    dist = sum{k} (p[v=ds] - p[v=sr])^2
+    silu(h[v=ds] *m w.we1 + h[v=sr] *m w.we2 + (for e j. dist * w.wd) + w.we)
 
-egnnp(h[v m ...], p[v k ...], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v k ...]
+egnnp(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v k]
     mx = emsg(h, p, sr, ds, w) *j w.wx
-    for v. p + sum{e} ((p[v = ds] - p[v = sr]) * mx) * (ds == v)
+    for v. p + sum{e} (p[v=ds] - p[v=sr]) * mx * (ds == v)
 
-egnnh(h[v m ...], p[v k ...], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v m' ...]
-    ag[v] = sum{e} emsg(h, p, sr, ds, w) * (ds == v)
-    h{m' = m} + silu(h *m w.wh1 + ag *j w.wh2 + w.wh)
+egnnh(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v m']
+    msg = emsg(h, p, sr, ds, w)
+    ag  = for v. sum{e} msg * (ds == v)
+    h{m'=m} + silu(h *m w.wh1 + ag *j w.wh2 + w.wh)
+
+# ---- losses against target features y and coordinates q ----
+
+gcn_loss(w[m m'], x[v m], sr : [e]&v, ds : [e]&v, y[v m']) = mse{(v m')}(gcn(x, sr, ds, w), y)
+
+gat_loss(w[m m'], x[v m], sr : [e]&v, ds : [e]&v, a1[m'], a2[m'], y[v m'])
+    mse{(v m')}(gat(x, sr, ds, w, a1, a2), y)
+
+egnn_loss(w : EgnnW, h[v m], p[v k], sr : [e]&v, ds : [e]&v, y[v m], q[v k])
+    mse{(v m)}(egnnh{v m k e → v m}(h, p, sr, ds, w), y) + mse{(v k)}(egnnp(h, p, sr, ds, w), q)

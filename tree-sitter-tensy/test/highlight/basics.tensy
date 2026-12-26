@@ -4,127 +4,69 @@
 type GptW
 # <- keyword
 #    ^ type
-    we : [vo dim]float
-#         ^ variable.parameter
-#                ^ type.builtin
+    ga we : [vo dim]float
+#   ^ variable.other.member
+#      ^ variable.other.member
+#            ^ variable.parameter
+#                   ^ type.builtin
 
-softmax(x[i ...])
+softmax(x[(i) ...]) → [i ...]
 # ^ function
-#           ^ operator
+#          ^ variable.parameter
+#             ^ operator
+#                      ^ variable.parameter
     ex = exp(x - max{i} x)
 #        ^ function.builtin
 #                ^ function.builtin
+#                    ^ variable.parameter
     ex / sum{i} ex
+#        ^ function.builtin
 
 relu(x[...]) = x if x > 0 else 0
 # ^ function
 #            ^ operator
+#                ^ keyword
 
-y = softmax{t}(x)
-#   ^ function.call
-#           ^ variable.parameter
-o = z.q *d k
-#     ^ variable.other.member
-#       ^ operator
-f = x{tok=ravel(gz gy gx)}
-#     ^ variable.parameter
-#         ^ function.builtin
-log ls = log(x)
-# ^ keyword
-#        ^ function.builtin
-z : Depth = 12
-# <- variable.parameter
-#   ^ type
-#           ^ number
-id = ravel(s)
-#    ^ function.builtin
-#          ^ variable.parameter
-lb = for p of s with x = lp
-#    ^ keyword
-#        ^ variable.parameter
-#          ^ keyword
-#             ^ variable.parameter
-#               ^ keyword
-    ccstep1{p}(x, fg)
-xl = scan l with x = e
-#    ^ keyword
-#         ^ variable.parameter
-#           ^ keyword
-    vitblock(x, w.bl[l = l])
-p c : [l]int
-# <- variable.parameter
-# ^ variable.parameter
-#        ^ type.builtin
-f(x[a], ac : [m]&a) = x[a = ac]
-#               ^ type.builtin
-#                ^ variable.parameter
-p o : Spatial
-# <- variable.parameter
-# ^ variable.parameter
-#     ^ type
-c m d e k : Chan
-# <- variable.parameter
-# ^ variable.parameter
-#   ^ variable.parameter
-#     ^ variable.parameter
-#       ^ variable.parameter
-#           ^ type
-type DConvW
-# <- keyword
-#    ^ type
-    ga sa : [m]float
-#   ^ variable.other.member
-#      ^ variable.other.member
+|j| = 3
+#<- operator
+#     ^ number
 
-time : [b]int
-# <- variable.parameter
-#       ^ variable.parameter
-
-type Spatial int
-#    ^ type
-#            ^ type.builtin
-p p' p" : Spatial
-# ^ variable.parameter
-#    ^ variable.parameter
-grid(x[b t])
-    cin cout join proj p c : [l]int
-#   ^ variable.parameter
-#                 ^ variable.parameter
-#                        ^ variable.parameter
-#                               ^ type.builtin
-    y[b t] = x[t=pick]
-#     ^ variable.parameter
-#       ^ variable.parameter
-#              ^ variable.parameter
-    for i j. i + j
-#   ^ keyword
-#       ^ variable.parameter
-#         ^ variable.parameter
-    for k in t. k
-#       ^ variable.parameter
-#         ^ keyword
+look(w : GptW, tk : [t]&vo)
+#        ^ type
+#                      ^ type.builtin
+#                       ^ variable.parameter
+    z = w.we[vo=tk]
+#         ^ variable.other.member
 #            ^ variable.parameter
-
-pair(x, y) = x, y
-#             ^ punctuation.delimiter
-swap(x, y)
-    a, b = pair(x, y)
-#    ^ punctuation.delimiter
-#          ^ function.call
-    b, a
-#    ^ punctuation.delimiter
-
-reverse(x[p])
-    y = for p.
+    q = softmax{t}(z)
+#       ^ function.call
+#               ^ variable.parameter
+    r = q *dim z
+#         ^ operator
+#          ^ operator
+    s = q *{t dim} z
+#           ^ variable.parameter
+#             ^ variable.parameter
+    u = z{e=(t dim)}
+#         ^ variable.parameter
+#            ^ variable.parameter
+    y[t dim] = z
+#     ^ variable.parameter
+    v = for t. t / |t|
 #       ^ keyword
 #           ^ variable.parameter
-        q = |p| - 1 - p
-        x[p=q]
-    y
-
-inside(x[(s)], k[(t)])
-    for (s) (t).
-#   ^ keyword
-#        ^ variable.parameter
+#                   ^ variable.parameter
+    n = scan l with x = v
+#       ^ keyword
 #            ^ variable.parameter
-        all(s < |t|)
+#              ^ keyword
+        block(x, w)
+#       ^ function.call
+    grad{w}(loss)(w, n)
+#   ^ function.builtin
+#           ^ function.call
+
+swap(x, y) = GptW(ga=y, we=inf)
+#            ^ type
+#                 ^ variable.other.member
+#                          ^ constant.builtin

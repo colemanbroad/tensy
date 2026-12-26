@@ -1,14 +1,19 @@
 # A short tour of Tensy
 
-Open [play.tensy](../play.tensy). If you tried the dot product in the
-[quickstart](../README.md#try-it), restore the function below first.
-Each row of the input is a point on a 3–4–5 triangle. Let's work out
-where the nine numbers in the output come from.
+Start the REPL as in the [quickstart](../README.md#try-it) and pick
+**Pairwise Distances**. If you tried the dot product, pick it again to
+restore the program. Each row of the input is a point on a 3–4–5 triangle.
+Let's work out where the nine numbers in the output come from.
 
 ```tensy
+triangle() → [i d]
+    |i| = 3
+    |d| = 2
+    for i d. 3 * (i == 1 and d == 0) + 4 * (i == 2 and d == 1)
+
 distances(x[i d])
-    delta = x - x{j=i}
-    sqrt(sum{d} delta^2)
+    y = x{j=i}
+    sqrt(for i j. sum{d} (x - y)^2)
 ```
 
 ```text
@@ -20,29 +25,43 @@ distances(x[i d])
         3
 ```
 
-In `x[i d]`, `i` picks a point and `d` picks a coordinate. Writing
-**`x{j=i}`** on the right renames `i` to `j`. Now `i` and `j` vary
-independently, while the shared `d` keeps the coordinates lined up.
+`triangle` builds the points. `|i| = 3` sets the length of `i`. Inside
+`for i d.`, the names `i` and `d` are positions, and a condition counts as
+1 or 0.
+
+In `x[i d]`, `i` picks a point and `d` picks a coordinate. **`x{j=i}`** is the
+same tensor with `i` called `j`. Now `i` and `j` vary independently, while the
+shared `d` keeps the coordinates lined up.
 
 Take row B, column C. Subtracting `(0, 4)` from `(3, 0)` gives
 `(3, -4)`. Square those differences, sum over `d`, and take the square
-root to get **5**. The same expression does this for every pair `[i j]`.
+root to get **5**. `for i j.` does this for every pair.
 
 ## Predict the shape
 
-In [play.tensy](../play.tensy), **replace `x{j=i}` with `x`**. Before you
-rerun `uv run play.py`, make a prediction. Will you get three zeros or nine?
+In `distances`, **delete `for i j.`** Before you look at the message, make a
+prediction. NumPy would stretch both sides. What will Tensy do?
 
 <details>
 <summary>Check your prediction</summary>
 
-Three. Both sides now use `i`, so each point is paired only with itself.
-Summing over `d` leaves a vector `[i]`. Restore the rename and you get
-all nine pairs again.
+It refuses.
 
-For a second experiment, change the last line to `sum{d} abs(delta)`.
-If you can only walk horizontally and vertically, the trip from B to C
-now takes 7 units. The other two sides stay the same.
+```text
+this combines [i] with [j], so neither side has every index. To pair all positions, write `for i j.` in front
+```
+
+Inside `sum{d}`, `x` still has `i` and `y` still has `j`. When one side has
+every index of the other, the smaller one repeats. When neither does, you have
+to say that you want all pairs.
+
+Now **change `y = x{j=i}` to `y = x`** as well, and leave `for i j.` out. Both
+sides have `i`, so each point is paired only with itself, and you get three
+zeros.
+
+For a third experiment, restore the program and change the last line to
+`for i j. sum{d} abs(x - y)`. If you can only walk horizontally and vertically,
+the trip from B to C takes 7 units. The other two sides stay the same.
 
 </details>
 
@@ -50,122 +69,90 @@ now takes 7 units. The other two sides stay the same.
 
 Imagine a million points. Computing a trillion distances is a lot of
 work if you already know which pairs are connected. Let's try a smaller
-version. Keep just the two short sides of our triangle. A has two
-neighbors. B and C have one each.
+version and keep just the two short sides of our triangle.
 
 ```tensy
-neighbor_distances(x[i d], nbr : [i e]&i)
-    delta = x - x[i=nbr]
-    sqrt(sum{d} delta^2)
+edge_lengths(x[i d], a : [e]&i, b : [e]&i)
+    sqrt(sum{d} (x[i=a] - x[i=b])^2)
+
+sides()
+    |e| = 2
+    edge_lengths(triangle(), for e. 0, for e. e + 1)
 ```
 
-Each row of `nbr` lists the neighbors of point `i`. Each entry has type
-`&i`, a reference to a point. Notice the brackets. The braces in
-`x{j=i}` renamed an index. The square brackets in **`x[i=nbr]`** look
-up the coordinates of just the listed neighbors.
+Every edge `e` joins two points. Each entry of `a` and `b` has type `&i`, a
+position along `i`. Notice the brackets. The braces in `x{j=i}` renamed an
+index. The square brackets in **`x[i=a]`** look up the coordinates of just the
+listed points.
 
-The result has shape `[i e]`, one distance per neighbor `e` of each point
-`i`. The same function works for rectangular tables and **ragged** ones
-like ours, where the length of `e` depends on `i`.
-[Graph attention](../examples/graph_rows.tensy) uses the same idea.
+Paste both functions into the REPL and choose `sides` as the entry function.
+The edges join A to B and A to C, so the result is `3 4`. No `for` was needed,
+because both sides have the same index `e`.
 
-<details>
-<summary>Run it with neighbor lists of lengths 2, 1, 1</summary>
-
-Append `neighbor_distances` to [play.tensy](../play.tensy). In
-[play.py](../play.py), add these lines inside `main()` just after the
-assignment to `points`.
-
-```python
-    nbr = jnp.array([1, 2, 0, 0])  # A visits B and C, B visits A, C visits A
-    rows = {"e": functions["pack_rows"]([2, 1, 1])}
-    print(functions["neighbor_distances"](points, nbr, _rows=rows))
-```
-
-Run `uv run play.py` again. The first line is `[3. 4. 3. 4.]`.
-The four distances are [packed together](dependent-indices.md#specializing-a-generic-function)
-with no padding.
-
-</details>
+[Graph networks](../examples/graph.tensy) use the same idea in both directions.
+`x[v=sr]` reads along the edges, and `sum{e} m * (ds == v)` adds up what arrives.
 
 ## From distances to attention
 
 [Scaled dot-product attention](../examples/stdlib.tensy) also compares every
-pair. This time we want a similarity score between each query `t` and
-each key `s`.
+pair. This time we want a similarity score between each query and each key `s`.
 
 ```tensy
-attn(q[t d ...], k[s d ...], v[s e ...])
-    z = q *d k / sqrt(d)
-    a = softmax{s}(z)
-    a *s v
+attn(q[d ...], k[(s) d ...], v[(s) e ...]) = softmax{s}(q *d k / sqrt(|d|)) *s v
 ```
 
-Read `q *d k` as **multiply and sum over `d`**. Dividing by the square
-root of the vector length `d` gives a scaled score for each pair
-`[t s]`. Softmax turns each query's scores into weights over
-`s`. The last line uses those weights to average the value vectors,
-leaving `[t e]`. The `...` lets extra indices like batch and head pass
-through all three lines.
+Read `q *d k` as **multiply and sum over `d`**. A product like this pairs up
+the indices that are left, so it needs no `for`. Dividing by the square root of
+the length `|d|` gives a scaled score for each pair. Softmax turns the scores of
+each query into weights over `s`, and the last product uses those weights to
+average the value vectors.
+
+The `...` lets other indices pass through, such as the positions of the queries,
+the batch and the heads. The parentheses in `(s)` let a caller fill in several
+indices at once. `attn{d (h' w') d}` attends over all pixels of an image.
 
 Look for `{pos'=pos}` in [GPT-2](../examples/gpt2.tensy). It's the triangle
 trick again. Each token can compare itself to every token, and the mask
 `pos' ≤ pos` hides the ones in the future.
 
-### Call Tensy from JAX
+## Gradients
 
-From the repository root, run this in a Python environment with JAX installed.
-The function takes JAX arrays and works with both `jit` and `grad`.
+`grad{w}(f)(args)` is the gradient of `f` for its parameter `w`. The function
+must return a single number.
 
-```python
-import jax
-import jax.numpy as jnp
-from tensy.tojax import load_files
+```tensy
+fit(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
-attn = jax.jit(load_files(["examples/stdlib.tensy"])["attn"])
-q = jnp.eye(2)
-k = jnp.array([[1., 0.], [0., 1.], [1., 1.]])
-v = jnp.array([[1.], [2.], [3.]])
-
-print(attn(q, k, v))  # two queries, one output per query
-print(jax.grad(lambda q: attn(q, k, v).sum())(q))
+descend(w[d], x[i d], y[i])
+    |step| = 100
+    for step with w = w
+        w - 0.1 * grad{w}(fit)(w, x, y)
 ```
+
+`for step with w = w` carries `w` from one step to the next and returns the last
+one. `w` can also be a record with every weight of a model. `w - 0.1 * g` then
+updates all of them, as in the [GPT-2 example](../examples/gpt2.tensy).
 
 ## Explore
 
-**See the shapes as you edit.** With the [language server](../tree-sitter-tensy/README.md),
-hover over both occurrences of `delta` in the original [play.tensy](../play.tensy).
-At its definition you'll see `[i d j]float`. Inside `sum{d}`, you're looking
-at one coordinate at a time, so you'll see `[i j]float`. Jump to the
-definition of `d` to find it in the function signature.
-
-You can also inspect shapes from the repository root with Python 3.10+
-and no extra packages.
+**See the shapes as you edit.** With the
+[language server](../tree-sitter-tensy/README.md), hover over any name to see
+its type. Try `z` in `gptattn` in [GPT-2](../examples/gpt2.tensy). You can also
+print the type of every function from the `go` folder.
 
 ```sh
-python3 -m tensy shapes play.tensy
-python3 -m tensy check examples/*.tensy
+go run ./cmd/tensy shapes ../examples/*.tensy
+go run ./cmd/tensy check ../examples/*.tensy
 ```
 
-The second command checks all the examples together. Success is silent.
+**Make waves in the browser.** Pick **2D Wave Interference** in the REPL. Change
+`18` to `32` in the line defining `k` and run it again to see the waves get
+closer together.
 
-**Make waves in the browser.** With Go 1.27 and a C toolchain, run the
-local visual REPL from the repository root.
+**Read a bigger example.** [U-Net](../examples/unet.tensy) changes its
+resolution and channels at every level. A record hides both, so one function
+serves all the steps down and another all the steps up.
 
-```sh
-go -C go run ./cmd/tensy repl
-```
-
-Open [localhost:8787](http://127.0.0.1:8787) and press **Run** on
-**2D Wave Interference**. Change `18.0` to `32.0` in the line defining
-`k` and run it again to see the waves get closer together.
-The first launch may download the OpenXLA CPU plugin. The Go backend
-compiles a subset of Tensy to StableHLO. Use Python/JAX for packed rows.
-
-**Read a bigger example.** [U-Net](../examples/unet_levels.tensy) saves a
-different-sized tensor at each level on the way down and reads them
-in reverse on the way up. The [scan guide](dependent-indices.md#scanning-a-pyramid)
-walks through the shapes.
-
-For reference, see the [grammar](grammar.md), [index semantics](index-semantics.md),
-[precision policies](precision.md), and [design sketches](research/example-review.md).
+For reference, see [the language](grammar.md) and
+[floating-point precision](precision.md). [Four models as a language
+test](research/example-review.md) has earlier design sketches.

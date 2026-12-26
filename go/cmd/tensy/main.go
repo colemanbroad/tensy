@@ -1,481 +1,341 @@
+// Command tensy checks Tensy programs and compiles them to StableHLO.
 package main
 
 import (
-	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
-	"sort"
+	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
-	"time"
 
-	"tensy/ad"
 	"tensy/bind"
-	"tensy/check"
+	"tensy/compile"
 	"tensy/diagram"
 	"tensy/format"
+	"tensy/lsp"
 	"tensy/precision"
 	"tensy/repl"
 	"tensy/schedule"
-	"tensy/stablehlo"
+	"tensy/syntax"
 )
 
-func usage() {
-	fmt.Fprintln(os.Stderr, `tensy — zero-Python Tensy compiler (Go -> StableHLO -> OpenXLA)
+const usage = `tensy compiles named-index tensor programs to StableHLO
 
-Usage:
   tensy check   FILE...
-  tensy fmt     [-w | --check] [--lint] [--ascii] FILE...
   tensy shapes  FILE...
-  tensy ad      [--expand | --fn FN --wrt WRT] [--remat] FILE...
-  tensy hlo     --fn FN [--dims k=v,...] [--static k=v,...] [--probe p1,p2] [--schedule FILE] [--dump-schedule | --inspect] [--precision FILE] [--f64] [--expand] [--remat] FILE...
-  tensy bind    --fn FN [--pkg PKG] [--dims k=v,...] [--static k=v,...] [--probe p1,p2] [--precision FILE] [--f64] [-o out.go] FILE...
-  tensy diagram --fn FN [--format mermaid|dot|ascii] FILE...
-  tensy repl    [--addr 127.0.0.1:8787] [--stdlib PATH]`)
-	os.Exit(2)
+  tensy fmt     [-w | --check] [--lint] [--ascii] FILE...
+  tensy diagram --fn F [--format ascii|mermaid|dot] FILE...
+  tensy hlo     --fn F [OPTIONS] FILE...
+  tensy repl    [--addr 127.0.0.1:8787]
+  tensy bind    --fn F [OPTIONS] [--pkg NAME] FILE...    Go code that calls F
+  tensy lsp     the language server, on standard input and output
+
+Options for compiling:
+  --grad P             also return the gradient of F for its parameter P
+  --dims b=4,p=64      length of each index
+  --shapes w.k=3x4x8   shape of a single input, when a name has several lengths
+  --static k=2         integer arguments fixed when compiling
+  --probe f/x,**/ex    also return these inner values
+  --schedule FILE      layouts and checkpointing
+  --precision FILE     numerical formats
+  --f64                use f64 instead of f32
+  --remat              recompute loop steps in the backward pass
+  --inspect            print the choices made as JSON
+  --dump-schedule      print the choices made as a schedule`
+
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
 }
 
-func readFiles(paths []string) []check.SourceFile {
+func read(paths []string) []*syntax.File {
 	if len(paths) == 0 {
-		usage()
+		fatal(errors.New("name at least one .tensy file"))
 	}
-	files := make([]check.SourceFile, 0, len(paths))
+	var files []*syntax.File
 	for _, p := range paths {
-		b, err := os.ReadFile(p)
+		src, err := os.ReadFile(p)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			os.Exit(1)
+			fatal(err)
 		}
-		files = append(files, check.SourceFile{Path: p, Src: string(b)})
+		files = append(files, syntax.Parse(p, string(src)))
 	}
 	return files
 }
 
-func parseKV(s string) map[string]int64 {
-	out := map[string]int64{}
-	if strings.TrimSpace(s) == "" {
-		return out
+// checked reads files and stops at errors.
+func checked(paths []string) ([]*syntax.File, *compile.Report) {
+	files := read(paths)
+	report := compile.Check(files)
+	for _, e := range report.Errors {
+		fmt.Fprintln(os.Stderr, e)
 	}
-	for _, part := range strings.Split(s, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
+	if len(report.Errors) > 0 {
+		os.Exit(1)
+	}
+	return files, report
+}
+
+// items splits a=1,b=2.
+func items(list string) [][2]string {
+	var out [][2]string
+	for _, part := range strings.Split(list, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			k, v, ok := strings.Cut(part, "=")
+			if !ok {
+				fatal(fmt.Errorf("expected name=value, not %q", part))
+			}
+			out = append(out, [2]string{k, v})
 		}
-		kv := strings.SplitN(part, "=", 2)
-		if len(kv) != 2 {
-			fmt.Fprintf(os.Stderr, "invalid key=val %q\n", part)
-			os.Exit(2)
-		}
-		v, err := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "invalid int in %q: %v\n", part, err)
-			os.Exit(2)
-		}
-		out[strings.TrimSpace(kv[0])] = v
 	}
 	return out
 }
 
-func printDiags(diags []check.Diag) {
-	for _, d := range diags {
-		fmt.Fprintf(os.Stderr, "%s:%d:%d: %s: %s\n", d.Path, d.Line, d.Col, d.Severity, d.Message)
+func number(text string) int64 {
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		fatal(fmt.Errorf("%q is not an integer", text))
+	}
+	return n
+}
+
+func numbers(list string) map[string]int64 {
+	out := map[string]int64{}
+	for _, kv := range items(list) {
+		out[kv[0]] = number(kv[1])
+	}
+	return out
+}
+
+// job is one compilation described by flags.
+type job struct {
+	*flag.FlagSet
+	fn, grad, dims, shapes, static, probe, schedule, precision *string
+	f64, remat                                                 *bool
+}
+
+func newJob(name string) *job {
+	f := flag.NewFlagSet(name, flag.ExitOnError)
+	return &job{f, f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""),
+		f.String("probe", "", ""), f.String("schedule", "", ""), f.String("precision", "", ""), f.Bool("f64", false, ""), f.Bool("remat", false, "")}
+}
+
+func (j *job) options() compile.Options {
+	if *j.fn == "" {
+		fatal(errors.New("name the function to compile with --fn"))
+	}
+	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Remat: *j.remat}
+	for _, kv := range items(*j.shapes) {
+		o.Shapes[kv[0]] = []int64{}
+		for _, d := range strings.FieldsFunc(kv[1], func(r rune) bool { return r == 'x' }) {
+			o.Shapes[kv[0]] = append(o.Shapes[kv[0]], number(d))
+		}
+	}
+	if *j.f64 {
+		o.Float = "f64"
+	}
+	o.Probes = strings.FieldsFunc(*j.probe, func(r rune) bool { return r == ',' })
+	if *j.schedule != "" {
+		src, err := os.ReadFile(*j.schedule)
+		if err != nil {
+			fatal(err)
+		}
+		if o.Schedule, err = schedule.Parse(string(src)); err != nil {
+			fatal(err)
+		}
+	}
+	if *j.precision != "" {
+		src, err := os.ReadFile(*j.precision)
+		if err != nil {
+			fatal(err)
+		}
+		if o.Precision, err = precision.Parse(string(src)); err != nil {
+			fatal(fmt.Errorf("%s: %w", *j.precision, err))
+		}
+	}
+	return o
+}
+
+func (j *job) compile(o compile.Options) *compile.Module {
+	files, _ := checked(j.Args())
+	m, err := compile.Compile(files, *j.fn, o)
+	if err != nil {
+		fatal(err)
+	}
+	for _, p := range m.UnmatchedProbes {
+		fmt.Fprintf(os.Stderr, "warning: probe %q matches nothing\n", p)
+	}
+	return m
+}
+
+// snapshot is what --inspect prints. Inputs maps each source file to its hash.
+type snapshot struct {
+	Entry, Host  string
+	Inputs       map[string]string
+	In, Out      []compile.Leaf
+	Bindings     []compile.Binding
+	Schedule     map[string]schedule.Decision
+	Precision    string `json:",omitempty"`
+	ScheduleFile string `json:",omitempty"`
+}
+
+func (j *job) inspect() {
+	o := j.options()
+	o.Inspection = &compile.Inspection{}
+	m := j.compile(o)
+	s := snapshot{Entry: *j.fn, Host: o.Float, Inputs: map[string]string{}, In: m.Inputs, Out: m.Outputs, Schedule: o.Inspection.Schedule}
+	hash := func(path string) string {
+		if path == "" {
+			return ""
+		}
+		full, err := filepath.Abs(path)
+		if err != nil {
+			fatal(err)
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			fatal(err)
+		}
+		s.Inputs[full] = fmt.Sprintf("%x", sha256.Sum256(src))
+		return full
+	}
+	full := map[string]string{}
+	for _, p := range j.Args() {
+		full[p] = hash(p)
+	}
+	s.Precision, s.ScheduleFile = hash(*j.precision), hash(*j.schedule)
+	for _, b := range o.Inspection.Bindings {
+		b.Source = full[b.Source]
+		s.Bindings = append(s.Bindings, b)
+	}
+	out := json.NewEncoder(os.Stdout)
+	out.SetIndent("", "  ")
+	out.Encode(s)
+}
+
+func reformat(args []string) {
+	f := flag.NewFlagSet("fmt", flag.ExitOnError)
+	write, check := f.Bool("w", false, "write the result to the files"), f.Bool("check", false, "only fail if a file is not formatted")
+	lint, ascii := f.Bool("lint", false, "report unusual names"), f.Bool("ascii", false, "write -> <= >= != instead of → ≤ ≥ ≠")
+	f.Parse(args)
+	failed := false
+	for _, p := range f.Args() {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			fatal(err)
+		}
+		out := format.Source(string(src), *ascii)
+		if *lint {
+			for _, w := range format.Lint(syntax.Parse(p, out)) {
+				fmt.Fprintln(os.Stderr, w)
+			}
+		}
+		switch changed := out != string(src); {
+		case *check && changed:
+			fmt.Fprintf(os.Stderr, "%s: needs formatting\n", p)
+			failed = true
+		case *write && changed:
+			if err := os.WriteFile(p, []byte(out), 0o644); err != nil {
+				fatal(err)
+			}
+		case !*check && !*write:
+			fmt.Print(out)
+		}
+	}
+	if failed {
+		os.Exit(1)
 	}
 }
 
 func main() {
 	if len(os.Args) < 2 {
-		usage()
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
 	}
-	cmd := os.Args[1]
 	args := os.Args[2:]
-
-	switch cmd {
+	switch os.Args[1] {
 	case "check":
-		files := readFiles(args)
-		an := check.Analyze(files)
-		if len(an.Diags) > 0 {
-			printDiags(an.Diags)
-			os.Exit(1)
+		files, _ := checked(args)
+		types, funcs := 0, 0
+		for _, f := range files {
+			types, funcs = types+len(f.Records), funcs+len(f.Funcs)
 		}
-		fmt.Printf("ok: %d files, %d types, %d functions\n", len(files), len(an.Types), len(an.Funcs))
-
-	case "fmt":
-		fs := flag.NewFlagSet("fmt", flag.ExitOnError)
-		write := fs.Bool("w", false, "write formatted result back to source files")
-		checkOnly := fs.Bool("check", false, "exit non-zero if any file is not canonically formatted")
-		lint := fs.Bool("lint", false, "print naming-convention lint warnings")
-		ascii := fs.Bool("ascii", false, "keep ASCII operators (in, ->, <=, >=, !=) instead of Unicode")
-		_ = fs.Parse(args)
-		paths := fs.Args()
-		if len(paths) == 0 {
-			usage()
-		}
-		unformatted := 0
-		for _, p := range paths {
-			b, err := os.ReadFile(p)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "error: %v\n", err)
-				os.Exit(1)
-			}
-			src := string(b)
-			out := format.Source(src)
-			if *ascii {
-				out = format.SourceASCII(src)
-			}
-			if *lint {
-				for _, w := range format.Lint(p, out) {
-					fmt.Fprintln(os.Stderr, w.String())
-				}
-			}
-			if *checkOnly {
-				if out != src {
-					fmt.Fprintf(os.Stderr, "%s: needs formatting\n", p)
-					unformatted++
-				}
-			} else if *write {
-				if out != src {
-					if err := os.WriteFile(p, []byte(out), 0o644); err != nil {
-						fmt.Fprintf(os.Stderr, "write %s: %v\n", p, err)
-						os.Exit(1)
-					}
-				}
-			} else {
-				fmt.Print(out)
-			}
-		}
-		if *checkOnly && unformatted > 0 {
-			os.Exit(1)
-		}
-
+		fmt.Printf("ok: %d files, %d types, %d functions\n", len(files), types, funcs)
 	case "shapes":
-		files := readFiles(args)
-		an := check.Analyze(files)
-		if len(an.Diags) > 0 {
-			printDiags(an.Diags)
-			os.Exit(1)
-		}
-		var fnames []string
-		for k := range an.Funcs {
-			fnames = append(fnames, k)
-		}
-		sort.Strings(fnames)
-		for _, fn := range fnames {
-			fi := an.Funcs[fn]
-			var ps []string
-			for i, p := range fi.Node.Params {
-				sh := &check.Shape{
-					Axes:        fi.ParamShapes[i].Axes,
-					HasEllipsis: fi.ParamShapes[i].HasEllipsis,
-					Elem:        fi.ParamShapes[i].Elem,
-				}
-				ps = append(ps, fmt.Sprintf("%s:%s", p.Name, sh.Format()))
-			}
-			ret := "<unknown>"
-			if fi.ReturnShape != nil {
-				ret = fi.ReturnShape.Format()
-			}
-			fmt.Printf("%s(%s) -> %s\n", fn, strings.Join(ps, ", "), ret)
-		}
-
-	case "ad":
-		fs := flag.NewFlagSet("ad", flag.ExitOnError)
-		fn := fs.String("fn", "", "function to differentiate")
-		wrt := fs.String("wrt", "", "comma-separated wrt parameter names")
-		expand := fs.Bool("expand", false, "expand grad and value_and_grad calls in source")
-		remat := fs.Bool("remat", false, "use activation checkpointing (recompute scan forward instead of saving residuals)")
-		_ = fs.Parse(args)
-		files := readFiles(fs.Args())
-		opts := ad.Options{Remat: *remat}
-		if *expand || *fn == "" {
-			out, err := ad.ExpandGradsWithOptions(files, opts)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "ad error: %v\n", err)
-				os.Exit(1)
-			}
-			// Print the last file (typically the model file, after stdlib)
-			fmt.Print(out[len(out)-1].Src)
-			return
-		}
-		if strings.TrimSpace(*wrt) == "" {
-			fmt.Fprintln(os.Stderr, "error: --wrt required when --fn is given")
-			os.Exit(2)
-		}
-		src, err := ad.DifferentiateWithOptions(files, *fn, strings.TrimSpace(*wrt), "auto", opts)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ad error: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println(src)
-
-	case "hlo":
-		fs := flag.NewFlagSet("hlo", flag.ExitOnError)
-		fn := fs.String("fn", "", "entry function name")
-		dims := fs.String("dims", "", "comma-separated dim sizes, e.g. b=4,pos=32,dim=64")
-		statics := fs.String("static", "", "comma-separated static int args, e.g. k=2,cap=16")
-		probes := fs.String("probe", "", "comma-separated external probe path patterns, e.g. gpt2/xl,**/softmax/ex")
-		schedFile := fs.String("schedule", "", "optional path to an external .sched schedule file")
-		inspect := fs.Bool("inspect", false, "print a JSON snapshot of resolved policies and binding shapes")
-		dumpSched := fs.Bool("dump-schedule", false, "print the editable default schedule lockfile instead of MLIR")
-		prec := fs.String("precision", "", "path to a .prec numerical policy")
-		f64 := fs.Bool("f64", false, "use f64 for host tensors and default arithmetic")
-		expand := fs.Bool("expand", false, "run source-to-source AD expansion before lowering")
-		remat := fs.Bool("remat", false, "use activation checkpointing in AD expansion")
-		_ = fs.Parse(args)
-		if *fn == "" {
-			fmt.Fprintln(os.Stderr, "error: --fn is required")
-			os.Exit(2)
-		}
-		var report *snapshot
-		if *inspect {
-			if *dumpSched {
-				fmt.Fprintln(os.Stderr, "--inspect and --dump-schedule are mutually exclusive")
-				os.Exit(2)
-			}
-			report = &snapshot{Inspection: &stablehlo.Inspection{}, Entry: *fn, Inputs: map[string]string{}}
-		}
-		var sched *schedule.Schedule
-		if *schedFile != "" {
-			sb, err := os.ReadFile(*schedFile)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "read schedule %s: %v\n", *schedFile, err)
-				os.Exit(1)
-			}
-			if report != nil {
-				report.ScheduleFile = report.input(*schedFile, string(sb))
-			}
-			sched, err = schedule.Parse(string(sb))
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "schedule error: %v\n", err)
-				os.Exit(1)
+		files, report := checked(args)
+		for _, f := range files {
+			for _, fn := range f.Funcs {
+				fmt.Println(report.Shown[fn.ID])
 			}
 		}
-		useRemat := *remat
-		if sched != nil {
-			if r, ok := sched.RematFor(*fn); ok {
-				useRemat = r
-			}
-		}
-		files := readFiles(fs.Args())
-		originals := files
-		if *expand {
-			var err error
-			files, err = ad.ExpandGradsWithOptions(files, ad.Options{Remat: useRemat})
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "ad error: %v\n", err)
-				os.Exit(1)
-			}
-		}
-		an := check.Analyze(files)
-		if len(an.Diags) > 0 {
-			printDiags(an.Diags)
-			os.Exit(1)
-		}
-		dt := "f32"
-		if *f64 {
-			dt = "f64"
-		}
-		var probeList []string
-		for _, p := range strings.Split(*probes, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				probeList = append(probeList, p)
-			}
-		}
-		var inspection *stablehlo.Inspection
-		if report != nil {
-			inspection = report.Inspection
-			report.Host = dt
-		}
-		mod, err := stablehlo.Compile(an, *fn, stablehlo.Options{
-			Inspection: inspection,
-			FloatDType: dt,
-			Precision:  readPrecision(*prec, report),
-			Dims:       parseKV(*dims),
-			StaticArgs: parseKV(*statics),
-			Probes:     probeList,
-			Schedule:   sched,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "stablehlo error: %v\n", err)
-			os.Exit(1)
-		}
-		for _, u := range mod.UnmatchedProbes {
-			fmt.Fprintf(os.Stderr, "warning: probe pattern %q matched no binding\n", u)
-		}
-		for _, n := range mod.Notes {
-			fmt.Fprintf(os.Stderr, "note: %s\n", n)
-		}
-		if report != nil {
-			report.Notes = mod.Notes
-			if err := report.write(originals, sched, *expand, useRemat); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-		} else if *dumpSched {
-			fmt.Print(mod.DefaultSchedule)
-		} else {
-			fmt.Print(mod.MLIR)
-		}
-
-	case "bind":
-		fs := flag.NewFlagSet("bind", flag.ExitOnError)
-		fn := fs.String("fn", "", "entry function name")
-		pkg := fs.String("pkg", "tensybind", "generated Go package name")
-		dims := fs.String("dims", "", "comma-separated dim sizes")
-		statics := fs.String("static", "", "comma-separated static int args")
-		probes := fs.String("probe", "", "comma-separated external probe patterns")
-		prec := fs.String("precision", "", "path to a .prec numerical policy")
-		f64 := fs.Bool("f64", false, "use f64 for host tensors and default arithmetic")
-		outFile := fs.String("o", "", "output .go file path (stdout if omitted)")
-		_ = fs.Parse(args)
-		if *fn == "" {
-			fmt.Fprintln(os.Stderr, "error: --fn is required")
-			os.Exit(2)
-		}
-		files := readFiles(fs.Args())
-		an := check.Analyze(files)
-		if len(an.Diags) > 0 {
-			printDiags(an.Diags)
-			os.Exit(1)
-		}
-		dt := "f32"
-		if *f64 {
-			dt = "f64"
-		}
-		var probeList []string
-		for _, p := range strings.Split(*probes, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				probeList = append(probeList, p)
-			}
-		}
-		code, err := bind.Generate(an, bind.Options{
-			Package:    *pkg,
-			EntryFn:    *fn,
-			FloatDType: dt,
-			Precision:  readPrecision(*prec, nil),
-			Dims:       parseKV(*dims),
-			Statics:    parseKV(*statics),
-			Probes:     probeList,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "bind error: %v\n", err)
-			os.Exit(1)
-		}
-		if *outFile != "" {
-			if err := os.WriteFile(*outFile, []byte(code), 0o644); err != nil {
-				fmt.Fprintf(os.Stderr, "write %s: %v\n", *outFile, err)
-				os.Exit(1)
-			}
-		} else {
-			fmt.Print(code)
-		}
-
+	case "fmt":
+		reformat(args)
 	case "diagram":
-		fs := flag.NewFlagSet("diagram", flag.ExitOnError)
-		fn := fs.String("fn", "", "function to render")
-		format := fs.String("format", "ascii", "output format: ascii, mermaid, or dot")
-		_ = fs.Parse(args)
-		if *fn == "" {
-			fmt.Fprintln(os.Stderr, "error: --fn is required")
-			os.Exit(2)
-		}
-		files := readFiles(fs.Args())
-		an := check.Analyze(files)
-		if len(an.Diags) > 0 {
-			printDiags(an.Diags)
-			os.Exit(1)
-		}
-		g, err := diagram.Build(an, *fn)
+		f := flag.NewFlagSet("diagram", flag.ExitOnError)
+		fn, style := f.String("fn", "", ""), f.String("format", "ascii", "")
+		f.Parse(args)
+		files, report := checked(f.Args())
+		g, err := diagram.Build(files, report, *fn)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "diagram error: %v\n", err)
-			os.Exit(1)
+			fatal(err)
 		}
-		switch *format {
-		case "mermaid":
-			fmt.Print(g.RenderMermaid())
-		case "dot":
-			fmt.Print(g.RenderDOT())
-		case "ascii":
-			fmt.Print(g.RenderASCII())
+		draw := map[string]func() string{"ascii": g.ASCII, "mermaid": g.Mermaid, "dot": g.DOT}[*style]
+		if draw == nil {
+			fatal(fmt.Errorf("the format is ascii, mermaid or dot, not %q", *style))
+		}
+		fmt.Print(draw())
+	case "hlo":
+		j := newJob("hlo")
+		inspect, dump := j.Bool("inspect", false, ""), j.Bool("dump-schedule", false, "")
+		j.Parse(args)
+		switch {
+		case *inspect && *dump:
+			fatal(errors.New("--inspect and --dump-schedule cannot be used together"))
+		case *inspect:
+			j.inspect()
+		case *dump:
+			fmt.Print(j.compile(j.options()).Schedule)
 		default:
-			fmt.Fprintf(os.Stderr, "unknown format %q (use ascii, mermaid, or dot)\n", *format)
-			os.Exit(2)
+			fmt.Print(j.compile(j.options()).MLIR)
 		}
-
 	case "repl":
-		fs := flag.NewFlagSet("repl", flag.ExitOnError)
-		addr := fs.String("addr", "127.0.0.1:8787", "HTTP listen port or address (e.g. 8787, :8787, 127.0.0.1:8787)")
-		stdlib := fs.String("stdlib", "", "optional path to stdlib.tensy (auto-detected if omitted)")
-		_ = fs.Parse(args)
-		listenAddr := strings.TrimSpace(*addr)
-		network := "tcp"
-		if listenAddr == "" {
-			listenAddr = "127.0.0.1:8787"
-			network = "tcp4"
-		} else if _, err := strconv.Atoi(listenAddr); err == nil {
-			listenAddr = "127.0.0.1:" + listenAddr
-			network = "tcp4"
-		} else if strings.HasPrefix(listenAddr, ":") {
-			listenAddr = "127.0.0.1" + listenAddr
-			network = "tcp4"
-		} else if strings.HasPrefix(listenAddr, "127.0.0.1:") || strings.HasPrefix(listenAddr, "localhost:") {
-			network = "tcp4"
+		f := flag.NewFlagSet("repl", flag.ExitOnError)
+		addr := f.String("addr", "127.0.0.1:8787", "address or port")
+		f.Parse(args)
+		if !strings.Contains(*addr, ":") {
+			*addr = "127.0.0.1:" + *addr
 		}
-		ln, err := net.Listen(network, listenAddr)
+		ln, err := net.Listen("tcp", *addr)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "repl bind error (%s): %v\n", listenAddr, err)
-			os.Exit(1)
+			fatal(err)
 		}
-		srv, err := repl.NewServer(*stdlib)
+		s, err := repl.NewServer()
 		if err != nil {
-			_ = ln.Close()
-			fmt.Fprintf(os.Stderr, "repl init error: %v\n", err)
-			os.Exit(1)
+			fatal(err)
 		}
-		defer srv.Close()
-
-		httpSrv := &http.Server{Handler: srv.Handler()}
-		url := "http://" + ln.Addr().String()
-		fmt.Printf("Tensy visual Web REPL listening on %s (OpenXLA PJRT CPU ready, Ctrl-C to stop)\n", url)
-
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-		go func() {
-			<-sigCh
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = httpSrv.Shutdown(ctx)
-		}()
-		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			fmt.Fprintf(os.Stderr, "repl server error: %v\n", err)
-			os.Exit(1)
+		fmt.Printf("Tensy REPL on http://%s (Ctrl-C to stop)\n", ln.Addr())
+		fatal(http.Serve(ln, s.Handler()))
+	case "lsp":
+		if err := lsp.Serve(os.Stdin, os.Stdout); err != nil {
+			fatal(err)
 		}
-
+	case "bind":
+		j := newJob("bind")
+		pkg := j.String("pkg", "tensybind", "")
+		j.Parse(args)
+		code, err := bind.Generate(j.compile(j.options()), *j.fn, *pkg)
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Print(code)
 	default:
-		usage()
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
 	}
-}
-
-func readPrecision(path string, report *snapshot) *precision.Policy {
-	if path == "" {
-		return nil
-	}
-	src, err := os.ReadFile(path)
-	if err == nil {
-		if report != nil {
-			report.PrecisionFile = report.input(path, string(src))
-		}
-		var p *precision.Policy
-		p, err = precision.Parse(string(src))
-		if err == nil {
-			return p
-		}
-	}
-	fmt.Fprintf(os.Stderr, "%s: %v\n", path, err)
-	os.Exit(1)
-	return nil
 }

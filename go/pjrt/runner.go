@@ -1,3 +1,4 @@
+// Package pjrt runs compiled programs with OpenXLA.
 package pjrt
 
 import (
@@ -7,6 +8,8 @@ import (
 
 	"github.com/gomlx/go-xla/installer"
 	"github.com/gomlx/go-xla/pjrt"
+
+	"tensy/compile"
 )
 
 var (
@@ -74,27 +77,145 @@ func CompileStableHLO(client *pjrt.Client, mlir string) (*pjrt.LoadedExecutable,
 	return exec, nil
 }
 
-// Re-export buffer helpers for convenience.
-func ArrayToBufferF32(c *pjrt.Client, data []float32, dims ...int) (*pjrt.Buffer, error) {
-	return pjrt.ArrayToBuffer(c, data, dims...)
+// Program is a compiled function with named inputs and outputs.
+type Program struct {
+	*compile.Module
+	client *pjrt.Client
+	exec   *pjrt.LoadedExecutable
 }
 
-func ArrayToBufferF64(c *pjrt.Client, data []float64, dims ...int) (*pjrt.Buffer, error) {
-	return pjrt.ArrayToBuffer(c, data, dims...)
+func Load(client *pjrt.Client, m *compile.Module) (*Program, error) {
+	exec, err := CompileStableHLO(client, m.MLIR)
+	if err != nil {
+		return nil, err
+	}
+	return &Program{m, client, exec}, nil
 }
 
-func ArrayToBufferI64(c *pjrt.Client, data []int64, dims ...int) (*pjrt.Buffer, error) {
-	return pjrt.ArrayToBuffer(c, data, dims...)
+func (p *Program) Destroy() { p.exec.Destroy() }
+
+// Upload copies numbers to the device in the format of one input.
+func Upload(client *pjrt.Client, l compile.Leaf, xs []float64) (*pjrt.Buffer, error) {
+	dims, n := make([]int, len(l.Dims)), 1
+	for i, d := range l.Dims {
+		dims[i] = int(d)
+		n *= int(d)
+	}
+	if n != len(xs) {
+		return nil, fmt.Errorf("%s needs %d numbers for its shape %v, not %d", l.Path, n, dims, len(xs))
+	}
+	switch l.DType {
+	case "f64":
+		return pjrt.ArrayToBuffer(client, xs, dims...)
+	case "f32":
+		return pjrt.ArrayToBuffer(client, cast(xs, func(x float64) float32 { return float32(x) }), dims...)
+	case "i1":
+		return pjrt.ArrayToBuffer(client, cast(xs, func(x float64) bool { return x != 0 }), dims...)
+	}
+	return pjrt.ArrayToBuffer(client, cast(xs, func(x float64) int64 { return int64(x) }), dims...)
 }
 
-func BufferToArrayF32(b *pjrt.Buffer) ([]float32, []int, error) {
-	return pjrt.BufferToArray[float32](b)
+// Download reads an output back as numbers.
+func Download(b *pjrt.Buffer, dt string) ([]float64, error) {
+	switch dt {
+	case "f64":
+		xs, _, err := pjrt.BufferToArray[float64](b)
+		return xs, err
+	case "f32":
+		xs, _, err := pjrt.BufferToArray[float32](b)
+		return cast(xs, func(x float32) float64 { return float64(x) }), err
+	case "i1":
+		xs, _, err := pjrt.BufferToArray[bool](b)
+		return cast(xs, func(x bool) float64 {
+			if x {
+				return 1
+			}
+			return 0
+		}), err
+	}
+	xs, _, err := pjrt.BufferToArray[int64](b)
+	return cast(xs, func(x int64) float64 { return float64(x) }), err
 }
 
-func BufferToArrayF64(b *pjrt.Buffer) ([]float64, []int, error) {
-	return pjrt.BufferToArray[float64](b)
+func cast[A, B any](xs []A, f func(A) B) []B {
+	out := make([]B, len(xs))
+	for i, x := range xs {
+		out[i] = f(x)
+	}
+	return out
 }
 
-func BufferToArrayI64(b *pjrt.Buffer) ([]int64, []int, error) {
-	return pjrt.BufferToArray[int64](b)
+// execute runs the program on buffers made by `put` and hands each output to `get`.
+func (p *Program) execute(put func(i int, l compile.Leaf) (*pjrt.Buffer, error), get func(i int, b *pjrt.Buffer) error) error {
+	var bufs []*pjrt.Buffer
+	defer func() {
+		for _, b := range bufs {
+			b.Destroy()
+		}
+	}()
+	for i, l := range p.Inputs {
+		b, err := put(i, l)
+		if err != nil {
+			return err
+		}
+		bufs = append(bufs, b)
+	}
+	n := len(bufs)
+	outs, err := p.exec.Execute(bufs...).Done()
+	if err != nil {
+		return err
+	}
+	bufs = append(bufs, outs...)
+	for i, b := range bufs[n:] {
+		if err := get(i, b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Run executes the program on named inputs and returns its outputs in order.
+func (p *Program) Run(in map[string][]float64) ([][]float64, error) {
+	out := make([][]float64, len(p.Outputs))
+	return out, p.execute(func(i int, l compile.Leaf) (*pjrt.Buffer, error) {
+		xs, ok := in[l.Path]
+		if !ok {
+			return nil, fmt.Errorf("there is no value for the input %s", l.Path)
+		}
+		return Upload(p.client, l, xs)
+	}, func(i int, b *pjrt.Buffer) (err error) {
+		out[i], err = Download(b, p.Outputs[i].DType)
+		return err
+	})
+}
+
+// Array is a tensor in host memory in row-major order. Generated bindings use it.
+type Array[T float32 | float64 | int64 | bool] struct {
+	Data []T
+	Dims []int
+}
+
+func (a *Array[T]) put(c *pjrt.Client) (*pjrt.Buffer, error) {
+	return pjrt.ArrayToBuffer(c, a.Data, a.Dims...)
+}
+
+func (a *Array[T]) get(b *pjrt.Buffer) (err error) {
+	a.Data, a.Dims, err = pjrt.BufferToArray[T](b)
+	return err
+}
+
+type Host interface {
+	put(*pjrt.Client) (*pjrt.Buffer, error)
+	get(*pjrt.Buffer) error
+}
+
+// Call executes the program on arrays in the order of its inputs and fills those of its outputs.
+func (p *Program) Call(in, out []Host) error {
+	return p.execute(func(i int, l compile.Leaf) (*pjrt.Buffer, error) {
+		b, err := in[i].put(p.client)
+		if err != nil {
+			return nil, fmt.Errorf("input %s: %w", l.Path, err)
+		}
+		return b, nil
+	}, func(i int, b *pjrt.Buffer) error { return out[i].get(b) })
 }

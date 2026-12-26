@@ -1,0 +1,275 @@
+package lsp
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"tensy/compile"
+	"tensy/format"
+	"tensy/syntax"
+)
+
+// ---- hover ----
+
+// hover describes a mention: its type here, where it comes from and its comments.
+func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string {
+	code, comment, _ := strings.Cut(strings.Split(source(s.Def.File)+"\n", "\n")[s.Def.Line-1], "#")
+	code, comment = strings.TrimSpace(code), strings.TrimSpace(strings.TrimLeft(comment, "#"))
+	typ := s.Type
+	if e, ok := lookup(f.known[s.Owner], s.Name); ok && typ == "" {
+		typ = e.typ
+	}
+	note := ""
+	switch s.Kind {
+	case "function":
+		code, comment = f.shown[s.Name], f.function(s.Name).Doc
+		if at != s.Def && s.Type != "" {
+			code += "\n# here: " + s.Type
+		}
+	case "type":
+		code = "type " + s.Name
+		for _, file := range f.files {
+			for _, r := range file.Records {
+				if r.ID == s.Name {
+					comment = r.Doc
+					for _, p := range r.Fields {
+						code += "\n    " + p.ID + " : " + p.Type.String()
+					}
+				}
+			}
+		}
+	case "constant":
+		if typ != "" {
+			note = "`" + s.Name + " : " + typ + "`"
+		}
+	case "index":
+		if !strings.HasPrefix(code, "|"+s.Name+"|") {
+			code, comment = s.Name+" : index", ""
+			note = fmt.Sprintf("First used on line %d.", s.Def.Line)
+		}
+		if fn := f.function(s.Owner); fn != nil {
+			for _, p := range fn.Params {
+				if p.Type != nil && slices.ContainsFunc(p.Type.Slots, func(x syntax.Slot) bool { return x.Name == s.Name }) {
+					note = "Index of `" + p.ID + " : " + p.Type.String() + "`."
+					break
+				}
+			}
+		}
+	default:
+		code, note = s.Name+" : "+typ, fmt.Sprintf("%s of `%s`", s.Kind, s.Owner)
+	}
+	parts := []string{"```tensy\n" + code + "\n```", note, comment, f.compiled(s, at, source)}
+	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "\n\n")
+}
+
+func (t *table) function(name string) *syntax.Func {
+	for _, f := range t.files {
+		for _, fn := range f.Funcs {
+			if fn.ID == name {
+				return fn
+			}
+		}
+	}
+	return nil
+}
+
+// compiled reads what `tensy hlo --inspect` saved beside the source, unless a file has changed since.
+func (f *folder) compiled(s site, at syntax.Pos, source func(string) string) string {
+	var saved struct {
+		Inputs   map[string]string
+		Bindings []compile.Binding
+	}
+	text, err := os.ReadFile(filepath.Join(filepath.Dir(at.File), ".tensy-inspect.json"))
+	if err != nil || json.Unmarshal(text, &saved) != nil {
+		return ""
+	}
+	for path, hash := range saved.Inputs {
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(source(path)))) != hash {
+			return ""
+		}
+	}
+	var out []string
+	for _, b := range saved.Bindings {
+		if b.Source != s.def.File || b.Line != s.def.Line || b.Col != s.def.Col || b.Name != s.Name || b.DType == "" {
+			continue
+		}
+		row := b.Context + "  ["
+		for i, a := range b.Axes {
+			row += fmt.Sprintf("%s=%d ", a, b.Dims[i])
+		}
+		row = strings.TrimSuffix(row, " ") + "] " + b.DType
+		if b.DType[0] != 'i' && !b.StorageOnly {
+			row += fmt.Sprintf(", computed in %s, summed in %s", b.Mode.Compute, b.Mode.Accumulate)
+		}
+		if !slices.Contains(out, row) {
+			out = append(out, row)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	if n := len(out); n > 4 {
+		out = append(out[:4], fmt.Sprintf("and %d more", n-4))
+	}
+	return "Compiled as\n\n```text\n" + strings.Join(out, "\n") + "\n```"
+}
+
+// ---- outline and formatting ----
+
+func (f *folder) outline(path string) []object {
+	out := []object{}
+	add := func(n syntax.Name, kind, last int, detail string, children []object) {
+		whole := object{"start": object{"line": n.Line - 1, "character": 0}, "end": object{"line": last, "character": 0}}
+		out = append(out, object{"name": n.ID, "detail": detail, "kind": kind, "range": whole, "selectionRange": span(n.Pos), "children": children})
+	}
+	for _, file := range f.files {
+		if file.Path != path {
+			continue
+		}
+		for _, st := range file.Consts {
+			if a, ok := st.(*syntax.Assign); ok {
+				add(a.Targets[0].Name, 14, a.Line, "", nil)
+			}
+		}
+		for _, r := range file.Records {
+			var fields []object
+			last := r.Line
+			for _, p := range r.Fields {
+				fields = append(fields, object{"name": p.ID, "detail": p.Type.String(), "kind": 8, "range": span(p.Pos), "selectionRange": span(p.Pos)})
+				last = p.Line
+			}
+			add(r.Name, 23, last, "", fields)
+		}
+		for _, fn := range file.Funcs {
+			_, result, _ := strings.Cut(f.shown[fn.ID], ") → ")
+			add(fn.Name, 12, fn.Last, result, nil)
+		}
+	}
+	return out
+}
+
+func reformat(text string) []object {
+	out := format.Source(text, false)
+	if out == text {
+		return []object{}
+	}
+	all := object{"start": object{"line": 0, "character": 0}, "end": object{"line": strings.Count(text, "\n") + 1, "character": 0}}
+	return []object{{"range": all, "newText": out}}
+}
+
+// ---- completion ----
+
+var (
+	partial  = regexp.MustCompile(`[\pL\pN_]*['"]*$`)
+	chain    = regexp.MustCompile(`(\pL[\pL\pN_'"]*(?:\.\pL[\pL\pN_'"]*)*)$`)
+	typeNext = regexp.MustCompile(`(:|->|→)\s*(\[[^\]]*\])?\s*$`)
+	kinds    = map[string]int{"function": 3, "field": 5, "local": 6, "parameter": 6, "keyword": 14, "constant": 21, "type": 23, "index": 25}
+)
+
+// complete works from the text before the cursor and the last definitions that parsed.
+func (f *folder) complete(path string, lines []string, line, col int) []object {
+	out := []object{}
+	if line >= len(lines) {
+		return out
+	}
+	row := []rune(lines[line])
+	before := string(row[:min(col, len(row))])
+	if strings.Contains(before, "#") {
+		return out
+	}
+	before = partial.ReplaceAllString(before, "")
+	owner := ""
+	for i := line; i >= 0 && owner == ""; i-- {
+		if name := partial.FindString(strings.SplitN(strings.TrimPrefix(lines[i], "type ")+" ", "(", 2)[0]); name != "" && lines[i][0] != ' ' {
+			owner = name
+		}
+	}
+	add := func(rank int, e entry, detail string) {
+		if !slices.ContainsFunc(out, func(x object) bool { return x["label"] == e.name }) {
+			out = append(out, object{"label": e.name, "kind": kinds[e.kind], "detail": detail, "sortText": fmt.Sprintf("%d%s", rank, e.name)})
+		}
+	}
+	names := func(rank int, owner string, want ...string) {
+		for _, e := range slices.Backward(f.known[owner]) {
+			if slices.Contains(want, e.kind) {
+				add(rank, e, strings.TrimSpace(e.typ+" "+e.kind))
+			}
+		}
+	}
+	if strings.HasSuffix(before, ".") {
+		if m := chain.FindString(strings.TrimSuffix(before, ".")); m != "" {
+			parts := strings.Split(m, ".")
+			e, ok := lookup(f.known[owner], parts[0])
+			if !ok {
+				e, _ = lookup(f.known[path], parts[0])
+			}
+			for _, p := range parts[1:] {
+				e, _ = lookup(f.known[record(e.typ)], p)
+			}
+			names(0, record(e.typ), "field")
+		}
+		return out
+	}
+	// The innermost open bracket.
+	var open []int
+	for i, c := range before {
+		if strings.ContainsRune("([{", c) {
+			open = append(open, i)
+		} else if strings.ContainsRune(")]}", c) && len(open) > 0 {
+			open = open[:len(open)-1]
+		}
+	}
+	index := strings.HasSuffix(before, " *") || strings.HasSuffix(before, "|") || strings.HasSuffix(before, "&")
+	if n := len(open); n > 0 && !index {
+		inside := before[open[n-1]:]
+		index = inside[0] == '{' || inside[0] == '[' && !strings.HasSuffix(strings.TrimRight(inside, " "), "=")
+	}
+	if index {
+		names(0, owner, "index")
+		names(1, path, "index")
+		if strings.HasSuffix(before, "grad{") {
+			names(0, owner, "parameter")
+		}
+		return out
+	}
+	types := func(rank int) {
+		for name, s := range f.symbols() {
+			if s.Kind == "type" {
+				add(rank, entry{name, "type", ""}, "type")
+			}
+		}
+	}
+	if typeNext.MatchString(before) {
+		for _, t := range []string{"float", "int", "bool"} {
+			add(0, entry{t, "keyword", ""}, "")
+		}
+		types(1)
+		return out
+	}
+	names(0, owner, "local", "parameter", "index")
+	names(1, path, "constant")
+	for name, text := range f.shown {
+		add(2, entry{name, "function", ""}, text)
+	}
+	types(3)
+	for _, name := range slices.Concat(syntax.Reductions, compile.Builtins, []string{"grad", "value_and_grad"}) {
+		add(4, entry{name, "function", ""}, "built in")
+	}
+	for _, name := range syntax.Keywords {
+		add(5, entry{name, "keyword", ""}, "")
+	}
+	return out
+}
+
+func (f *folder) symbols() map[string]*Symbol {
+	if f.table == nil {
+		return nil
+	}
+	return f.globals
+}

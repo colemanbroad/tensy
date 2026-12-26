@@ -1,0 +1,265 @@
+package compile
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"tensy/syntax"
+)
+
+const helpers = `type Lev
+    data : [p c]float
+    bias : [c]float
+lev(x[b p c]) → [b]Lev = Lev(data=x, bias=x[b=0 p=0])
+half(x[p ...]) → [p' ...]
+    |p'| = |p| // 2
+    for p'. x[p=2 * p']
+down(x : [b]Lev) → [b]Lev = Lev(data=half(x.data){p=p'}, bias=x.bias)
+soft(x[(i) ...]) = exp(x) / sum{i} exp(x)
+sq(x[n]) = x^2
+`
+
+// Each program breaks one rule. The message must name the problem and its line.
+func TestRejects(t *testing.T) {
+	for _, c := range []struct{ src, line, want string }{
+		{"f(x[b c], y[b d]) = x * y", "1", "for b c d."},
+		{"f(x[b c]) = x[c=c]", "1", "is an index"},
+		{"f(x[b c]) = b", "1", "is an index"},
+		{"f(x[b]) = y", "1", "unknown name 'y'"},
+		{"f(x[b]) = g(x)", "1", "unknown"},
+		{"f(x[b]) → [c] = x", "1", "needs index 'c'"},
+		{"f(x[b c]) → [c] = x", "1", "has index 'b'"},
+		{"f(x[b c]) = for c. soft{c}(x)", "1", "c"},
+		{"f(x[b], y[c]) = x *b y", "1", "b"},
+		{"f(x[b]) = sum{c} x", "1", "c"},
+		{"f(x[b], x[c]) = x", "1", "appears twice"},
+		{"f(x[b b]) = x", "1", "appears twice"},
+		{"f(x[b]) = 1\nf(y) = 2", "2", "already defined"},
+		{"sum(x) = x", "1", "built in"},
+		{"exp(x) = x", "1", "built in"},
+		{"grad(x) = x", "1", "built in"},
+		{"f(x : Foo) = x", "1", "unknown type 'Foo'"},
+		{"type A\n    b : B\ntype B\n    a : A\nf(x) = x", "1", "contains itself"},
+		{"f(x[b]) = 1 if x else 2", "1", "bool"},
+		{"f(x[b]) = x and true", "1", "bool"},
+		{"f(x[b]) = sum{b} x[b=0.5]", "1", "integer"},
+		{"f(x[b c]) = grad{x}(sq{n=b})(x[c=0])", "1", ""},
+		{"f(x[n]) = grad{x}(sq)(x)", "1", "single number"},
+		{"f(x : [b]Lev) = x.dat", "1", "dat"},
+		{"f(x : [b]Lev)\n    y = down(x)\n    x.data + y.data", "3", "Rename one"},
+		{"f(x[p c]) = Lev(data=x)", "1", "bias"},
+		{"f(x[p]) = sq{p q}(x)", "1", ""},
+		{"f(x[p q]) = sq{(p q)}(x)", "1", "(n)"},
+		{"f(x[p]) = x{q=r}", "1", "r"},
+		{"f(x[p]) = for p with s = 0. s", "2", "indented body"},
+		{"f(x)\n    |q| = 3\n    |q| = 4\n    for q. x", "3", "q"},
+		{"f(x) = for q. x", "1", "has no length"},
+		{"f(x[p]) = sq(x, x)", "1", "sq"},
+		{"f(k : &p, x[p q]) = x[q=k]", "1", "not 'q'"},
+		{"f(x[p])\n    assert x > 0\n    x", "2", "depends on data"},
+		{"f(x[p])\n    assert |p| > 1 and x == 0\n    x", "2", "depends on data"},
+		{"f(x) = (x", "", ""},
+		{"f(x) = x $ 2", "1", "unexpected character"},
+		{"f(x)\n    y = x\ng(x) = x", "3", "last line"},
+		{"f(x)\n        x\n  x\n", "3", "indentation"},
+	} {
+		files := []*syntax.File{syntax.Parse("helpers", helpers), syntax.Parse("a", c.src+"\n")}
+		errs := Check(files).Errors
+		if len(errs) == 0 {
+			t.Errorf("accepted:\n%s", c.src)
+			continue
+		}
+		if at := errs[0].Error(); !strings.Contains(at, "a:"+c.line) || !strings.Contains(at, c.want) {
+			t.Errorf("%s\n  gives %s\n  instead of %q", c.src, at, c.want)
+		}
+		if testing.Verbose() {
+			t.Logf("%s\n  %s", c.src, errs[0])
+		}
+	}
+}
+
+func TestAccepts(t *testing.T) {
+	for _, src := range []string{
+		"f(x : [b]Lev, y : [b]Lev) = x.data + y.data",
+		"f(x : [b]Lev, y : [b]Lev)\n    z = y.data{q=p}\n    for p q. x.data + z",
+		"f(x[b c]) = soft{b}(x) + soft{(b c)}(x) + soft{(c b)}(x)",
+		"f(x[b c]) = sum{b} soft{c}(x)",
+		"f(x[p]) = x + half(x){p'=p'}[p'=0]",
+		"f(x[p q])\n    assert |p| == |q| and |p| > 1\n    x",
+		"f(x[b c], n : int)\n    |k| = n\n    for k. sum{c} x[b=k]",
+	} {
+		if errs := Check([]*syntax.File{syntax.Parse("helpers", helpers), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
+			t.Errorf("%s\n  %s", src, errs[0])
+		}
+	}
+}
+
+// All examples check together, since functions share one namespace.
+func TestExamplesCheck(t *testing.T) {
+	paths, _ := filepath.Glob("../../examples/*.tensy")
+	var files []*syntax.File
+	for _, p := range paths {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, syntax.Parse(p, string(src)))
+	}
+	if len(files) < 20 {
+		t.Fatalf("only %d examples", len(files))
+	}
+	r := Check(files)
+	for _, e := range r.Errors {
+		t.Error(e)
+	}
+	for name, want := range map[string]string{
+		"softmax":  "softmax(x[(i) ...]) → [i ...]float",
+		"smallest": "smallest(x[i ...], k : int) → [i' ...]&i",
+		"gpt2":     "gpt2(tk : [pos ...]&vo, p : GptW) → [pos vo ...]float",
+	} {
+		if r.Shown[name] != want {
+			t.Errorf("%s, want %s", r.Shown[name], want)
+		}
+	}
+}
+
+// Every record made inside a function has lengths of its own.
+const levels = `type Lev
+    data : [p c]float
+type W
+    k : [c c']float
+type Pair
+    r s : [p c]float
+half(x[p ...]) → [p' ...]
+    |p'| = |p| // 2
+    for p'. x[p=2 * p']
+lev(x[b p c]) → [b]Lev = Lev(data=x)
+same(x : [b]Lev) = x
+down(x : [b]Lev) → [b]Lev = lev{b p' c}(half(x.data))
+proj(x : [b]Lev, w : W) → [b]Lev = lev{b p c'}(x.data *c w.k)
+cut(x[b p c], n : int) → [b]Lev
+    |p'| = |p| - n
+    lev{b p' c}(for p'. x[p=p'])
+up(x : [b]Lev, skip : [b]Lev) → [b]Lev
+    s = skip.data{q=p}
+    lev{b q c}(s + for q. x.data[p=q // 2])
+add(x : [b]Lev, y : [b]Lev) → [b]Lev = Lev(data=x.data + y.data)
+both(x : [b]Lev) = down(x), x
+loss(w : W) = sum{c c'} w.k
+step(x : [b]Lev, w : W, v : W) → W = W(k=w.k * (sum{b p c} x.data) + sum{c c'} v.k)
+average(a : W, b : W) → W = W(k=0.5 * a.k + 0.5 * b.k)
+`
+
+// The printed signature of a function has the order of indices that its compiled program returns.
+func TestResultOrder(t *testing.T) {
+	files := []*syntax.File{syntax.Parse("a.tensy", "f(a[x y], b[z y], c[w])\n    (a - 1) *y b, for w z. b[y=0] * c\n")}
+	m, err := Compile(files, "f", Options{Float: "f32", Dims: map[string]int64{"x": 2, "y": 3, "z": 4, "w": 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := Check(files).Shown["f"]
+	for _, x := range m.Outputs {
+		if want := "[" + strings.Join(x.Axes, " ") + "]"; !strings.Contains(shown, want) {
+			t.Errorf("%s has the order %s, but the signature is %s", x.Path, want, shown)
+		}
+	}
+	if want := "f(a[x y], b[z y], c[w]) → ([x z]float, [z w]float)"; shown != want {
+		t.Errorf("got %s, want %s", shown, want)
+	}
+}
+
+func TestRecordLengths(t *testing.T) {
+	const tensor = "f(x[b p c], w : W, v : W)\n    x1 = lev(x)\n    x2 = down(x1)\n    "
+	const record = "f(x1 : [b]Lev, w : W, v : W)\n    x2 = down(x1)\n    "
+	for src, ok := range map[string]bool{
+		tensor + "x1.data + x2.data":                                                 false,
+		tensor + "x + x2.data":                                                       false,
+		tensor + "x1.data *p x2.data":                                                false,
+		tensor + "y = x1 + x2\n    y.data":                                           false,
+		tensor + "y = add(x1, x2)\n    y.data":                                       false,
+		tensor + "a, d = both(x1)\n    a.data + d.data":                              false,
+		tensor + "y = Pair(r=x1.data, s=x2.data)\n    y.r":                           false,
+		record + "y = cut(x1.data, 1)\n    z = cut(x1.data, 2)\n    y.data + z.data": false,
+		record + "y = proj(x1, w)\n    y.data + x1.data":                             true, // w could be square
+		record + "x1.data + x2.data":                                                 false,
+		tensor + "y = both(x1)\n    y.data":                                          false,
+		tensor + "z = x2.data{q=p}\n    for p q. x1.data + z":                        true,
+		tensor + "(sum{p} x1.data) + (sum{p} x2.data)":                               true,
+		tensor + "x1.data + x":                                                       true,
+		tensor + "y = up(x2, x1)\n    y.data + x":                                    true,
+		record + "y = same(x2)\n    y.data + x2.data":                                true,
+		record + "y = down(x1)\n    y.data + x2.data":                                true,
+		record + "y = cut(x1.data, 1)\n    z = cut(x1.data, 1)\n    y.data + z.data": true,
+		record + "y = proj(x1, w)\n    z = proj(x1, v)\n    y.data + z.data":         true,
+		record + "y = proj(proj(x1, w), w - 0.1 * step(x1, w, v))\n    a = average(v, step(x1, w, v))\n    y.data, a.k": true,
+		record + "y = proj(proj(x1, w), 0.5 * v)\n    y.data":                                                           true,
+		"f(w : W)\n    g = grad{w}(loss)(w)\n    v = w - 0.1 * g\n    v.k * w.k":                                        true,
+	} {
+		errs := Check([]*syntax.File{syntax.Parse("levels", levels), syntax.Parse("a", src+"\n")}).Errors
+		if (len(errs) == 0) != ok {
+			t.Errorf("%s\n  %v", src, errs)
+		}
+	}
+}
+
+// The programs in the documents must be valid. Each document can use the examples.
+func TestDocuments(t *testing.T) {
+	paths, err := filepath.Glob("../../examples/*.tensy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	// The public copy keeps the first two in docs/ and has two more.
+	for _, name := range []string{"GRAMMAR.md", "PRECISION.md", "docs/grammar.md", "docs/precision.md", "docs/tour.md", "README.md"} {
+		doc, err := os.ReadFile("../../" + name)
+		if err != nil {
+			continue
+		}
+		checked++
+		var code strings.Builder // keeps the line numbers of the document
+		on, blocks := false, 0
+		for _, l := range strings.Split(string(doc), "\n") {
+			switch {
+			case strings.HasPrefix(l, "```"):
+				on = l == "```tensy"
+				if on {
+					blocks++
+				}
+			case on:
+				code.WriteString(l)
+			}
+			code.WriteString("\n")
+		}
+		if blocks == 0 {
+			t.Errorf("%s has no programs", name)
+		}
+		// What the document defines itself is left out of the examples.
+		own := syntax.Parse(name, code.String())
+		files := []*syntax.File{own}
+		for _, p := range paths {
+			src, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := syntax.Parse(p, string(src))
+			f.Funcs = slices.DeleteFunc(f.Funcs, func(f *syntax.Func) bool {
+				return slices.ContainsFunc(own.Funcs, func(g *syntax.Func) bool { return f.ID == g.ID })
+			})
+			f.Records = slices.DeleteFunc(f.Records, func(r *syntax.Record) bool {
+				return slices.ContainsFunc(own.Records, func(s *syntax.Record) bool { return r.ID == s.ID })
+			})
+			files = append(files, f)
+		}
+		for _, e := range Check(files).Errors {
+			if e.Pos.File == name {
+				t.Error(e)
+			}
+		}
+	}
+	if checked < 2 {
+		t.Errorf("found only %d documents", checked)
+	}
+}

@@ -1,0 +1,301 @@
+package lsp
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"tensy/compile"
+	"tensy/syntax"
+)
+
+func examples(t testing.TB) []*syntax.File {
+	paths, _ := filepath.Glob("../../examples/*.tensy")
+	var files []*syntax.File
+	for _, p := range paths {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, syntax.Parse(p, string(src)))
+	}
+	return files
+}
+
+// Renaming every symbol at once must leave correct programs, so no mention is missed or mixed up.
+func TestRenameEverything(t *testing.T) {
+	files := examples(t)
+	tab := newTable(files)
+	fresh := map[*Symbol]string{}
+	rows := map[string][][]rune{}
+	for _, f := range files {
+		src, _ := os.ReadFile(f.Path)
+		for _, l := range strings.Split(string(src), "\n") {
+			rows[f.Path] = append(rows[f.Path], []rune(l))
+		}
+	}
+	at := slices.Collect(maps.Keys(tab.sites))
+	slices.SortFunc(at, func(a, b syntax.Pos) int { return b.Col - a.Col }) // right to left
+	for _, p := range at {
+		s := tab.sites[p].Symbol
+		if fresh[s] == "" {
+			name := fmt.Sprintf("v%d", len(fresh))
+			for _, x := range tab.same(s) {
+				fresh[x] = name
+			}
+		}
+		row := rows[p.File][p.Line-1]
+		if got := string(row[p.Col:p.End]); got != s.Name {
+			t.Fatalf("%s: found %q, not %q", p, got, s.Name)
+		}
+		rows[p.File][p.Line-1] = slices.Concat(row[:p.Col], []rune(fresh[s]), row[p.End:])
+	}
+	var renamed []*syntax.File
+	for _, f := range files {
+		var text []string
+		for _, r := range rows[f.Path] {
+			text = append(text, string(r))
+		}
+		renamed = append(renamed, syntax.Parse(f.Path, strings.Join(text, "\n")))
+	}
+	report := compile.Check(renamed)
+	for _, e := range report.Errors {
+		t.Error(e)
+	}
+	for fn, s := range tab.globals {
+		if s.Kind == "function" && strings.Count(report.Shown[fresh[s]], " ") != strings.Count(tab.report.Shown[fn], " ") {
+			t.Errorf("%s became %s", tab.report.Shown[fn], report.Shown[fresh[s]])
+		}
+	}
+	t.Logf("%d symbols, %d mentions", len(fresh), len(at))
+}
+
+// client talks to a server as an editor does.
+type client struct {
+	t   *testing.T
+	in  io.Writer
+	out *bufio.Reader
+	dir string
+	id  int
+}
+
+func start(t *testing.T, files map[string]string) *client {
+	c := &client{t: t, dir: t.TempDir()}
+	for name, text := range files {
+		os.WriteFile(filepath.Join(c.dir, name), []byte(text), 0o644)
+	}
+	in, toServer := io.Pipe()
+	fromServer, out := io.Pipe()
+	go Serve(in, out)
+	t.Cleanup(func() { toServer.Close() })
+	c.in, c.out = toServer, bufio.NewReader(fromServer)
+	return c
+}
+
+func (c *client) write(m object) {
+	body, _ := json.Marshal(m)
+	fmt.Fprintf(c.in, "Content-Length: %d\r\n\r\n%s", len(body), body)
+}
+
+func (c *client) read() map[string]any {
+	var size int
+	if _, err := fmt.Fscanf(c.out, "Content-Length: %d\r\n\r\n", &size); err != nil {
+		c.t.Fatal(err)
+	}
+	body := make([]byte, size)
+	io.ReadFull(c.out, body)
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		c.t.Fatal(err)
+	}
+	return m
+}
+
+// open sends a file's text and returns its errors.
+func (c *client) open(name, text string) string {
+	uri := uriOf(filepath.Join(c.dir, name))
+	c.write(object{"method": "textDocument/didOpen", "params": object{"textDocument": object{"uri": uri, "text": text}}})
+	for {
+		if m := c.read(); m["method"] == "textDocument/publishDiagnostics" {
+			if p := m["params"].(map[string]any); p["uri"] == uri {
+				return dump(p["diagnostics"])
+			}
+		}
+	}
+}
+
+func dump(v any) string {
+	b, _ := json.Marshal(v)
+	return strings.ReplaceAll(string(b), `\n`, "\n")
+}
+
+// ask sends a request about the place marked by ‸ in a line of the text.
+func (c *client) ask(method, name, text, mark string, more ...object) string {
+	before, after, _ := strings.Cut(mark, "‸")
+	params := object{"textDocument": object{"uri": uriOf(filepath.Join(c.dir, name))}}
+	found := false
+	for i, l := range strings.Split(text, "\n") {
+		if at := strings.Index(l, before+after); at >= 0 && !found {
+			params["position"] = object{"line": i, "character": len([]rune(l[:at] + before))}
+			found = true
+		}
+	}
+	if !found {
+		c.t.Fatalf("no %q in the text", before+after)
+	}
+	for _, m := range more {
+		maps.Copy(params, m)
+	}
+	c.id++
+	c.write(object{"id": c.id, "method": "textDocument/" + method, "params": params})
+	for {
+		if m := c.read(); m["id"] == float64(c.id) {
+			if m["error"] != nil {
+				return dump(m["error"])
+			}
+			return dump(m["result"])
+		}
+	}
+}
+
+const lib = `# Weights of one layer.
+type Layer
+    k : [i o]float  # the kernel
+    b : [o]float
+
+# Apply one layer.
+dense(x : [i ...]float, w : Layer) = x *i w.k + w.b
+`
+
+const app = `|j| = 3
+eps = 0.5
+
+loss(x : [n i]float, w : Layer, t : [n]&o)
+    y = dense(x, w)
+    y = y + eps
+    z = for n. y[o=t]
+    acc = for i with s = 0
+        s + sum{n} z *n x
+    acc + sum{j} for j. j * eps
+`
+
+func TestEditor(t *testing.T) {
+	c := start(t, map[string]string{"lib.tensy": lib})
+	if got := c.open("app.tensy", app); got != "[]" {
+		t.Fatal(got)
+	}
+	for _, x := range []struct {
+		method, mark string
+		want         []string
+	}{
+		{"hover", "de‸nse(x, w)", []string{"dense(x : [i ...]float, w : Layer) → [o ...]float", "# here: [", "Apply one layer."}},
+		{"hover", "w : La‸yer", []string{"type Layer", "k : [i o]float", "Weights of one layer."}},
+		{"hover", "‸y[o=t]", []string{"y : [o]float", "local of `loss`"}},
+		{"hover", "y[‸o=t]", []string{"o : index"}},
+		{"hover", "sum{‸n} z", []string{"Index of `x : [n i]float`"}},
+		{"hover", "sum{‸j}", []string{"|j| = 3"}},
+		{"hover", "+ e‸ps", []string{"eps = 0.5", "eps : float"}},
+		{"definition", "de‸nse(x, w)", []string{"lib.tensy", `"line":6`}},
+		{"definition", "for n. ‸y[", []string{`"line":5`}}, // the second y
+		{"definition", "y = ‸y + eps", []string{`"line":4`}},
+		{"definition", "sum{‸j}", []string{`"character":1,"line":0`}},
+		{"definition", "    ‸s + sum", []string{`"character":21,"line":7`}},
+		{"prepareRename", "+ e‸ps", []string{`"placeholder":"eps"`}},
+		{"prepareRename", "s‸um{j}", []string{"null"}},
+		{"documentSymbol", "‸eps = 0.5", []string{`"name":"eps"`, `"detail":"float"`, `"name":"loss"`}},
+		{"formatting", "‸eps = 0.5", []string{"[]"}},
+	} {
+		got := c.ask(x.method, "app.tensy", app, x.mark)
+		for _, w := range x.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s at %s gave\n%s\nwithout %s", x.method, x.mark, got, w)
+			}
+		}
+	}
+	if got := c.ask("documentHighlight", "app.tensy", app, "+ e‸ps"); strings.Count(got, "range") != 3 {
+		t.Errorf("eps appears three times, not in %s", got)
+	}
+}
+
+func TestFieldsAndRename(t *testing.T) {
+	c := start(t, map[string]string{"app.tensy": app})
+	c.open("lib.tensy", lib)
+	if got := c.ask("hover", "lib.tensy", lib, "w.‸k"); !strings.Contains(got, "k : [i o]float") || !strings.Contains(got, "the kernel") || !strings.Contains(got, "field of `Layer`") {
+		t.Error(got)
+	}
+	if got := c.ask("rename", "lib.tensy", lib, "w.‸k", object{"newName": "kernel"}); strings.Count(got, "newText") != 2 {
+		t.Errorf("k has two mentions, not %s", got)
+	}
+	// The other file is not open, but its call changes too.
+	if got := c.ask("rename", "lib.tensy", lib, "den‸se(", object{"newName": "affine"}); strings.Count(got, "newText") != 2 || !strings.Contains(got, "app.tensy") {
+		t.Error(got)
+	}
+	for to, want := range map[string]string{"loss": "already used at", "sum": "cannot be a name", "2x": "cannot be a name", "eps": "already used at"} {
+		if got := c.ask("rename", "lib.tensy", lib, "den‸se(", object{"newName": to}); !strings.Contains(got, want) {
+			t.Errorf("renaming to %s gave %s", to, got)
+		}
+	}
+	// After an error, fields keep their declared types and unknown ones are not indices.
+	twin := "\ntype Twin\n    k : float\n"
+	broken := strings.Replace(lib, "x *i w.k + w.b", "x *o w.b + w.k + w.nothing", 1) + twin
+	c.open("lib.tensy", broken)
+	for mark, want := range map[string]string{"w.‸k": "field of `Layer`", "w.no‸thing": "null"} {
+		if got := c.ask("hover", "lib.tensy", broken, mark); !strings.Contains(got, want) {
+			t.Errorf("%s gave %s", mark, got)
+		}
+	}
+	c.open("lib.tensy", lib)
+	// Errors follow the unsaved text of the other file.
+	if got := c.open("app.tensy", strings.Replace(app, "dense(x, w)", "dense(x)", 1)); !strings.Contains(got, `"line":4`) {
+		t.Error(got)
+	}
+	if got := c.ask("rename", "lib.tensy", lib, "w.‸k", object{"newName": "kernel"}); !strings.Contains(got, "fix the errors first") {
+		t.Error(got)
+	}
+}
+
+// Completion must work while the line is unfinished.
+func TestComplete(t *testing.T) {
+	c := start(t, map[string]string{"lib.tensy": lib})
+	c.open("app.tensy", app)
+	for _, x := range []struct {
+		line, mark string
+		want, not  []string
+	}{
+		{"    q = w.", "q = w.‸", []string{`"k"`, `"b"`, "[i o]float field"}, []string{`"dense"`}},
+		{"    q = x *", "x *‸", []string{`"n"`, `"i"`, `"j"`}, []string{`"dense"`}},
+		{"    q = sum{", "sum{‸", []string{`"n"`}, []string{`"y"`}},
+		{"    q = x[n=", "x[n=‸", []string{`"y"`, `"eps"`}, nil},
+		{"    q = de", "q = de‸", []string{`"dense"`, `"y"`, `"eps"`, `"sum"`, `"exp"`, `"for"`, `"Layer"`}, nil},
+		{"g(x : ", "g(x : ‸", []string{`"float"`, `"Layer"`}, []string{`"dense"`}},
+		{"    q = 1  # w.", "# w.‸", []string{"[]"}, nil},
+	} {
+		text := strings.Replace(app, "    y = y + eps", x.line, 1)
+		c.open("app.tensy", text)
+		got := c.ask("completion", "app.tensy", text, x.mark)
+		for _, w := range x.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%q gave %s without %s", x.mark, got, w)
+			}
+		}
+		for _, w := range x.not {
+			if strings.Contains(got, w) {
+				t.Errorf("%q gave %s", x.mark, w)
+			}
+		}
+	}
+}
+
+func BenchmarkTable(b *testing.B) {
+	files := examples(b)
+	for b.Loop() {
+		newTable(files)
+	}
+}

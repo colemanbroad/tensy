@@ -65,12 +65,11 @@ void tree_sitter_tensy_external_scanner_deserialize(void *p, const char *buf, un
   }
 }
 
-// Peek ahead past blank lines and deeper/equal-indent comments (without moving mark_end)
-// to queue any DEDENTs right at the end of the closing statement — BEFORE blank lines or
-// shallower-indent section comments (so blocks never swallow following comments).
+// Peek ahead past blank lines and comments (without moving mark_end) to the next code and
+// queue its DEDENTs right at the end of the closing statement, so blocks never swallow the
+// comments that follow them. The indentation of a comment has no meaning.
 static void queue_dedents_after_newline(Scanner *s, TSLexer *lexer) {
   if (s->len <= 1) return;
-  uint16_t top = s->indents[s->len - 1];
   uint16_t next_indent = 0;
   for (;;) {
     next_indent = 0;
@@ -90,10 +89,6 @@ static void queue_dedents_after_newline(Scanner *s, TSLexer *lexer) {
       continue;
     }
     if (lexer->lookahead == '#') {
-      if (next_indent < top) {
-        // Shallower comment (e.g. col-0 section header): close blocks before it!
-        break;
-      }
       while (lexer->lookahead != '\n' && lexer->lookahead != '\r' && !lexer->eof(lexer)) {
         lexer->advance(lexer, false);
       }

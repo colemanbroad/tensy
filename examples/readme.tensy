@@ -1,41 +1,38 @@
 # Open this file alongside stdlib.tensy (softmax, attn, ...) and gpt2.tensy (GptW, gpt2).
 
-# A perfect prediction scores 0, even when pred has a trailing axis of size 1.
-loss(pred[b o], y[b]) = mean{(b o)} (pred - y)^2
+# A perfect prediction scores 0, even when pred has a trailing index of length 1.
+loss(pred[b o], y[b]) = mean{b o} (pred - y)^2
 
-# Causal multi-head attention. The declared result keeps the axes in input order.
+# The four norms differ only in the indices they average over.
+batch_norm(x[b c h w])    = znorm{(b h w)}(x, 1e-5)
+layer_norm(x[b c h w])    = znorm{(c h w)}(x, 1e-5)
+instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
+
+group_norm(x[b c h w])
+    |g| = 32
+    y   = znorm{(k h w)}(x{(g k)=c}, 1e-5)
+    y{c=(g k)}
+
+# Match images to captions in both directions.
+clip_loss(img[i d], txt[i d], scale)
+    z    = scale * img *d txt{j=i}
+    logp = logsoftmax{j}(z) + logsoftmax{i}(z)
+    -(mean{i} for i. logp[j=i]) / 2
+
+# Causal multi-head attention. The declared result fixes the order for the caller.
 attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
     z    = x *dim qkv
     q    = z[j=0]
     k    = z[j=1]{s=t}
     v    = z[j=2]{s=t}
     mask = for t s. s ≤ t
-    a    = softmax{s}(q *d k / sqrt(d) if mask else -inf)
-    (a *s v) *{h d} out
+    a    = softmax{s}(q *d k / sqrt(|d|) if mask else -inf)
+    a *s v *{h d} out
 
-# The four norms differ only in the axes they average over.
-batch_norm(x[b c h w])    = znorm{(b h w)}(x, 1e-5)
-layer_norm(x[b c h w])    = znorm{(c h w)}(x, 1e-5)
-instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
-
-group_norm(x[b c h w])
-    g = 32
-    y = znorm{(k h w)}(x{(g k)=c}, 1e-5)
-    y{c=ravel(g k)}
-
-# Match images to captions in both directions.
-clip_loss(img[i d], txt[i d], scale)
-    z    = scale * img *d txt{j=i}
-    logp = logsoftmax{j}(z) + logsoftmax{i}(z)
-    -(mean{i} logp[j=i]) / 2
-
-# Attend over time, then over space. Other axes pass through attn.
+# Attend over time, then over space. Other indices pass through attn.
 video_block(x[b t h w d]) → [b t h w d]
-    y = x + attn{t d s d}(x, x{s=t}, x{s=t})
-    y + attn{(h w) d (h' w') d}(y, y{h'=h w'=w}, y{h'=h w'=w})
-
-# Channel statistics broadcast across batch and spatial axes.
-normalize(x[b c h w], mu[c], sigma[c]) = (x - mu) / sigma
+    y = x + attn{d s d}(x, x{s=t}, x{s=t})
+    y + attn{d (h' w') d}(y, y{h'=h w'=w}, y{h'=h w'=w})
 
 # Clip each example's gradient to length 1 before averaging, as in private training.
 sq_err(w[d], x[d], y) = (x *d w - y)^2
@@ -45,12 +42,19 @@ clipped_grad(w[d], x[b d], y[b]) → [d]
     size = sqrt(sum{d} g^2)
     mean{b} g / (size if size > 1 else 1)
 
-# Each row of src lists the nodes sending messages to v.
-neighbor_attn(x[v d], src : [v e]&v, score[v e])
-    softmax{e}(score) *e x[v=src]
+# Every edge e carries a message from node src[e] to node dst[e].
+neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
+    total = for v. sum{e} x[v=src] * (dst == v)
+    count = for v. sum{e} (dst == v)
+    total / (count if count > 0 else 1)
 
 # Stack matching checkpoints along m, then reduce m in every field.
 blend(w[m], models : [m]GptW) = w *m models
 
 # Run every checkpoint and average the predictions.
-ensemble(tk : [b pos]&vo, models : [m]GptW) = mean{m} softmax{vo}(gpt2(tk, models))
+ensemble(tk : [b pos]&vo, models : [m]GptW) = mean{m} for m. softmax{vo}(gpt2(tk, models))
+
+# The distance between every pair of points.
+distances(x[i d])
+    y = x{j=i}
+    sqrt(for i j. sum{d} (x - y)^2)

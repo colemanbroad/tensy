@@ -1,0 +1,597 @@
+package compile
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"tensy/graph"
+	"tensy/precision"
+	"tensy/syntax"
+)
+
+func (s *scope) call(e *syntax.Call) *Val {
+	args := make([]*Val, len(e.Args))
+	for i, a := range e.Args {
+		args[i] = s.eval(a)
+	}
+	id := e.Fn.ID
+	if r := s.records[id]; r != nil {
+		return s.build(e, r, args)
+	}
+	if len(e.Fields) > 0 {
+		s.fail(e.Fields[0].Pos, "'%s' is not a record type, so arguments go by position", id)
+	}
+	f := s.funcs[id]
+	if f == nil {
+		if builtins[id] == "" {
+			s.fail(e.Fn.Pos, "unknown function '%s'", id)
+		}
+		if len(args) != 1 || len(e.In) > 0 || e.Out != nil || e.Grad != "" {
+			s.fail(e.Pos, "%s takes one value, as in %s(x)", id, id)
+		}
+		if args[0].Node == nil && args[0].Rec == "" {
+			s.fail(e.Pos, "%s cannot take a tuple", id)
+		}
+		return s.builtin(id, args[0])
+	}
+	if len(args) != len(f.Params) {
+		s.fail(e.Pos, "%s takes %d arguments, not %d", id, len(f.Params), len(args))
+	}
+	if e.Grad != "" {
+		return s.select_(s.grad(e, f, args))
+	}
+	return s.select_(s.apply(e, f, args))
+}
+
+func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {
+	if len(e.In) > 0 || e.Out != nil || e.Grad != "" {
+		s.fail(e.Pos, "%s is a record type, not a function", r.ID)
+	}
+	if len(e.Fields) == 0 && len(args) > 0 {
+		s.fail(e.Pos, "name the fields, as in %s(%s=…)", r.ID, r.Fields[0].ID)
+	}
+	out := &Val{Rec: r.ID, Items: make([]*Val, len(r.Fields))}
+	sizes := map[string]int64{}
+	for i, f := range r.Fields {
+		out.Keys = append(out.Keys, f.ID)
+		at := slices.IndexFunc(e.Fields, func(n syntax.Name) bool { return n.ID == f.ID })
+		if at < 0 {
+			s.fail(e.Pos, "%s needs a value for its field '%s'", r.ID, f.ID)
+		}
+		v, own := s.convert(e.Fields[at].Pos, "field '"+f.ID+"'", args[at], f.Type, ""), []string{}
+		for _, slot := range f.Type.Slots {
+			if !v.has(slot.Name) {
+				s.fail(e.Fields[at].Pos, "field '%s' needs index '%s', but this is %s", f.ID, slot.Name, v)
+			}
+			own = append(own, slot.Name)
+		}
+		for _, x := range v.leaves() {
+			for j, a := range x.Axes {
+				if slices.Contains(own, a) {
+					if n, ok := sizes[a]; ok && n != x.Node.Dims[j] && !s.unify(n, x.Node.Dims[j]) {
+						s.clash(e.Fields[at].Pos, a, n, x.Node.Dims[j])
+					}
+					sizes[a] = x.Node.Dims[j]
+				}
+			}
+		}
+		out.Items[i] = v.each(func(x *Val) *Val {
+			y := *x
+			y.Axes = slices.Clone(x.Axes)
+			for j, a := range y.Axes {
+				if hidden(a) || slices.Contains(own, a) {
+					y.Axes[j] = "." + a
+				}
+			}
+			if slices.Contains(own, y.Index) || hidden(y.Index) {
+				y.Index = "." + y.Index
+			}
+			return &y
+		})
+	}
+	for _, n := range e.Fields {
+		if !slices.Contains(out.Keys, n.ID) {
+			s.fail(n.Pos, "%s has no field '%s'. It has %s", r.ID, n.ID, strings.Join(out.Keys, ", "))
+		}
+	}
+	// Indices that a field does not declare make this an array of records.
+	most := out.outer()
+	return out.each(func(x *Val) *Val {
+		var axes []string
+		var dims []int64
+		for _, a := range most {
+			axes, dims = append(axes, a), append(dims, 0)
+			for _, y := range out.leaves() {
+				if j := slices.Index(y.Axes, a); j >= 0 {
+					if d := dims[len(dims)-1]; d != 0 && d != y.Node.Dims[j] && !s.unify(d, y.Node.Dims[j]) {
+						s.clash(e.Pos, a, d, y.Node.Dims[j])
+					}
+					dims[len(dims)-1] = y.Node.Dims[j]
+				}
+			}
+		}
+		return s.order(x, axes, dims)
+	})
+}
+
+// convert checks an element type. An int also works where a float is expected.
+// position is the index that &i means here, if it is not i.
+func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, position string) *Val {
+	if t == nil || t.Elem == "" {
+		return v
+	}
+	wrong := func(want string) { s.fail(at, "%s should be %s, but this is %s", what, want, v) }
+	if s.records[t.Elem] != nil || v.Node == nil {
+		if v.Rec != t.Elem {
+			wrong(t.Elem)
+		}
+		return v
+	}
+	out := *v
+	switch t.Elem {
+	case "float":
+		if v.Node.DT == "i1" {
+			wrong("float")
+		}
+		if !graph.Float(v.Node.DT) {
+			out = Val{Node: s.g.Convert(v.Node, s.mode.Compute), Axes: v.Axes}
+		}
+	case "bool":
+		if v.Node.DT != "i1" {
+			wrong("bool")
+		}
+	default:
+		if v.Node.DT != "i64" {
+			wrong(strings.Replace(t.Elem, "&", "a position along ", 1))
+		}
+		if i, ok := strings.CutPrefix(t.Elem, "&"); ok {
+			if position == "" {
+				position = i
+			}
+			if v.Index != "" && v.Index != position && plain(v.Index) != plain(position) {
+				s.fail(at, "%s should hold positions along '%s', but this is %s", what, plain(position), v)
+			}
+			out.Index = position
+		}
+	}
+	return &out
+}
+
+// apply evaluates a function body with its own names for the caller's indices.
+func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
+	if len(s.path) > 60 {
+		s.fail(e.Pos, "%s calls itself without end", f.ID)
+	}
+	file := s.file(f.File)
+	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), sizes: maps.Clone(file.sizes), inner: map[string][]int64{},
+		groups: map[string][]string{}, coords: map[string]*coord{}, path: append(slices.Clone(s.path), f.ID), looped: s.looped}
+	in.mode = s.prec.At(in.path, s.mode)
+
+	// Match the caller's indices with the parameter's.
+	slots := f.Slots()
+	given := e.In
+	if len(given) == 0 {
+		for _, slot := range slots {
+			given = append(given, []string{slot.Name})
+		}
+	} else if len(given) != len(slots) {
+		var want []string
+		for _, slot := range slots {
+			want = append(want, slot.Name)
+		}
+		s.fail(e.Pos, "%s has the indices {%s}, but this lists %d", f.ID, strings.Join(want, " "), len(given))
+	}
+	listed, back := map[string]string{}, map[string]string{}
+	parts := map[string][]string{} // caller axes for each parameter index
+	for i, slot := range slots {
+		axes := s.expand(given[i])
+		parts[slot.Name] = axes
+		if !slot.Many && len(axes) != 1 {
+			s.fail(e.Pos, "'%s' of %s takes one index. Declare it as (%s) to accept several", slot.Name, f.ID, slot.Name)
+		}
+		if slot.Many && len(axes) != 1 {
+			in.groups[slot.Name] = []string{}
+		}
+		for j, a := range axes {
+			name := slot.Name
+			if len(axes) != 1 {
+				name = fmt.Sprintf("%s|%d", slot.Name, j)
+				in.groups[slot.Name] = append(in.groups[slot.Name], name)
+			}
+			listed[a], back[name] = slot.Name, a
+		}
+	}
+	var extras [][]string
+	for i, p := range f.Params {
+		at := e.Args[i].At()
+		position := ""
+		if to, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok && len(parts[to]) == 1 {
+			position = parts[to][0]
+		}
+		v := s.convert(at, "'"+p.ID+"'", args[i], p.Type, position)
+		var extra []string
+		to := map[string]string{}
+		if p.Type != nil {
+			for _, slot := range p.Type.Slots {
+				for j, a := range parts[slot.Name] {
+					if !v.has(a) {
+						s.fail(at, "'%s' of %s needs index '%s', but this is %s", p.ID, f.ID, plain(a), v)
+					}
+					if to[a] != "" {
+						s.fail(e.Pos, "'%s' of %s would use index '%s' twice", p.ID, f.ID, plain(a))
+					}
+					if to[a] = slot.Name; len(parts[slot.Name]) != 1 {
+						to[a] = in.groups[slot.Name][j]
+					}
+				}
+			}
+		}
+		for _, a := range v.outer() {
+			switch {
+			case bound(a), to[a] != "":
+			case p.Type != nil && !p.Type.Rest:
+				s.fail(at, "'%s' of %s has no index '%s', but this is %s. Add ... to its type to allow more indices", p.ID, f.ID, plain(a), v)
+			default:
+				if slot := listed[a]; slot != "" && p.Type != nil {
+					s.fail(at, "'%s' of %s has no index '%s', but this is %s", p.ID, f.ID, slot, v)
+				}
+				to[a] = "…" + a
+				extra = append(extra, a)
+			}
+		}
+		extras = append(extras, extra)
+		in.mode = s.prec.At(append(in.path, p.ID), in.mode)
+		v = v.rename(to)
+		if v.Node != nil && v.Index != "" {
+			v.Index = "…" + args[i].Index
+			if t := strings.TrimPrefix(typeElem(p.Type), "&"); position != "" || t == args[i].Index {
+				v.Index = t
+			} else if t := listed[args[i].Index]; t != "" {
+				v.Index = t
+			}
+		}
+		in.bindParam(p, v)
+		in.mode = s.prec.At(in.path, s.mode)
+	}
+	slices.SortStableFunc(extras, func(a, b []string) int { return len(b) - len(a) })
+	for _, x := range extras {
+		if !subset(x, extras[0]) {
+			s.fail(e.Pos, "the arguments of %s have the extra indices [%s] and [%s], so neither has every index. To pair all positions, use `for` around the call",
+				f.ID, strings.Join(names(extras[0]), " "), strings.Join(names(x), " "))
+		}
+	}
+	// The caller may know the length of an index that only the result has.
+	var results []string
+	if f.Result != nil {
+		for i, slot := range f.Result.Slots {
+			results = append(results, slot.Name)
+			name := slot.Name
+			if i < len(e.Out) && len(e.Out[i]) == 1 {
+				name = e.Out[i][0]
+			}
+			if n, ok := s.sizes[name]; ok && parts[slot.Name] == nil {
+				in.inner[slot.Name] = []int64{n}
+			}
+		}
+	}
+	if e.Out != nil {
+		if len(e.Out) != len(results) {
+			s.fail(e.Pos, "the result of %s declares %d indices, but this names %d", f.ID, len(results), len(e.Out))
+		}
+		for i, r := range results {
+			old, new := in.expand([]string{r}), e.Out[i]
+			if parts[r] == nil {
+				old = []string{r}
+			}
+			if len(old) != len(new) {
+				s.fail(e.Pos, "index '%s' stands for %d indices, but this names %d for the result", r, len(old), len(new))
+			}
+			for j := range old {
+				back[old[j]] = new[j]
+			}
+		}
+	}
+
+	v := s.body(e, in)
+	seen := map[string]string{}
+	return v.each(func(x *Val) *Val {
+		clear(seen)
+		out := *x
+		out.Axes = make([]string, len(x.Axes))
+		for i, a := range x.Axes {
+			b, ok := back[a]
+			if !ok {
+				b = strings.TrimPrefix(a, "…")
+			}
+			if first, twice := seen[b]; twice {
+				s.fail(e.Pos, "the result of %s would have index '%s' twice, from its '%s' and '%s'. Rename one with →", f.ID, plain(b), plain(first), plain(a))
+			}
+			seen[b] = a
+			out.Axes[i] = b
+		}
+		if b, ok := back[x.Index]; ok {
+			out.Index = b
+		} else {
+			out.Index = strings.TrimPrefix(x.Index, "…")
+		}
+		return &out
+	})
+}
+
+// body evaluates the called function. Its errors are reported at the outermost call.
+func (s *scope) body(e *syntax.Call, in *scope) *Val {
+	defer func() {
+		if r := recover(); r != nil {
+			if err, ok := r.(*syntax.Error); ok && len(s.path) == 1 {
+				r = &syntax.Error{Pos: e.Pos, Msg: "in " + e.Fn.ID + ", " + err.Msg, From: cmp.Or(err.From, &err.Pos)}
+			}
+			panic(r)
+		}
+	}()
+	return in.result(in.fn, in.block(in.fn.Body))
+}
+
+func typeElem(t *syntax.Type) string {
+	if t == nil {
+		return ""
+	}
+	return t.Elem
+}
+
+func (s *scope) bindParam(p syntax.Param, v *Val) {
+	v = s.store(v)
+	s.note(p.Pos, v)
+	s.vars[p.ID] = v
+	s.record(p.Name, v, true)
+}
+
+// result checks a function's value against its declaration.
+func (s *scope) result(f *syntax.Func, v *Val) *Val {
+	at := f.Body.Result.At()
+	if v = s.store(v); f.Result == nil {
+		return v
+	}
+	v = s.convert(at, "the result", v, f.Result, "")
+	if !f.Result.Shaped && f.Result.Elem != "" && len(v.free()) == 0 {
+		return v
+	}
+	var want []string
+	for _, slot := range f.Result.Slots {
+		want = append(want, slot.Name)
+	}
+	want = s.expand(want)
+	for _, a := range want {
+		if !v.has(a) {
+			s.fail(at, "the result needs index '%s', but this is %s", plain(a), v)
+		}
+	}
+	for _, a := range v.free() {
+		if !slices.Contains(want, a) && !(f.Result.Rest && strings.HasPrefix(a, "…")) {
+			s.fail(at, "the result has index '%s', which its type does not list. This is %s", plain(a), v)
+		}
+	}
+	return v
+}
+
+// ---- loops ----
+
+func (s *scope) loop(e *syntax.Loop) *Val {
+	n := s.size(e.Pos, e.Over)
+	state := make([]*Val, len(e.Vars))
+	modes := make([]precision.Mode, len(e.Vars))
+	for i, x := range e.Init {
+		saved := s.mode
+		s.mode = s.prec.At(append(s.path, e.Vars[i].ID), saved)
+		modes[i] = s.mode
+		state[i] = s.store(s.eval(x))
+		s.mode = saved
+	}
+	for range 12 {
+		out, next := s.run(e, n, state, modes)
+		if out != nil {
+			if len(out) == 1 {
+				return s.select_(out[0])
+			}
+			return s.select_(&Val{Items: out})
+		}
+		state = next
+	}
+	s.fail(e.Pos, "the value of this loop has a different type after every step")
+	return nil
+}
+
+// run evaluates a loop, or returns a wider starting state if a step needs one.
+func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mode) (out, wider []*Val) {
+	all := &Val{Items: state}
+	init := all.nodes()
+	count := len(init)
+	if e.Scan {
+		for _, x := range init[:count] {
+			init = append(init, s.g.Fill(0, slices.Concat([]int64{max(n, 1)}, x.Dims), x.DT))
+		}
+	}
+	done := s.g.Loop(max(n, 1), init, func(i *graph.Node, now []*graph.Node) []*graph.Node {
+		in := s.child()
+		in.looped = true
+		in.sizes[e.Over] = n
+		in.coords[e.Over] = &coord{at: i}
+		delete(in.vars, e.Over)
+		cur := all.with(now[:count])
+		for j, v := range e.Vars {
+			in.set(v, cur.Items[j], true)
+		}
+		v := in.block(e.Body)
+		next := []*Val{v}
+		if len(e.Vars) > 1 {
+			next = v.Items
+			if v.Node != nil || v.Rec != "" || len(next) != len(e.Vars) {
+				s.fail(e.Body.Result.At(), "each step needs %d values, but this is %s", len(e.Vars), v)
+			}
+		}
+		same := true
+		for j := range next {
+			saved := in.mode
+			in.mode = modes[j]
+			next[j] = in.store(next[j])
+			in.mode = saved
+			w, ok := s.widen(e.Body.Result.At(), e.Vars[j].ID, state[j], next[j])
+			wider = append(wider, w)
+			same = same && ok
+		}
+		if !same {
+			return now
+		}
+		wider = nil
+		var after []*graph.Node
+		for j := range next {
+			after = append(after, s.like(next[j], state[j]).nodes()...)
+		}
+		if e.Scan {
+			for j, x := range after[:count] {
+				after = append(after, s.g.Put(now[count+j], x, 0, i))
+			}
+		}
+		return after
+	})
+	if wider != nil {
+		return nil, wider
+	}
+	switch {
+	case e.Scan:
+		stacked := make([]*Val, 0, len(state))
+		k := count
+		for _, v := range state {
+			stacked = append(stacked, v.each(func(x *Val) *Val {
+				buf := done[k]
+				k++
+				if n == 0 {
+					buf = s.g.SliceAxis(buf, 0, 0, 0)
+				}
+				return &Val{Node: buf, Axes: slices.Concat([]string{e.Over}, x.Axes), Index: x.Index}
+			}))
+		}
+		return stacked, nil
+	case n == 0:
+		return state, nil
+	}
+	return all.with(done[:count]).Items, nil
+}
+
+// widen finds a starting value with every index and the element type of the next one.
+func (s *scope) widen(at syntax.Pos, name string, old, new *Val) (*Val, bool) {
+	if old.Node != nil && new.Node == nil && new.Rec != "" && len(old.Axes) == 0 {
+		out := new.each(func(x *Val) *Val {
+			return &Val{Node: s.g.Broadcast(s.g.Convert(old.Node, x.Node.DT), x.Node.Dims, nil), Axes: x.Axes}
+		})
+		return out, false
+	}
+	if (old.Node == nil) != (new.Node == nil) || old.Rec != new.Rec || len(old.Items) != len(new.Items) {
+		s.fail(at, "'%s' starts as %s, but a step gives %s", name, old, new)
+	}
+	if old.Node == nil {
+		out, same := *old, true
+		out.Items = make([]*Val, len(old.Items))
+		for i := range old.Items {
+			w, ok := s.widen(at, name, old.Items[i], new.Items[i])
+			out.Items[i], same = w, same && ok
+		}
+		return &out, same
+	}
+	a, b := *old, *new
+	axes, dims := s.join(at, &a, &b)
+	dt := a.Node.DT
+	if !graph.Float(dt) && graph.Float(b.Node.DT) {
+		dt = b.Node.DT
+	} else if graph.Float(dt) != graph.Float(b.Node.DT) && b.Node.DT == "i1" || (dt == "i1") != (b.Node.DT == "i1") {
+		s.fail(at, "'%s' starts as %s, but a step gives %s", name, old, new)
+	}
+	if dt == old.Node.DT && len(axes) == len(old.Axes) {
+		return &a, a.Node == old.Node
+	}
+	index := ""
+	if a.Index == b.Index {
+		index = a.Index
+	}
+	return &Val{Node: s.g.Convert(s.arrange(&a, axes, dims), dt), Axes: axes, Index: index}, false
+}
+
+// like gives a value the axes and types of another.
+func (s *scope) like(v, as *Val) *Val {
+	if v.Node != nil {
+		return &Val{Node: s.g.Convert(s.arrange(v, as.Axes, as.Node.Dims), as.Node.DT), Axes: as.Axes}
+	}
+	out := *v
+	out.Items = make([]*Val, len(v.Items))
+	for i := range v.Items {
+		out.Items[i] = s.like(v.Items[i], as.Items[i])
+	}
+	return &out
+}
+
+// ---- gradients ----
+
+func (s *scope) grad(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
+	at := slices.IndexFunc(f.Params, func(p syntax.Param) bool { return p.ID == e.Wrt.ID })
+	if at < 0 {
+		s.fail(e.Wrt.Pos, "%s has no parameter '%s'", f.ID, e.Wrt.ID)
+	}
+	args = slices.Clone(args)
+	// Inside `for b.` every b has its own loss, so each needs its own copy of the parameter.
+	var axes []string
+	var dims []int64
+	for _, a := range args {
+		for _, x := range a.leaves() {
+			for i, n := range x.Axes {
+				if bound(n) && !slices.Contains(axes, n) {
+					axes, dims = append(axes, n), append(dims, x.Node.Dims[i])
+				}
+			}
+		}
+	}
+	var wrt []*graph.Node
+	args[at] = args[at].each(func(x *Val) *Val {
+		if !graph.Float(x.Node.DT) {
+			return x
+		}
+		x = s.order(x, axes, dims)
+		x.Node = s.g.Alias(x.Node)
+		wrt = append(wrt, x.Node)
+		return x
+	})
+	if len(wrt) == 0 {
+		s.fail(e.Wrt.Pos, "'%s' is %s, which has no gradient", e.Wrt.ID, args[at])
+	}
+	loss := s.apply(e, f, args)
+	if loss.Node == nil || !graph.Float(loss.Node.DT) {
+		s.fail(e.Pos, "grad needs one float, but %s returns %s", f.ID, loss)
+	}
+	if free := names(loss.free()); len(free) > 0 {
+		s.fail(e.Pos, "%s returns %s, not a single number. Write `for %s.` around the gradient of one loss, or sum the losses", f.ID, loss, strings.Join(free, " "))
+	}
+	loss = s.order(loss, axes, dims)
+	var ds []*graph.Node
+	if s.sample == nil {
+		ds = s.g.VJP([]*graph.Node{loss.Node}, []*graph.Node{s.g.Fill(1, loss.Node.Dims, loss.Node.DT)}, wrt)
+	} else {
+		ds = wrt
+	}
+	k := 0
+	grad := args[at].each(func(x *Val) *Val {
+		if !graph.Float(x.Node.DT) {
+			return &Val{Node: s.g.Fill(0, x.Node.Dims, x.Node.DT), Axes: x.Axes}
+		}
+		d := ds[k]
+		k++
+		if d == nil {
+			d = s.g.Fill(0, x.Node.Dims, x.Node.DT)
+		}
+		return &Val{Node: d, Axes: x.Axes}
+	})
+	if grad = s.store(grad); e.Grad == "value_and_grad" {
+		return &Val{Items: []*Val{loss, grad}}
+	}
+	return grad
+}

@@ -1,4 +1,0 @@
-# Rows are points. Each point has d coordinates.
-distances(x[i d])
-    delta = x - x{j=i}
-    sqrt(sum{d} delta^2)

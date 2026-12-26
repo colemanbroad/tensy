@@ -1,17 +1,10 @@
-# U-Net after milesial/Pytorch-UNet, in Tensy syntax.
-# Uses stdlib.tensy: relu, znorm, conv, maxpool, upconv, concat.
+# U-Net after milesial/Pytorch-UNet, in one spatial dimension.
+# Uses stdlib.tensy: relu, znorm, conv, maxpool, upconv, concat, mse.
 #
-# Four steps down (2x max pool + double 3x3 conv/BN/ReLU), four steps up
-# (2x transposed conv + skip concat + double conv), and a 1x1 output head.
-# This example uses the 1D spatial kernels.
+# Four steps down (2x max pool, two convolutions), four steps up
+# (2x upsampling, skip connection, two convolutions) and a linear output.
 
-type Batch int
-type Spatial int
-type Chan int
-
-b : Batch
-p p' : Spatial
-c c' c" c0 k : Chan
+|r| = 2  # each step up doubles the resolution
 
 # ---- weights ----
 
@@ -29,34 +22,29 @@ type UnetUpW
 type UNetW
     inc d1 d2 d3 d4 : DConvW
     u1 u2 u3 u4     : UnetUpW
-    wo              : [c' k]float
+    wo              : [c k]float
     bo              : [k]float
 
 # ---- blocks ----
 
-# batch norm relu
-bnrelu(x[b p c ...], g[c], sh[c])
-    relu(g * znorm{(b p)}(x, 1e-5) + sh)
+# Batch norm, then relu.
+bnrelu(x[b p c], g[c], sh[c]) = relu(g * znorm{(b p)}(x, 1e-5) + sh)
 
 dconv(x[b p c], w : DConvW) → [b p c"]float
-    h1 = bnrelu{b p c'}(conv(x, w.wa), w.ga, w.sa)
-    bnrelu{b p c"}(conv{p c' u c"}(h1, w.wb), w.gb, w.sb)
+    h = bnrelu{b p c'}(conv(x, w.wa), w.ga, w.sa)
+    bnrelu{b p c"}(conv{p c' u c"}(h, w.wb), w.gb, w.sb)
 
-# One slice of a feature pyramid. Batch is shared across levels, while
-# spatial length and channel count belong to the selected level.
+# Each level has its own resolution p and channels c. A record hides both.
 type UnetLevel
     data : [p c]float
 
-unet_level(x[b p c0], w : DConvW) → [b]UnetLevel
-    UnetLevel(data=dconv{b p c0 → b p c}(x, w))
+unet_level(x[b p c0], w : DConvW) → [b]UnetLevel = UnetLevel(data=dconv{b p c0 → b p c}(x, w))
 
 unet_down(x : [b]UnetLevel, k : DConvW) → [b]UnetLevel
-    pooled = maxpool{p → p'}(x.data)
-    unet_level{b p' c}(pooled, k)
+    unet_level{b p' c}(maxpool(x.data), k)
 
 unet_up(x : [b]UnetLevel, skip : [b]UnetLevel, k : UnetUpW) → [b]UnetLevel
-    # Align the skip with the upsampled grid before joining channels.
-    t    = upconv(x.data, k.wt, k.bt)
+    t    = upconv(x.data, k.wt) + k.bt
     both = concat{c" c' → c0}(skip.data{p'=p c"=c}, t)
     unet_level{b p' c0}(both, k.k)
 
@@ -71,4 +59,6 @@ unet(x[b p c], w : UNetW) → [b p k]float
     y3 = unet_up(y4, x3, w.u2)
     y2 = unet_up(y3, x2, w.u3)
     y1 = unet_up(y2, x1, w.u4)
-    y1.data{c'=c} *c' w.wo + w.bo
+    y1.data *c w.wo + w.bo
+
+unet_loss(w : UNetW, x[b p c], y[b p k]) = mse{(b p k)}(unet(x, w), y)

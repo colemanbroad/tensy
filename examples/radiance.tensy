@@ -1,25 +1,25 @@
+# Volume rendering of Gaussian splats and of a small neural radiance field.
+
 # Orthographic camera. The rows of basis are down and right in world space.
-project_points(point[g xyz], basis[d xyz]) → [g d]
-    point *xyz basis
+project_points(point[g xyz], basis[d xyz]) → [g d] = point *xyz basis
 
 # Each pixel sees a list of samples sorted from near to far.
-# An exclusive scan gives the light still available BEFORE each sample.
 composite(alpha[p t], rgb[p t c], sky[p c]) → [p c]
-    start = for p. 1.0
-    before, left = scan t exclusive with light = start
+    after = scan t with light = 1
         light * (1 - alpha)
-    (before * alpha) *t rgb + left * sky
+    # The light that reaches sample t is what sample t - 1 lets through.
+    before = for t. after[t=t - 1] if t > 0 else 1
+    (before * alpha) *t rgb + after[t=|t| - 1] * sky
 
 # An isotropic 3D Gaussian projects to a circle under this camera.
 # The host supplies just the splats overlapping this tile, in depth order.
-splat(pixel[p d ...], center[t d ...], radius[t ...], opacity[t ...], color[t c ...], sky[p c ...]) → [p c ...]
-    dist2 = sum{d} (pixel - center)^2
-    alpha = opacity * exp(-0.5 * dist2 / radius^2)
+splat(pixel[p d], center[t d], radius[t], opacity[t], color[t c], sky[p c]) → [p c]
+    alpha = for p t. opacity * exp(-0.5 * (sum{d} (pixel - center)^2) / radius^2)
     composite(alpha, for p. color, sky)
 
-# Sample an orthographic ray at increasing distances along the viewing direction.
+# Samples a ray at increasing distances along the viewing direction.
 ray_points(pixel[p d], basis[d xyz], origin[xyz], direction[xyz], distance[t]) → [p t xyz]
-    origin + pixel *d basis + distance * direction
+    for p t xyz. origin + pixel *d basis + distance * direction
 
 # A small grid-based neural radiance field with view-independent color.
 # Each nonempty lattice vertex has a learned feature vector, shared by all views.
@@ -35,15 +35,14 @@ decode_light(feature[p t f], net : Field)
 # Interpolate eight corners a. Empty corners reference vertex zero.
 # Scale optical depth by coverage and by the step length in grid cells.
 nerf(code[v f], corner : [p t a]&v, frac[p t d], bits : [a d]int, net : Field, delta, sky[p c]) → [p c]
-    tri       = prod{d} (frac if bits == 1 else 1 - frac)
+    tri       = for a. prod{d} (frac if bits == 1 else 1 - frac)
     weight    = tri if corner ≠ 0 else 0
     coverage  = sum{a} weight
-    feature   = (weight *a code[v=corner]) / (coverage + 1e-8)
+    feature   = weight *a code[v=corner] / (coverage + 1e-8)
     root, rgb = decode_light(feature, net)
-    alpha     = 1 - exp(-delta * coverage * root^2)
-    composite(alpha, rgb, sky)
+    composite(1 - exp(-delta * coverage * root^2), rgb, sky)
 
 # Direct 3D supervision is available for the synthetic scene.
-field_loss(feature[p t f], net : Field, depth[p t], color[p t c])
+field_loss(net : Field, feature[p t f], depth[p t], color[p t c])
     root, rgb = decode_light(feature, net)
-    mean{p t} ((root - sqrt(depth))^2 + (sum{c} (rgb - color)^2))
+    mean{p t} ((root - sqrt(depth))^2 + sum{c} (rgb - color)^2)

@@ -1,5 +1,9 @@
 # When does an extent become a coordinate?
 
+> **Historical.** This was written for the Python compiler, whose syntax had
+> features that Tensy no longer has. Its commands and programs run at commit
+> [`4855703c`](https://github.com/colemanbroad/tensy/tree/4855703c). See [the language](../grammar.md) for the current rules.
+
 See [the grammar](../grammar.md) for the binding rules.
 
 ## A small change with a large effect
@@ -151,8 +155,8 @@ Align the result of the gather with the surrounding axes.
 
 ## A minimal U-Net
 
-Compare the [encoder](../../examples/encoder.tensy) and
-[decoder](../../examples/decoder.tensy). The inputs supply the per-level
+Compare the [encoder](https://github.com/colemanbroad/tensy/blob/4855703c/examples/encoder.tensy) and
+[decoder](https://github.com/colemanbroad/tensy/blob/4855703c/examples/decoder.tensy). The inputs supply the per-level
 lengths. The scan computes the lengths of the skips. Here `int`
 expresses the type of each length.
 
@@ -233,15 +237,15 @@ aggregate(x[v], sr : [e]&v, ds : [e]&v)
     for v. sum{e} x[v=sr] * (ds == v)
 ```
 
-The [row gather](../../examples/dependent.tensy) keeps the same reference
+The [row gather](https://github.com/colemanbroad/tensy/blob/4855703c/examples/dependent.tensy) keeps the same reference
 type. The shape of the length tensor gives the parents of `t`. A row of
 length zero admits no `&t`. The mean also assumes nonempty rows.
 For lengths [2, 0, 3], the coordinate example produces [[0, 1], [], [2, 3, 4]].
-The reverse traversal of a [pyramid](../../examples/pyramid.tensy) needs the
+The reverse traversal of a [pyramid](https://github.com/colemanbroad/tensy/blob/4855703c/examples/pyramid.tensy) needs the
 extent and coordinate of the same axis in one expression.
 
 In the [edge-list form](../../examples/graph.tensy),
-`v` on the right of `==` needs a binder. In the [row form](../../examples/graph_rows.tensy),
+`v` on the right of `==` needs a binder. In the [row form](https://github.com/colemanbroad/tensy/blob/4855703c/examples/graph_rows.tensy),
 `sum{e} x[v=sr]` already gets its output vertex axis from `sr[v e]`.
 That expression needs no change.
 
@@ -273,7 +277,7 @@ cell_fill(x[a b c d])
     for d. 1
 ```
 
-In the [diamond](../../examples/diamond.tensy), `b` and `c` both depend on
+In the [diamond](https://github.com/colemanbroad/tensy/blob/4855703c/examples/diamond.tensy), `b` and `c` both depend on
 `a`. Binding `d` includes the required parents `a b c`. Summing over
 `d` keeps those parents. Both physical traversal orders, `abcd` and
 `acbd`, give the same count for each named cell.
@@ -294,11 +298,11 @@ form costs another name. Both spellings are available.
 
 ## What the checks cover
 
-[Python](../../tensy/bindings.py) and [Go](../../go/syntax/bindings.go)
+[Python](https://github.com/colemanbroad/tensy/blob/4855703c/tensy/bindings.py) and [Go](https://github.com/colemanbroad/tensy/blob/4855703c/go/syntax/bindings.go)
 resolve lexical coordinate bindings. A comprehension lowers to a named
 broadcast. A reduction can omit this step when its operand already carries
 all the reduced axes. Ordered folds and scans keep their loop syntax.
 
-[The binder tests](../../tests/test_binders.py) exercise coordinate scopes,
-reductions, folds and scans. See [numeric lengths and references](../dependent-indices.md#numeric-lengths-and-references)
+[The binder tests](https://github.com/colemanbroad/tensy/blob/4855703c/tests/test_binders.py) exercise coordinate scopes,
+reductions, folds and scans. See [numeric lengths and references](https://github.com/colemanbroad/tensy/blob/4855703c/docs/dependent-indices.md#numeric-lengths-and-references)
 for literal checks and backend support.

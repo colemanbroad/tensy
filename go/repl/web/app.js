@@ -14,20 +14,40 @@
       inputPreset: '',
       cmap: 'rdbu',
       scale: 'sym',
-      code: `# 2D Standing Wave Interference + Radial Envelope
-type Y int
-y : Y
-type X int
-x : X
-
-wave_field(freq : float) -> [y x]float
-    yn[y] = (2.0 * y / (|y| - 1)) - 1.0
-    xn[x] = (2.0 * x / (|x| - 1)) - 1.0
-    r1 = sqrt((xn + 0.35)^2 + (yn + 0.2)^2)
-    r2 = sqrt((xn - 0.35)^2 + (yn - 0.25)^2)
-    env = exp(-1.6 * (xn^2 + yn^2))
-    k = 18.0 + 4.0 * freq
+      code: `# 2D standing wave interference with a radial envelope
+wave_field(freq) → [y x]
+    yn  = for y. 2 * y / (|y| - 1) - 1
+    xn  = for x. 2 * x / (|x| - 1) - 1
+    r1  = for y x. sqrt((xn + 0.35)^2 + (yn + 0.2)^2)
+    r2  = for y x. sqrt((xn - 0.35)^2 + (yn - 0.25)^2)
+    env = for y x. exp(-1.6 * (xn^2 + yn^2))
+    k   = 18 + 4 * freq
     (sin(k * r1) + cos(k * r2)) * env
+`,
+    },
+    {
+      id: 'distances',
+      label: 'Pairwise Distances',
+      fn: 'main',
+      dims: '',
+      statics: '',
+      dtype: 'f32',
+      gradWrt: '',
+      inputPreset: '',
+      cmap: 'viridis',
+      scale: 'auto',
+      code: `# The corners of a 3-4-5 triangle: (0, 0), (3, 0) and (0, 4).
+triangle() → [i d]
+    |i| = 3
+    |d| = 2
+    for i d. 3 * (i == 1 and d == 0) + 4 * (i == 2 and d == 1)
+
+# The distance between every pair of points.
+distances(x[i d])
+    y = x{j=i}
+    sqrt(for i j. sum{d} (x - y)^2)
+
+main() = distances(triangle())
 `,
     },
     {
@@ -35,8 +55,8 @@ wave_field(freq : float) -> [y x]float
       label: '3D Local Shape Descriptors (lsd3d)',
       example: 'lsd.tensy',
       fn: 'lsd3d',
-      dims: 'z=12 y=24 x=24 d=3 kz=11 ky=17 kx=17 lb=8',
-      statics: '',
+      dims: 'z=12 y=24 x=24 lb=8',
+      statics: 'nz=11 ny=17 nx=17',
       dtype: 'f32',
       gradWrt: '',
       inputPreset: 'lsd3d',
@@ -47,28 +67,18 @@ wave_field(freq : float) -> [y x]float
       id: 'attn',
       label: 'Causal Self-Attention [b h pos pos\']',
       fn: 'causal_attn',
-      dims: 'b=2 h=4 pos=24 c=16',
+      dims: "b=2 h=4 pos=24 pos'=24 c=16",
       statics: '',
       dtype: 'f32',
       gradWrt: '',
       inputPreset: '',
       cmap: 'viridis',
       scale: 'auto',
-      code: `# Multi-Head Causal Self-Attention Weights
-# Scrub b (Batch) and h (Head) sliders to inspect attention maps.
-type Batch int
-b : Batch
-type Head int
-h : Head
-type Seq int
-pos pos' : Seq
-type HeadDim int
-c : HeadDim
-
-causal_attn(q[b h pos c], k[b h pos' c]) -> [b h pos pos']float
-    sc = (q *c k) / sqrt(c)
-    mask[pos pos'] = sc if pos' <= pos else -1e9
-    softmax{pos'}(mask)
+      code: `# Multi-head causal self-attention weights.
+# Move the b and h sliders to inspect attention maps.
+causal_attn(q[b h pos c], k[b h pos' c]) → [b h pos pos']
+    sc = q *c k / sqrt(|c|)
+    softmax{pos'}(for pos pos'. sc if pos' ≤ pos else -inf)
 `,
     },
     {
@@ -82,23 +92,15 @@ causal_attn(q[b h pos c], k[b h pos' c]) -> [b h pos pos']float
       inputPreset: 'ramp',
       cmap: 'viridis',
       scale: 'auto',
-      code: `# 1D Activation Functions over a linear ramp x in [-4, 4]
-type Axis int
-i : Axis
-
+      code: `# Activation functions over a linear ramp x in [-4, 4]
 type Curves
     gelu_y    : [i]float
     silu_y    : [i]float
     softmax_y : [i]float
     tanh_y    : [i]float
 
-activations(x[i]) -> Curves
-    Curves(
-        gelu_y    = gelutanh(x),
-        silu_y    = silu(x),
-        softmax_y = softmax{i}(x),
-        tanh_y    = tanh(x)
-    )
+activations(x[i]) → Curves
+    Curves(gelu_y=gelutanh(x), silu_y=silu(x), softmax_y=softmax{i}(x), tanh_y=tanh(x))
 `,
     },
     {
@@ -129,7 +131,7 @@ activations(x[i]) -> Curves
     },
     {
       id: 'gpt2',
-      label: 'GPT-2 Loss + Go AD Gradients',
+      label: 'GPT-2 Loss + Gradients',
       example: 'gpt2.tensy',
       fn: 'gptloss',
       dims: 'b=2 pos=12 dim=24 h=4 c=6 f=48 l=2 vo=32',
@@ -254,14 +256,11 @@ activations(x[i]) -> Curves
 
   const elShapesContent = $('shapes-content');
   const elDiagContent = $('diagram-content');
-  const elAdCode = $('ad-code-view');
-  const elAdSubtitle = $('ad-subtitle');
   const elMlirBadges = $('mlir-badges');
   const elMlirCode = $('mlir-code-view');
   const elPrecEditor = $('prec-editor');
   const elSchedEditor = $('sched-editor');
   const elSchedDefault = $('sched-default-view');
-  const elSchedNotes = $('sched-notes-view');
 
   // ---- Helpers ----
   function escHtml(s) {
@@ -299,8 +298,8 @@ activations(x[i]) -> Curves
 
   // ---- Tensy Syntax Highlighting ----
   const KEYWORDS = new Set([
-    'to', 'in', 'for', 'scan', 'of', 'with', 'type', 'if', 'else', 'sum', 'mean', 'max', 'min', 'prod',
-    'assert', 'grad', 'stopgrad', 'ravel', 'not', 'and', 'or', 'true', 'false', 'rank',
+    'for', 'scan', 'with', 'type', 'if', 'else', 'assert', 'not', 'and', 'or', 'true', 'false', 'sum', 'mean', 'max', 'min', 'prod',
+    'any', 'all', 'argmax', 'argmin', 'argsort', 'grad', 'value_and_grad', 'stopgrad',
   ]);
   const TYPES = new Set(['float', 'int', 'bool']);
 
@@ -379,10 +378,8 @@ activations(x[i]) -> Curves
     const errLines = new Set();
     const knownAxes = new Set();
     if (state.checkData) {
-      for (const d of state.checkData.diags || []) {
-        if (d.Severity === 'error' && d.Line > 0) errLines.add(d.Line);
-      }
-      for (const ax of Object.keys(state.checkData.domains || {})) knownAxes.add(ax);
+      for (const d of state.checkData.errors || []) errLines.add(d.line);
+      for (const ax of state.checkData.indices || []) knownAxes.add(ax);
     }
     elHighlight.innerHTML = highlightTensy(code, errLines, knownAxes);
     syncEditorScroll();
@@ -394,7 +391,7 @@ activations(x[i]) -> Curves
     elGutter.scrollTop = elEditor.scrollTop;
   }
 
-  // ---- Live Caret Hover Inspector (Shapes + Per-Axis Domains) ----
+  // ---- Live Caret Hover Inspector (Shapes) ----
   function updateHoverCard() {
     if (!state.checkData) {
       elHoverCard.classList.add('hidden');
@@ -417,7 +414,6 @@ activations(x[i]) -> Curves
     // Current line number (1-based)
     const curLine = text.slice(0, pos).split('\n').length;
     const funcs = state.checkData.funcs || [];
-    const doms = state.checkData.domains || {};
 
     // Find enclosing function
     let encFn = null;
@@ -427,14 +423,12 @@ activations(x[i]) -> Curves
 
     let head = '';
     let sub = '';
-    let axes = [];
 
     if (encFn) {
       // Check locals
       if (encFn.locals && encFn.locals[word]) {
         head = `${word} : ${encFn.locals[word]}`;
         sub = `local in ${encFn.name}`;
-        axes = extractAxesFromShape(encFn.locals[word]);
       } else {
         // Check params
         for (const p of encFn.params || []) {
@@ -442,7 +436,6 @@ activations(x[i]) -> Curves
           if (pname === word) {
             head = p;
             sub = `param of ${encFn.name}`;
-            axes = extractAxesFromShape(pshape || '');
             break;
           }
         }
@@ -454,17 +447,11 @@ activations(x[i]) -> Curves
       if (fnMatch) {
         head = `${fnMatch.name}(${(fnMatch.params || []).join(', ')}) -> ${fnMatch.return}`;
         sub = 'function';
-        axes = extractAxesFromShape(fnMatch.return || '');
       }
     }
-    // Axis / domain hover
-    if (!head) {
-      const base = word.replace(/'+/g, '');
-      if (doms[word] || doms[base]) {
-        const d = doms[word] || doms[base];
-        head = `${word} : ${d}`;
-        sub = 'index domain';
-      }
+    if (!head && (state.checkData.indices || []).includes(word)) {
+      head = word;
+      sub = 'index';
     }
 
     if (!head) {
@@ -472,27 +459,10 @@ activations(x[i]) -> Curves
       return;
     }
 
-    let domHtml = '';
-    const seen = new Set();
-    for (const ax of axes) {
-      const base = ax.replace(/'+/g, '');
-      const d = doms[ax] || doms[base];
-      if (d && !seen.has(ax)) {
-        seen.add(ax);
-        domHtml += `<span class="hc-dom">${escHtml(ax)} : ${escHtml(d)}</span>`;
-      }
-    }
     elHoverCard.innerHTML =
       `<div class="hc-head">${escHtml(head)}</div>` +
-      `<div class="muted">${escHtml(sub)}</div>` +
-      (domHtml ? `<div class="hc-doms">${domHtml}</div>` : '');
+      `<div class="muted">${escHtml(sub)}</div>`;
     elHoverCard.classList.remove('hidden');
-  }
-
-  function extractAxesFromShape(shapeStr) {
-    const m = String(shapeStr).match(/\[([^\]]*)\]/);
-    if (!m) return [];
-    return m[1].trim().split(/\s+/).filter((a) => a && a !== '...');
   }
 
   // ---- API Calls ----
@@ -522,19 +492,19 @@ activations(x[i]) -> Curves
   }
 
   function renderDiagnostics(data) {
-    const diags = data.diags || [];
-    if (diags.length === 0) {
+    const errors = data.errors || [];
+    if (errors.length === 0) {
       const fnCount = (data.funcs || []).length;
-      const axCount = Object.keys(data.domains || {}).length;
+      const axCount = (data.indices || []).length;
       elDiagBar.innerHTML = `<span class="diag-ok">✓ Type-checked cleanly · ${fnCount} fn · ${axCount} indices</span>`;
       return;
     }
-    elDiagBar.innerHTML = diags
+    elDiagBar.innerHTML = errors
       .map(
         (d) =>
-          `<div class="diag-item ${escHtml(d.Severity || 'error')}" data-line="${d.Line || 1}">` +
-          `<span class="diag-loc">L${d.Line}:${d.Col}</span>` +
-          `<span>${escHtml(d.Message)}</span></div>`
+          `<div class="diag-item error" data-line="${d.line}">` +
+          `<span class="diag-loc">L${d.line}:${d.col}</span>` +
+          `<span>${escHtml(d.message)}</span></div>`
       )
       .join('');
     elDiagBar.querySelectorAll('.diag-item').forEach((el) => {
@@ -595,20 +565,7 @@ activations(x[i]) -> Curves
 
   function renderShapesTab(data) {
     const funcs = data.funcs || [];
-    const doms = data.domains || {};
-
-    let html = '<div class="info-card"><h4>File-Scoped Indices</h4><div class="kv-grid">';
-    const axKeys = Object.keys(doms).sort();
-    if (axKeys.length === 0) {
-      html += '<span class="muted">No index declarations in buffer.</span>';
-    } else {
-      for (const ax of axKeys) {
-        const d = doms[ax];
-        html += `<div class="kv-row"><span class="tok-ax${hashColorIdx(ax)}">${escHtml(ax)}</span><span class="tok-dom">${escHtml(d)}</span></div>`;
-      }
-    }
-    html += '</div></div>';
-
+    let html = '';
     for (const f of funcs) {
       html += `<div class="info-card"><h4>${escHtml(f.name)}(${escHtml((f.params || []).join(', '))}) → ${escHtml(f.return)}</h4>`;
       const lkeys = Object.keys(f.locals || {}).sort();
@@ -675,7 +632,6 @@ activations(x[i]) -> Curves
       if (!data.ok) {
         showRunError(data.error || 'Compilation failed');
         if (data.mlir) renderMLIR(data.mlir, data.mlirStats);
-        if (data.adCode) renderAD(data.adCode, payload.gradWrt);
         return;
       }
 
@@ -684,7 +640,7 @@ activations(x[i]) -> Curves
         ? `<span class="t-badge cached" title="Reused compiled PJRT executable from cache">XLA cached</span>`
         : `<span class="t-badge" title="OpenXLA PJRT CPU compile time">XLA ${data.compileXlaMs.toFixed(1)}ms</span>`;
       elTimings.innerHTML =
-        `<span class="t-badge" title="Go check + AD + StableHLO emit">Go ${data.compileGoMs.toFixed(1)}ms</span>` +
+        `<span class="t-badge" title="Check, differentiate and emit StableHLO">Go ${data.compileGoMs.toFixed(1)}ms</span>` +
         xlaBadge +
         `<span class="t-badge fast" title="PJRT native CPU execution time">Exec ${data.execMs.toFixed(2)}ms</span>`;
 
@@ -704,20 +660,11 @@ activations(x[i]) -> Curves
 
       // Update inspector tabs
       renderMLIR(data.mlir || '', data.mlirStats);
-      if (data.adCode) {
-        renderAD(data.adCode, payload.gradWrt || 'expanded');
-      } else {
-        elAdSubtitle.textContent = 'Run with AD grad enabled or click Generate AD.';
-        elAdCode.textContent = '';
-      }
       if (data.diagramGraph) {
         state.diagData = { graph: data.diagramGraph, ascii: data.diagramAscii || '' };
         renderDiagram();
       }
       if (elSchedDefault) elSchedDefault.textContent = data.defaultSchedule || '';
-      if (elSchedNotes) {
-        elSchedNotes.textContent = (data.notes && data.notes.length) ? data.notes.join('\n') : 'None.';
-      }
     } catch (err) {
       showRunError('Request failed: ' + err.message);
     } finally {
@@ -847,8 +794,7 @@ activations(x[i]) -> Curves
 
     const axisLabel = (i) => {
       const a = (t.axes && t.axes[i]) || `d${i}`;
-      const dom = t.domains && t.domains[i] ? `:${t.domains[i]}` : '';
-      return `${a}${dom} (${t.dims[i]})`;
+      return `${a} (${t.dims[i]})`;
     };
 
     // Y and X axis pickers
@@ -898,10 +844,9 @@ activations(x[i]) -> Curves
       const wrap = document.createElement('span');
       wrap.className = 'slice-ctrl';
       const ax = (t.axes && t.axes[i]) || `d${i}`;
-      const dom = t.domains && t.domains[i] ? ` (${t.domains[i]})` : '';
       const lbl = document.createElement('span');
       lbl.className = `tok-ax${hashColorIdx(ax)}`;
-      lbl.textContent = `${ax}${dom}`;
+      lbl.textContent = `${ax}`;
 
       const rng = document.createElement('input');
       rng.type = 'range';
@@ -1049,8 +994,7 @@ activations(x[i]) -> Curves
     // Render stats bar
     const axesDesc = (t.axes || [])
       .map((a, i) => {
-        const dom = t.domains && t.domains[i] ? `:${t.domains[i]}` : '';
-        return `${a}${dom}=${t.dims[i]}`;
+        return `${a}=${t.dims[i]}`;
       })
       .join(' · ');
     elStatsBar.innerHTML =
@@ -1059,7 +1003,8 @@ activations(x[i]) -> Curves
       `<span class="stat-kv"><span class="stat-k">min</span><span class="stat-v">${fmtNum(t.min)}</span></span>` +
       `<span class="stat-kv"><span class="stat-k">max</span><span class="stat-v">${fmtNum(t.max)}</span></span>` +
       `<span class="stat-kv"><span class="stat-k">mean</span><span class="stat-v">${fmtNum(t.mean)}</span></span>` +
-      `<span class="stat-kv"><span class="stat-k">std</span><span class="stat-v">${fmtNum(t.std)}</span></span>`;
+      `<span class="stat-kv"><span class="stat-k">std</span><span class="stat-v">${fmtNum(t.std)}</span></span>` +
+      (t.bad ? `<span class="stat-kv"><span class="stat-k">not finite</span><span class="stat-v" style="color:var(--red)">${t.bad}</span></span>` : '');
 
     const nd = (t.dims || []).length;
     let mode = state.plotMode;
@@ -1142,8 +1087,6 @@ activations(x[i]) -> Curves
       const sl = extract2DSlice(t);
       data = sl.grid;
       xLabel = `${t.axes[sl.ay] || 'y'}×${t.axes[sl.ax] || 'x'} (${data.length})`;
-    } else if (t.domains && t.domains[0]) {
-      xLabel = `${xLabel} : ${t.domains[0]}`;
     }
 
     const pad = { l: 64, r: 24, t: 24, b: 42 };
@@ -1308,8 +1251,6 @@ activations(x[i]) -> Curves
     // Axis Labels & Ticks
     const yName = (t.axes && t.axes[ay]) || 'y';
     const xName = (t.axes && t.axes[ax]) || 'x';
-    const yDom = t.domains && t.domains[ay] ? ` : ${t.domains[ay]}` : '';
-    const xDom = t.domains && t.domains[ax] ? ` : ${t.domains[ax]}` : '';
 
     ctx.font = '11px ui-monospace, Menlo, monospace';
     ctx.fillStyle = '#8b97b3';
@@ -1318,7 +1259,7 @@ activations(x[i]) -> Curves
     ctx.fillText('0', ox, oy + drawH + 6);
     ctx.fillText(String(W - 1), ox + drawW, oy + drawH + 6);
     ctx.fillStyle = '#73daca';
-    ctx.fillText(`${xName}${xDom} (${W})`, ox + drawW / 2, oy + drawH + 20);
+    ctx.fillText(`${xName} (${W})`, ox + drawW / 2, oy + drawH + 20);
 
     ctx.fillStyle = '#8b97b3';
     ctx.textAlign = 'right';
@@ -1331,7 +1272,7 @@ activations(x[i]) -> Curves
     ctx.rotate(-Math.PI / 2);
     ctx.fillStyle = '#e0af68';
     ctx.textAlign = 'center';
-    ctx.fillText(`${yName}${yDom} (${H})`, 0, 0);
+    ctx.fillText(`${yName} (${H})`, 0, 0);
     ctx.restore();
 
     // Vertical Colorbar
@@ -1694,13 +1635,7 @@ activations(x[i]) -> Curves
     elDiagContent.innerHTML = `<div class="diagram-svg-wrap"><svg width="${maxRowW}" height="${svgH}" viewBox="0 0 ${maxRowW} ${svgH}">${edgesSvg}${nodesSvg}</svg></div>`;
   }
 
-  // ---- AD & MLIR Renderers ----
-  function renderAD(code, wrt) {
-    elAdSubtitle.textContent = wrt ? `Generated Tensy AD (wrt ${wrt}${elRemat.checked ? ', --remat' : ', residual-saving'})` : 'Generated Tensy AD';
-    const knownAxes = new Set(Object.keys((state.checkData && state.checkData.domains) || {}));
-    elAdCode.innerHTML = highlightTensy(code, new Set(), knownAxes);
-  }
-
+  // ---- StableHLO ----
   function renderMLIR(mlir, stats) {
     elMlirCode.textContent = mlir;
     if (!stats) {
@@ -1850,23 +1785,6 @@ activations(x[i]) -> Curves
   });
   $('diag-refresh-btn').addEventListener('click', fetchDiagram);
 
-  // Generate AD on demand
-  $('ad-gen-btn').addEventListener('click', async () => {
-    const wrt = elGrad.value || (elGrad.options[1] && elGrad.options[1].value) || '';
-    const resp = await fetch('/api/ad', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: elEditor.value, fn: elFn.value, wrt, expand: !wrt, remat: elRemat.checked }),
-    });
-    const data = await resp.json();
-    if (data.error) {
-      elAdCode.textContent = 'AD error: ' + data.error;
-    } else {
-      renderAD(data.code, wrt || 'expanded');
-    }
-  });
-
-  $('ad-copy-btn').addEventListener('click', () => navigator.clipboard?.writeText(elAdCode.textContent || ''));
   $('mlir-copy-btn').addEventListener('click', () => navigator.clipboard?.writeText(elMlirCode.textContent || ''));
   $('sched-use-default-btn')?.addEventListener('click', () => {
     if (elSchedEditor && elSchedDefault) elSchedEditor.value = elSchedDefault.textContent || '';

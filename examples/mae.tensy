@@ -1,0 +1,45 @@
+# 3D masked autoencoder from ssl-lejepa/lib/models/mae.py.
+# Uses stdlib.tensy and vit3d.tensy. The host supplies a clean crop, its
+# augmentation, and a random permutation per sample split into visible
+# and hidden patch IDs (normally 25% visible, 75% hidden).
+
+# Encoder width dim and decoder width dim' can differ. Each hidden
+# patch has v = ch * pz * py * px prediction targets.
+type MaeW
+    enc        : EncW
+    proj       : [dim dim']float
+    bias mask  : [dim']float
+    blocks     : [l']BlockW
+    gain shift : [dim']float
+    head       : [dim' v]float
+    out        : [v]float
+
+# Normalizes each clean patch with its sample variance, as in torch.var.
+mae_target(patch[v ...])
+    centered = patch - mean{v} patch
+    centered / sqrt((sum{v} centered^2) / (|v| - 1) + 1e-6)
+
+mae(w : MaeW, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok, hidden : [b masked]&tok)
+    # Only visible tokens enter the encoder.
+    patches = patchembed(view, w.enc.wp, w.enc.bp)
+    pos     = for gz gy gx. sincos{→ dim}(gz, gy, gx)
+    tokens  = (patches + pos){tok=(gz gy gx)}
+    assert |seen| + |masked| == |tok|
+    encoded = for l with x = tokens[tok=visible]
+        block{seen dim}(x, w.enc.bl[l=l])
+    latent = layernorm{dim}(encoded, w.enc.gn, w.enc.bn, 1e-5)
+
+    # Keep the shuffled order. Each token carries its original 3D position.
+    projected = latent *dim w.proj + w.bias
+    decpos    = (for gz gy gx. sincos{→ dim'}(gz, gy, gx)){tok=(gz gy gx)}
+    known     = projected + decpos[tok=visible]
+    missing   = w.mask + decpos[tok=hidden]
+    decoded = for l' with x = concat{seen masked → tok'}(known, missing)
+        block{tok' dim'}(x, w.blocks[l'=l'])
+
+    # Predict and score only the hidden patches, in the same order.
+    tail   = for masked. decoded[tok'=|seen| + masked]
+    pred   = layernorm{dim'}(tail, w.gain, w.shift, 1e-5) *dim' w.head + w.out
+    grid   = clean{(gz pz)=vz (gy py)=vy (gx px)=vx}
+    target = grid{tok=(gz gy gx) v=(ch pz py px)}
+    mean{b masked v} (pred - mae_target(target[tok=hidden]))^2

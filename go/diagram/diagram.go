@@ -1,528 +1,295 @@
+// Package diagram draws a function as a graph of tensors, whose edges are indices.
 package diagram
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
-	"tensy/check"
+	"tensy/compile"
 	"tensy/syntax"
 )
 
-// Node represents a tensor or operation vertex in a Penrose contraction graph.
 type Node struct {
 	ID    string
 	Label string
-	Kind  string // "input", "param", "op", "contract", "reduce", "call", "out"
+	Kind  string // input, param, op, contract, reduce, call or out
 	Axes  []string
 }
 
-// Edge represents a tensor leg (carrying named axes) between two nodes.
 type Edge struct {
-	From       string
-	To         string
+	From, To   string
 	Axes       []string
-	Contracted []string // subset of Axes contracted at the destination (if any)
-	Kind       string   // "data", "contract", "index"
+	Contracted []string // the axes summed over at To
+	Kind       string   // data, contract or index
 }
 
-// Graph is a Penrose-style tensor network extracted from a checked Tensy function.
 type Graph struct {
-	FuncName string
-	Nodes    []Node
-	Edges    []Edge
-	Domains  map[string]string // axis -> domain name (for Rainbow-Array coloring)
+	Func  string
+	Nodes []Node
+	Edges []Edge
 }
 
-// Build extracts a tensor contraction graph for `fnName` from a checked Analysis.
-func Build(an *check.Analysis, fnName string) (*Graph, error) {
-	fi, ok := an.Funcs[fnName]
-	if !ok {
-		return nil, fmt.Errorf("unknown function %q", fnName)
-	}
-	g := &Graph{
-		FuncName: fnName,
-		Domains:  map[string]string{},
-	}
-	for a, d := range an.Domains {
-		g.Domains[a] = d
-	}
-	if fd := an.DomainsByFile[fi.Path]; fd != nil {
-		for a, d := range fd {
-			g.Domains[a] = d
+// builder walks the body of one function. at maps names, and fields such as p.w, to nodes.
+type builder struct {
+	*Graph
+	report  *compile.Report
+	records map[string]bool
+	at      map[string]string
+	axes    map[string][]string
+}
+
+// Build draws a function of checked files.
+func Build(files []*syntax.File, report *compile.Report, name string) (*Graph, error) {
+	b := &builder{&Graph{Func: name}, report, map[string]bool{}, map[string]string{}, map[string][]string{}}
+	var fn *syntax.Func
+	for _, f := range files {
+		for _, r := range f.Records {
+			b.records[r.ID] = true
+		}
+		for _, g := range f.Funcs {
+			if g.ID == name {
+				fn = g
+			}
 		}
 	}
-
-	var seq int
-	fresh := func(pfx string) string {
-		seq++
-		return fmt.Sprintf("%s%d", pfx, seq)
+	if fn == nil {
+		return nil, fmt.Errorf("there is no function '%s'", name)
 	}
-
-	nodeByVar := map[string]string{}
-	nodeAxes := map[string][]string{}
-	paramFields := map[string]string{} // "p.w" -> nodeID
-
-	// Register parameters as input/param nodes.
-	for i, p := range fi.Node.Params {
-		ps := fi.ParamShapes[i]
-		kind := "input"
-		if _, isStruct := an.Types[ps.Elem]; isStruct {
-			kind = "param"
+	for _, p := range fn.Params {
+		kind, label, axes := "input", p.ID, []string(nil)
+		if t := p.Type; t != nil {
+			axes = indices(t.String())
+			if b.records[t.Elem] {
+				kind, label = "param", p.ID+" : "+t.Elem
+			}
 		}
-		id := fresh("in_")
-		lbl := p.Name
-		if len(ps.Axes) > 0 {
-			lbl = fmt.Sprintf("%s [%s]", p.Name, strings.Join(ps.Axes, " "))
-		} else if kind == "param" {
-			lbl = fmt.Sprintf("%s : %s", p.Name, ps.Elem)
-		}
-		g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: kind, Axes: append([]string{}, ps.Axes...)})
-		nodeByVar[p.Name] = id
-		nodeAxes[id] = append([]string{}, ps.Axes...)
+		b.at[p.ID] = b.node(label, kind, axes)
 	}
+	last := b.block(fn.Body)
+	out := b.node("OUT", "out", b.axes[last])
+	b.edge(last, out, nil, "data")
+	// Drop parameters that only appear through their fields.
+	b.Nodes = slices.DeleteFunc(b.Nodes, func(n Node) bool {
+		return !slices.ContainsFunc(b.Edges, func(e Edge) bool { return e.From == n.ID || e.To == n.ID })
+	})
+	return b.Graph, nil
+}
 
-	shapeAxes := func(e syntax.Expr) []string {
-		if sh := an.ExprShapes[e]; sh != nil {
-			return append([]string{}, sh.Axes...)
-		}
+// indices reads the names in a type such as [b p]float.
+func indices(typ string) []string {
+	if !strings.HasPrefix(typ, "[") {
 		return nil
 	}
-
-	var walkExpr func(e syntax.Expr, nameHint string) string
-	walkExpr = func(e syntax.Expr, nameHint string) string {
-		if e == nil {
-			return ""
-		}
-		ax := shapeAxes(e)
-		switch v := e.(type) {
-		case *syntax.Name:
-			if id, ok := nodeByVar[v.ID]; ok {
-				return id
-			}
-			// Axis coordinate or scalar constant: keep lightweight
-			id := fresh("c_")
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: v.ID, Kind: "input", Axes: ax})
-			nodeAxes[id] = ax
-			return id
-		case *syntax.Num:
-			id := fresh("lit_")
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: v.Text, Kind: "input", Axes: nil})
-			return id
-		case *syntax.MemberExpr:
-			// Collapse chained struct field accesses like `p.at.w` into a single parameter tensor node!
-			if chain, isStructPath := memberChain(v); isStructPath {
-				if id, ok := paramFields[chain]; ok {
-					return id
-				}
-				root := strings.SplitN(chain, ".", 2)[0]
-				if _, ok := nodeByVar[root]; ok {
-					if sh := an.ExprShapes[v.Obj]; sh != nil {
-						if _, isStruct := an.Types[sh.Elem]; isStruct {
-							id := fresh("w_")
-							lbl := chain
-							if len(ax) > 0 {
-								lbl = fmt.Sprintf("%s [%s]", chain, strings.Join(ax, " "))
-							}
-							g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "param", Axes: ax})
-							paramFields[chain] = id
-							nodeAxes[id] = ax
-							return id
-						}
-					}
-				}
-			}
-			// Member-set projection like `z.q`, `z.k`, `z.v`
-			src := walkExpr(v.Obj, "")
-			id := fresh("m_")
-			lbl := "." + v.Attr
-			if nameHint != "" {
-				lbl = nameHint + " = ." + v.Attr
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "op", Axes: ax})
-			nodeAxes[id] = ax
-			g.Edges = append(g.Edges, Edge{From: src, To: id, Axes: nodeAxes[src], Kind: "data"})
-			return id
-		case *syntax.Contract:
-			lID := walkExpr(v.Left, "")
-			rID := walkExpr(v.Right, "")
-			id := fresh("dot_")
-			opStr := "*" + strings.Join(v.Axes, " ")
-			if len(v.Axes) > 1 {
-				opStr = "*{" + strings.Join(v.Axes, " ") + "}"
-			}
-			lbl := opStr
-			if nameHint != "" {
-				lbl = nameHint + " : " + opStr
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "contract", Axes: ax})
-			nodeAxes[id] = ax
-			g.Edges = append(g.Edges, Edge{From: lID, To: id, Axes: nodeAxes[lID], Contracted: append([]string{}, v.Axes...), Kind: "contract"})
-			g.Edges = append(g.Edges, Edge{From: rID, To: id, Axes: nodeAxes[rID], Contracted: append([]string{}, v.Axes...), Kind: "contract"})
-			return id
-		case *syntax.ReduceExpr:
-			bID := walkExpr(v.Body, "")
-			id := fresh("red_")
-			var rAxes []string
-			for _, d := range v.Dims {
-				rAxes = append(rAxes, d.Expand()...)
-			}
-			opStr := fmt.Sprintf("%s{%s}", v.Op, strings.Join(rAxes, " "))
-			lbl := opStr
-			if nameHint != "" {
-				lbl = nameHint + " : " + opStr
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "reduce", Axes: ax})
-			nodeAxes[id] = ax
-			g.Edges = append(g.Edges, Edge{From: bID, To: id, Axes: nodeAxes[bID], Contracted: rAxes, Kind: "contract"})
-			return id
-		case *syntax.CallExpr:
-			fname := calleeLabel(v.Callee)
-			argIDs := make([]string, len(v.Args))
-			for i, a := range v.Args {
-				argIDs[i] = walkExpr(a, "")
-			}
-			id := fresh("call_")
-			lbl := fname
-			if nameHint != "" {
-				lbl = nameHint + " = " + fname
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "call", Axes: ax})
-			nodeAxes[id] = ax
-			for _, aid := range argIDs {
-				if aid != "" {
-					g.Edges = append(g.Edges, Edge{From: aid, To: id, Axes: nodeAxes[aid], Kind: "data"})
-				}
-			}
-			return id
-		case *syntax.Binary:
-			lID := walkExpr(v.Left, "")
-			rID := walkExpr(v.Right, "")
-			id := fresh("bin_")
-			lbl := v.Op
-			if nameHint != "" {
-				lbl = nameHint + " (" + v.Op + ")"
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "op", Axes: ax})
-			nodeAxes[id] = ax
-			g.Edges = append(g.Edges, Edge{From: lID, To: id, Axes: nodeAxes[lID], Kind: "data"})
-			g.Edges = append(g.Edges, Edge{From: rID, To: id, Axes: nodeAxes[rID], Kind: "data"})
-			return id
-		case *syntax.Unary:
-			oID := walkExpr(v.Operand, "")
-			id := fresh("un_")
-			lbl := v.Op
-			if nameHint != "" {
-				lbl = nameHint + " (" + v.Op + ")"
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "op", Axes: ax})
-			nodeAxes[id] = ax
-			g.Edges = append(g.Edges, Edge{From: oID, To: id, Axes: nodeAxes[oID], Kind: "data"})
-			return id
-		case *syntax.IfExpr:
-			cID := walkExpr(v.Cond, "")
-			tID := walkExpr(v.ThenExpr, "")
-			eID := walkExpr(v.ElseExpr, "")
-			id := fresh("if_")
-			lbl := "select"
-			if nameHint != "" {
-				lbl = nameHint + " (if)"
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "op", Axes: ax})
-			nodeAxes[id] = ax
-			g.Edges = append(g.Edges, Edge{From: cID, To: id, Axes: nodeAxes[cID], Kind: "index"})
-			g.Edges = append(g.Edges, Edge{From: tID, To: id, Axes: nodeAxes[tID], Kind: "data"})
-			g.Edges = append(g.Edges, Edge{From: eID, To: id, Axes: nodeAxes[eID], Kind: "data"})
-			return id
-		case *syntax.IndexExpr:
-			tID := walkExpr(v.Tensor, "")
-			var idxIDs []string
-			var idxLabels []string
-			for _, it := range v.Items {
-				if it.Target != nil {
-					idxLabels = append(idxLabels, strings.Join(it.Target.Expand(), " "))
-					idxIDs = append(idxIDs, walkExpr(it.Expr, ""))
-				} else {
-					idxLabels = append(idxLabels, "slice")
-				}
-			}
-			id := fresh("idx_")
-			lbl := "gather[" + strings.Join(idxLabels, ",") + "]"
-			if nameHint != "" {
-				lbl = nameHint + " : " + lbl
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "op", Axes: ax})
-			nodeAxes[id] = ax
-			g.Edges = append(g.Edges, Edge{From: tID, To: id, Axes: nodeAxes[tID], Kind: "data"})
-			for _, iid := range idxIDs {
-				g.Edges = append(g.Edges, Edge{From: iid, To: id, Axes: nodeAxes[iid], Kind: "index"})
-			}
-			return id
-		case *syntax.AxisOp:
-			tID := walkExpr(v.Tensor, "")
-			id := fresh("ax_")
-			var ops []string
-			for _, item := range v.Ops {
-				ops = append(ops, strings.Join(item.Target.Expand(), " ")+"="+strings.Join(item.Source.Expand(), " "))
-			}
-			lbl := "{" + strings.Join(ops, " ") + "}"
-			if nameHint != "" {
-				lbl = nameHint + " " + lbl
-			}
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: lbl, Kind: "op", Axes: ax})
-			nodeAxes[id] = ax
-			g.Edges = append(g.Edges, Edge{From: tID, To: id, Axes: nodeAxes[tID], Kind: "data"})
-			return id
-		default:
-			id := fresh("x_")
-			g.Nodes = append(g.Nodes, Node{ID: id, Label: nameHint, Kind: "op", Axes: ax})
-			nodeAxes[id] = ax
-			return id
-		}
-	}
-
-	var lastID string
-	for _, st := range fi.Node.Body {
-		switch s := st.(type) {
-		case *syntax.AssignStmt:
-			nm := targetName(s.Target)
-			id := walkExpr(s.Value, nm)
-			if nm != "" && id != "" {
-				nodeByVar[nm] = id
-			}
-			lastID = id
-		case *syntax.ExprStmt:
-			lastID = walkExpr(s.Expr, "")
-		}
-	}
-
-	// Remove unused top-level struct param placeholders if their fields were broken out directly.
-	used := map[string]bool{}
-	for _, ed := range g.Edges {
-		used[ed.From] = true
-		used[ed.To] = true
-	}
-	if lastID != "" {
-		used[lastID] = true
-		outAxes := nodeAxes[lastID]
-		if fi.ReturnShape != nil && len(fi.ReturnShape.Axes) > 0 {
-			outAxes = fi.ReturnShape.Axes
-		}
-		outID := "out"
-		outLbl := "OUT"
-		if len(outAxes) > 0 {
-			outLbl = fmt.Sprintf("OUT [%s]", strings.Join(outAxes, " "))
-		}
-		g.Nodes = append(g.Nodes, Node{ID: outID, Label: outLbl, Kind: "out", Axes: outAxes})
-		g.Edges = append(g.Edges, Edge{From: lastID, To: outID, Axes: outAxes, Kind: "data"})
-		used[outID] = true
-	}
-	var kept []Node
-	for _, n := range g.Nodes {
-		if used[n.ID] {
-			kept = append(kept, n)
-		}
-	}
-	g.Nodes = kept
-	return g, nil
+	inside, _, _ := strings.Cut(typ[1:], "]")
+	return strings.Fields(inside)
 }
 
-func memberChain(e *syntax.MemberExpr) (string, bool) {
-	switch obj := e.Obj.(type) {
-	case *syntax.Name:
-		return obj.ID + "." + e.Attr, true
-	case *syntax.MemberExpr:
-		if p, ok := memberChain(obj); ok {
-			return p + "." + e.Attr, true
-		}
-	}
-	return "", false
+func (b *builder) node(label, kind string, axes []string) string {
+	id := fmt.Sprintf("n%d", len(b.Nodes))
+	b.Nodes = append(b.Nodes, Node{id, label, kind, axes})
+	b.axes[id] = axes
+	return id
 }
 
-func targetName(e syntax.Expr) string {
-	switch v := e.(type) {
+func (b *builder) edge(from, to string, over []string, kind string) {
+	b.Edges = append(b.Edges, Edge{from, to, b.axes[from], over, kind})
+}
+
+func (b *builder) block(body *syntax.Block) string {
+	outside := maps.Clone(b.at)
+	defer func() { b.at = outside }()
+	for _, st := range body.Stmts {
+		if a, ok := st.(*syntax.Assign); ok {
+			var names []string
+			for _, t := range a.Targets {
+				names = append(names, t.ID)
+			}
+			id := b.expr(a.Value, strings.Join(names, ", ")+" = ")
+			for _, n := range names {
+				b.at[n] = id
+			}
+		}
+	}
+	return b.expr(body.Result, "")
+}
+
+// expr draws an expression and returns its node. hint starts the label of a named value.
+func (b *builder) expr(e syntax.Expr, hint string) string {
+	axes := indices(b.report.Exprs[e])
+	add := func(label, kind string, over []string, from ...string) string {
+		id := b.node(hint+label, kind, axes)
+		for _, f := range from {
+			if over != nil {
+				b.edge(f, id, over, "contract")
+			} else {
+				b.edge(f, id, nil, "data")
+			}
+		}
+		return id
+	}
+	one := func(x syntax.Expr) string { return b.expr(x, "") }
+	switch e := e.(type) {
 	case *syntax.Name:
-		return v.ID
-	case *syntax.IndexExpr:
-		if nm, ok := v.Tensor.(*syntax.Name); ok {
-			return nm.ID
+		if id, ok := b.at[e.ID]; ok {
+			return id
+		}
+		return b.node(e.ID, "input", axes)
+	case *syntax.Num:
+		return b.node(e.Text, "input", nil)
+	case *syntax.Len:
+		return b.node("|"+e.Index+"|", "input", nil)
+	case *syntax.Field:
+		if path := chain(e); path != "" {
+			if b.at[path] == "" {
+				b.at[path] = b.node(path, "param", axes)
+			}
+			return b.at[path]
+		}
+		return add("."+e.Name, "op", nil, one(e.X))
+	case *syntax.Contract:
+		return add("*{"+strings.Join(e.Over, " ")+"}", "contract", e.Over, one(e.L), one(e.R))
+	case *syntax.Reduce:
+		return add(e.Op+"{"+strings.Join(e.Over, " ")+"}", "reduce", e.Over, one(e.X))
+	case *syntax.Unary:
+		return add(e.Op, "op", nil, one(e.X))
+	case *syntax.Binary:
+		return add(e.Op, "op", nil, one(e.L), one(e.R))
+	case *syntax.If:
+		id := add("if", "op", nil, one(e.Then), one(e.Else))
+		b.edge(one(e.Cond), id, nil, "index")
+		return id
+	case *syntax.Gather:
+		id := add("read", "op", nil, one(e.X))
+		for _, it := range e.Items {
+			b.edge(one(it.X), id, []string{it.Index}, "index")
+		}
+		return id
+	case *syntax.Rename:
+		var items []string
+		for _, it := range e.Items {
+			items = append(items, strings.Join(it.New, " ")+"="+strings.Join(it.Old, " "))
+		}
+		return add("{"+strings.Join(items, ", ")+"}", "op", nil, one(e.X))
+	case *syntax.For:
+		return add("for "+strings.Join(e.Over, " "), "op", nil, b.block(e.Body))
+	case *syntax.Loop:
+		word := map[bool]string{false: "for ", true: "scan "}[e.Scan]
+		outside := maps.Clone(b.at)
+		for i, v := range e.Vars {
+			b.at[v.ID] = b.expr(e.Init[i], v.ID+" = ")
+		}
+		id := add(word+e.Over, "op", nil, b.block(e.Body))
+		b.at = outside
+		return id
+	case *syntax.Tuple:
+		var from []string
+		for _, x := range e.Items {
+			from = append(from, one(x))
+		}
+		return add("( , )", "op", nil, from...)
+	case *syntax.Call:
+		var from []string
+		for _, x := range e.Args {
+			from = append(from, one(x))
+		}
+		label := e.Fn.ID
+		if e.Grad != "" {
+			label = e.Grad + "{" + e.Wrt.ID + "}(" + label + ")"
+		}
+		return add(label, "call", nil, from...)
+	}
+	return add("?", "op", nil)
+}
+
+// chain writes p.a.w for fields of a name, and "" for fields of other values.
+func chain(e *syntax.Field) string {
+	switch x := e.X.(type) {
+	case *syntax.Name:
+		return x.ID + "." + e.Name
+	case *syntax.Field:
+		if at := chain(x); at != "" {
+			return at + "." + e.Name
 		}
 	}
 	return ""
 }
 
-func calleeLabel(e syntax.Expr) string {
-	switch v := e.(type) {
-	case *syntax.Name:
-		return v.ID
-	case *syntax.DimBind:
-		base := calleeLabel(v.Callee)
-		var parts []string
-		for _, d := range v.InDims {
-			parts = append(parts, strings.Join(d.Expand(), " "))
+func (e Edge) label() string {
+	var out []string
+	for _, a := range e.Axes {
+		if slices.Contains(e.Contracted, a) {
+			a = "*" + a
 		}
-		for _, nd := range v.NamedDims {
-			parts = append(parts, nd.Slot+"="+strings.Join(nd.Arg.Expand(), " "))
+		out = append(out, a)
+	}
+	return strings.Join(out, " ")
+}
+
+type look struct{ mermaid, shape, fill, stroke string }
+
+var looks = map[string]look{
+	"input":    {`(["%s"])`, "oval", "#e3f2fd", "#1565c0"},
+	"param":    {`(["%s"])`, "box", "#fff3e0", "#e65100"},
+	"contract": {`(("%s"))`, "circle", "#fce4ec", "#c2185b"},
+	"reduce":   {`(("%s"))`, "diamond", "#f3e5f5", "#7b1fa2"},
+	"call":     {`["%s"]`, "box", "#e8f5e9", "#2e7d32"},
+	"op":       {`["%s"]`, "box", "#f5f5f5", "#616161"},
+	"out":      {`(["%s"])`, "doubleoctagon", "#ede7f6", "#4527a0"},
+}
+
+// Mermaid writes a flowchart.
+func (g *Graph) Mermaid() string {
+	out := "flowchart LR\n"
+	for _, n := range g.Nodes {
+		out += "  " + n.ID + fmt.Sprintf(looks[n.Kind].mermaid, n.Label) + ":::" + n.Kind + "\n"
+	}
+	for _, e := range g.Edges {
+		arrow := map[string]string{"data": "-->", "contract": "==>", "index": "-.->"}[e.Kind]
+		if l := e.label(); l != "" {
+			arrow += `|"` + l + `"|`
 		}
-		if v.HasArrow {
-			var outs []string
-			for _, d := range v.OutDims {
-				outs = append(outs, strings.Join(d.Expand(), " "))
+		out += fmt.Sprintf("  %s %s %s\n", e.From, arrow, e.To)
+	}
+	for _, k := range slices.Sorted(maps.Keys(looks)) {
+		out += fmt.Sprintf("  classDef %s fill:%s,stroke:%s,color:#212121\n", k, looks[k].fill, looks[k].stroke)
+	}
+	return out
+}
+
+var colors = []string{"#1565c0", "#c62828", "#2e7d32", "#ef6c00", "#6a1b9a", "#00838f", "#ad1457", "#4e342e", "#283593", "#558b2f"}
+
+// DOT writes a Graphviz graph in which each index has its own color.
+func (g *Graph) DOT() string {
+	out := fmt.Sprintf("digraph %q {\n  rankdir=LR;\n  node [fontname=Helvetica, style=filled];\n  edge [fontname=Helvetica, fontsize=10];\n", g.Func)
+	for _, n := range g.Nodes {
+		out += fmt.Sprintf("  %s [label=%q, shape=%s, fillcolor=%q];\n", n.ID, n.Label, looks[n.Kind].shape, looks[n.Kind].fill)
+	}
+	for _, e := range g.Edges {
+		color, style := "#455a64", map[string]string{"data": "solid", "contract": "bold", "index": "dashed"}[e.Kind]
+		if axes := append(slices.Clone(e.Contracted), e.Axes...); len(axes) > 0 {
+			sum := 0
+			for _, r := range axes[0] {
+				sum = 31*sum + int(r)
 			}
-			return fmt.Sprintf("%s{%s -> %s}", base, strings.Join(parts, " "), strings.Join(outs, " "))
+			color = colors[uint(sum)%uint(len(colors))]
 		}
-		return fmt.Sprintf("%s{%s}", base, strings.Join(parts, " "))
+		out += fmt.Sprintf("  %s -> %s [label=%q, color=%q, style=%s];\n", e.From, e.To, e.label(), color, style)
 	}
-	return "fn"
+	return out + "}\n"
 }
 
-func fmtEdgeAxes(e Edge) string {
-	if len(e.Axes) == 0 {
-		return ""
-	}
-	cset := map[string]bool{}
-	for _, a := range e.Contracted {
-		cset[a] = true
-	}
-	parts := make([]string, len(e.Axes))
-	for i, a := range e.Axes {
-		if cset[a] {
-			parts[i] = "*" + a
-		} else {
-			parts[i] = a
-		}
-	}
-	return "[" + strings.Join(parts, " ") + "]"
-}
-
-// RenderMermaid emits a Mermaid `flowchart LR` diagram with Penrose legs & role colors.
-func (g *Graph) RenderMermaid() string {
-	var b strings.Builder
-	b.WriteString("flowchart LR\n")
+// ASCII lists the edges for a terminal.
+func (g *Graph) ASCII() string {
+	labels := map[string]string{}
 	for _, n := range g.Nodes {
-		lbl := strings.ReplaceAll(n.Label, `"`, `'`)
-		switch n.Kind {
-		case "input", "param":
-			b.WriteString(fmt.Sprintf("  %s([\"%s\"]):::%s\n", n.ID, lbl, n.Kind))
-		case "contract", "reduce":
-			b.WriteString(fmt.Sprintf("  %s((\"%s\")):::%s\n", n.ID, lbl, n.Kind))
-		case "out":
-			b.WriteString(fmt.Sprintf("  %s([\"%s\"]):::out\n", n.ID, lbl))
-		default:
-			b.WriteString(fmt.Sprintf("  %s[\"%s\"]:::%s\n", n.ID, lbl, n.Kind))
-		}
+		labels[n.ID] = n.Label
 	}
+	out := g.Func + "\n"
 	for _, e := range g.Edges {
-		lbl := fmtEdgeAxes(e)
-		arrow := "-->"
-		if e.Kind == "contract" {
-			arrow = "==>"
-		} else if e.Kind == "index" {
-			arrow = "-.->"
-		}
-		if lbl != "" {
-			b.WriteString(fmt.Sprintf("  %s %s|\"%s\"| %s\n", e.From, arrow, lbl, e.To))
-		} else {
-			b.WriteString(fmt.Sprintf("  %s %s %s\n", e.From, arrow, e.To))
-		}
+		line := map[string]string{"data": "──", "contract": "══", "index": "··"}[e.Kind]
+		out += fmt.Sprintf("  %-24s %s %-18s %s> %s\n", labels[e.From], line, "["+e.label()+"]", line, labels[e.To])
 	}
-	b.WriteString("  classDef input fill:#e3f2fd,stroke:#1565c0,color:#0d47a1\n")
-	b.WriteString("  classDef param fill:#fff3e0,stroke:#e65100,color:#bf360c\n")
-	b.WriteString("  classDef contract fill:#fce4ec,stroke:#c2185b,color:#880e4f\n")
-	b.WriteString("  classDef reduce fill:#f3e5f5,stroke:#7b1fa2,color:#4a148c\n")
-	b.WriteString("  classDef call fill:#e8f5e9,stroke:#2e7d32,color:#1b5e20\n")
-	b.WriteString("  classDef op fill:#f5f5f5,stroke:#616161,color:#212121\n")
-	b.WriteString("  classDef out fill:#ede7f6,stroke:#4527a0,color:#311b92,stroke-width:2px\n")
-	return b.String()
-}
-
-var rainbowPalette = []string{
-	"#1565c0", "#c62828", "#2e7d32", "#ef6c00", "#6a1b9a",
-	"#00838f", "#ad1457", "#4e342e", "#283593", "#558b2f",
-}
-
-func (g *Graph) domainColor(axis string) string {
-	key := axis
-	if d, ok := g.Domains[axis]; ok && d != "" {
-		key = d
-	}
-	h := 0
-	for _, r := range key {
-		h = h*31 + int(r)
-	}
-	if h < 0 {
-		h = -h
-	}
-	return rainbowPalette[h%len(rainbowPalette)]
-}
-
-// RenderDOT emits a Graphviz DOT graph with Rainbow-Array per-domain colored legs.
-func (g *Graph) RenderDOT() string {
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("digraph %s {\n  rankdir=LR;\n  node [fontname=\"Helvetica\"];\n  edge [fontname=\"Helvetica\", fontsize=10];\n", g.FuncName))
-	for _, n := range g.Nodes {
-		shape, fill := "box", "#f5f5f5"
-		switch n.Kind {
-		case "input":
-			shape, fill = "oval", "#e3f2fd"
-		case "param":
-			shape, fill = "box", "#fff3e0"
-		case "contract":
-			shape, fill = "circle", "#fce4ec"
-		case "reduce":
-			shape, fill = "diamond", "#f3e5f5"
-		case "call":
-			shape, fill = "box", "#e8f5e9"
-		case "out":
-			shape, fill = "doubleoctagon", "#ede7f6"
-		}
-		lbl := strings.ReplaceAll(n.Label, `"`, `\"`)
-		b.WriteString(fmt.Sprintf("  %s [label=\"%s\", shape=%s, style=filled, fillcolor=\"%s\"];\n", n.ID, lbl, shape, fill))
-	}
-	for _, e := range g.Edges {
-		lbl := fmtEdgeAxes(e)
-		color := "#455a64"
-		if len(e.Contracted) > 0 {
-			color = g.domainColor(e.Contracted[0])
-		} else if len(e.Axes) > 0 {
-			color = g.domainColor(e.Axes[0])
-		}
-		style := "solid"
-		pen := "1.2"
-		if e.Kind == "contract" {
-			pen = "2.2"
-		} else if e.Kind == "index" {
-			style = "dashed"
-		}
-		b.WriteString(fmt.Sprintf("  %s -> %s [label=\"%s\", color=\"%s\", style=%s, penwidth=%s];\n",
-			e.From, e.To, lbl, color, style, pen))
-	}
-	b.WriteString("}\n")
-	return b.String()
-}
-
-// RenderASCII emits a compact terminal-friendly Penrose leg & contraction view.
-func (g *Graph) RenderASCII() string {
-	var b strings.Builder
-	byID := map[string]Node{}
-	for _, n := range g.Nodes {
-		byID[n.ID] = n
-	}
-	b.WriteString(fmt.Sprintf("Penrose tensor graph: %s\n", g.FuncName))
-	b.WriteString(strings.Repeat("-", 64) + "\n")
-	for _, e := range g.Edges {
-		src := byID[e.From]
-		dst := byID[e.To]
-		arrow := "──"
-		if e.Kind == "contract" {
-			arrow = "══"
-		} else if e.Kind == "index" {
-			arrow = "··"
-		}
-		lbl := fmtEdgeAxes(e)
-		if lbl == "" {
-			lbl = "()"
-		}
-		b.WriteString(fmt.Sprintf("  %-24s %s %-18s %s> %s\n", src.Label, arrow, lbl, arrow, dst.Label))
-	}
-	return b.String()
+	return out
 }

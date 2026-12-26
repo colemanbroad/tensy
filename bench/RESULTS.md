@@ -1,5 +1,9 @@
 # Tensy Benchmark Suite Results
 
+> **Historical.** This was written for the Python compiler, whose syntax had
+> features that Tensy no longer has. Its commands and programs run at commit
+> [`4855703c`](https://github.com/colemanbroad/tensy/tree/4855703c). See [the language](../docs/grammar.md) for the current rules.
+
 See the [numeric lengths benchmark run](NUMERIC_LENGTHS.md) for the current binder model and packed graph timings.
 
 Complete **Lines-of-Code (AST breakdown + Gradient LoC)** and **Performance (Compile Time + Runtime with error bars across parameter scales)** reference for Tensy.
@@ -25,7 +29,7 @@ AST-classified non-blank, non-comment code lines across all 14 benchmark models 
 | **unetr** | 94 | 10 | 0 | 47 | 2 | 9 | 26 | 1,953 | 66 / 46 | 94 / 35 |
 | **vit3d** | 91 | 19 | 0 | 33 | 0 | 9 | 30 | 1,620 | — | — |
 | **moe** | 31 | 0 | 0 | 3 | 0 | 4 | 24 | 661 | — | — |
-| **jem** | 172 | 18 | 0 | 50 | 12 | 17 | 75 | 3,787 | — | — |
+| **jem** | 172 | 18 | 0 | 50 | 12 | 17 | 75 | 3,789 | — | — |
 | **jem2**\* | 26 | 0 | 0 | 0\* | 0 | 2 | 24 | 1,156 | — | — |
 | **vae** | 24 | 0 | 0 | 11 | 0 | 4 | 9 | 512 | 16 / 12 | — |
 | **diffusion** | 32 | 2 | 0 | 8 | 2 | 4 | 16 | 651 | 28 / 21 | — |
@@ -35,7 +39,7 @@ AST-classified non-blank, non-comment code lines across all 14 benchmark models 
 | **dqn** | 26 | 0 | 0 | 0 | 3 | 2 | 21 | 626 | 27 / 21 | — |
 | **lsd** (3D) | 54 | 4 | 0 | 6 | 0 | 4 | 40 | 1,659 | — | — |
 | **All 14 models** | **764** | **70** | **0** | **220** | **23** | **85** | **366** | **17,827** | | |
-| *stdlib (shared)* | *99* | *0* | *0* | *0* | *0* | *23* | *76* | *2,263* | | |
+| *stdlib (shared)* | *99* | *0* | *0* | *0* | *0* | *23* | *76* | *2,301* | | |
 
 \*`jem2.tensy` shares `jem.tensy`'s index and `type` definitions (`68` lines) and needs `24` body lines vs `75`.  
 †`components_numpy.py` calls `scipy.ndimage.label` rather than implementing N-D label propagation.

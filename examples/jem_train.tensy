@@ -1,4 +1,5 @@
 # One JEM2 update. st counts completed updates.
+# Uses stdlib.tensy, vit3d.tensy, jem.tensy and jem2.tensy.
 type JemState
     w m v : JemW
     tw    : TeachW

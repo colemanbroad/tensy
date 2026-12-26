@@ -1,75 +1,50 @@
-# Gaussian Mixture Model fitted by Expectation-Maximization
-# (both diagonal and full-covariance versions).
+# Gaussian mixture fitted by expectation maximization, with diagonal or full covariance.
+# Uses stdlib.tensy: softmax, lse, cholesky, tril_solve.
 #
-# Uses stdlib.tensy: softmax, cholesky, tril_solve.
-# Matching index names align tensors automatically; `...` opts into broadcasting
-# across extra indices like samples `n` and components `k`.
-
-type Sample int
-type Component int
-type Feature int
-type Iter int
-
-n : Sample
-k : Component
-d d' : Feature
-i : Iter
-
-# Numerically stable log(sum_s exp(x)).
-logsumexp(x[s ...])
-    mx = max{s} x
-    mx + log(sum{s} exp(x - mx))
+# Samples n, components k, features d. `for n k.` pairs every sample with
+# every component, so the densities only mention d.
 
 # ---- diagonal covariance ----
 
-# Log-density log N(x | mu, diag(variance)) across feature index `d`.
-log_normal(x[d ...], mu[d ...], variance[d ...])
-    -0.5 * sum{d} (log(2 * pi * variance) + (x - mu)^2 / variance)
+log_normal(x[d], mu[d], variance[d]) = -0.5 * sum{d} (log(2 * pi * variance) + (x - mu)^2 / variance)
 
-# E-step: posterior responsibility P(component k | sample n).
-e_step(data[n d ...], mu[k d ...], variance[k d ...], weight[k ...])
-    softmax{k}(log(weight) + log_normal{d}(data, mu, variance))
+# Log of the joint probability of each sample and component.
+joint(data[n d], mu[k d], variance[k d], weight[k]) → [n k]
+    for n k. log(weight) + log_normal(data, mu, variance)
 
-# Total data log-likelihood under the diagonal mixture.
-log_likelihood(data[n d ...], mu[k d ...], variance[k d ...], weight[k ...])
-    sum{n} logsumexp{k}(log(weight) + log_normal{d}(data, mu, variance))
+log_likelihood(data[n d], mu[k d], variance[k d], weight[k])
+    sum{n} lse{k}(joint(data, mu, variance, weight))
 
-# Run |i| iterations of diagonal EM from (mu0, var0, weight0); return fitted means.
-em(data[n d], mu0[k d], var0[k d], weight0[k])
-    mu, variance, weight = for i with mu = mu0, variance = var0, weight = weight0
-        resp      = e_step(data, mu, variance, weight)               # [n k] E-step responsibilities
-        count     = sum{n} resp                                      # [k]   effective samples per component
-        mu'       = (sum{n} (resp * data)) / count                   # [k d] M-step means
-        variance' = (sum{n} (resp * (data - mu')^2)) / count + 1e-6  # [k d] M-step diagonal variances
-        weight'   = count / n                                        # [k]   M-step mixture weights
-        mu', variance', weight'
-    mu
+em(data[n d], mu[k d], variance[k d], weight[k], steps : int)
+    |i| = steps
+    for i with mu = mu, variance = variance, weight = weight
+        resp  = softmax{k}(joint(data, mu, variance, weight))
+        count = sum{n} resp
+        mu'   = resp *n data / count
+        diff  = for n k. data - mu'
+        mu', resp *n diff^2 / count + 1e-6, count / |n|
 
 # ---- full covariance ----
 
-# Full-covariance log-density log N(x | mu, cov) via Cholesky factor L (cov = L L^T).
-log_normal_full(x[d ...], mu[d ...], cov[d d' ...])
+# With cov = l lᵀ, the squared distance is |y|² where l y = x - mu.
+log_normal_full(x[d], mu[d], cov[d d'])
     l       = cholesky{d d'}(cov)
     y       = tril_solve{d d'}(l, x - mu)
-    log_det = 2.0 * sum{d} log(l[d' = d])
-    -0.5 * (d * log(2 * pi) + log_det + sum{d} y^2)
+    log_det = 2 * sum{d} log(l[d'=d])
+    -0.5 * (|d| * log(2 * pi) + log_det + sum{d} y^2)
 
-# E-step with full covariance matrices cov[k d d'].
-e_step_full(data[n d ...], mu[k d ...], cov[k d d' ...], weight[k ...])
-    softmax{k}(log(weight) + log_normal_full{d d'}(data, mu, cov))
+joint_full(data[n d], mu[k d], cov[k d d'], weight[k]) → [n k]
+    for n k. log(weight) + log_normal_full(data, mu, cov)
 
-# Total data log-likelihood under the full-covariance mixture.
-log_likelihood_full(data[n d ...], mu[k d ...], cov[k d d' ...], weight[k ...])
-    sum{n} logsumexp{k}(log(weight) + log_normal_full{d d'}(data, mu, cov))
+log_likelihood_full(data[n d], mu[k d], cov[k d d'], weight[k])
+    sum{n} lse{k}(joint_full(data, mu, cov, weight))
 
-# Run |i| iterations of full-covariance EM from (mu0, cov0, weight0); return fitted means.
-em_full(data[n d], mu0[k d], cov0[k d d'], weight0[k])
-    mu, cov, weight = for i with mu = mu0, cov = cov0, weight = weight0
-        resp    = e_step_full(data, mu, cov, weight)                                          # [n k]    E-step responsibilities
-        count   = sum{n} resp                                                                 # [k]      effective samples per component
-        mu'     = (sum{n} (resp * data)) / count                                              # [k d]    M-step means
-        diff    = data - mu'                                                                  # [n k d]  centered samples
-        cov'    = (sum{n} (resp * diff * diff{d' = d})) / count + 1e-6 * (for d d'. d == d')  # [k d d'] M-step full covariances
-        weight' = count / n                                                                   # [k]      M-step mixture weights
-        mu', cov', weight'
-    mu
+em_full(data[n d], mu[k d], cov[k d d'], weight[k], steps : int)
+    |i| = steps
+    for i with mu = mu, cov = cov, weight = weight
+        resp  = softmax{k}(joint_full(data, mu, cov, weight))
+        count = sum{n} resp
+        mu'   = resp *n data / count
+        diff  = for n k. data - mu'
+        ridge = for d d'. 1e-6 if d == d' else 0
+        mu', (resp * diff) *n diff{d'=d} / count + ridge, count / |n|

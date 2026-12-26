@@ -1,0 +1,211 @@
+package pjrt
+
+import (
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"tensy/compile"
+	"tensy/precision"
+	"tensy/schedule"
+	"tensy/syntax"
+)
+
+func near(a, b []float64) bool {
+	return slices.EqualFunc(a, b, func(x, y float64) bool { return x == y || math.Abs(x-y) <= 1e-12*math.Max(1, math.Abs(y)) })
+}
+
+// Expressions over x = [1 2 3 0], with answers worked out by hand.
+func TestExpressions(t *testing.T) {
+	inf := math.Inf(1)
+	for body, want := range map[string][]float64{
+		"-(1.0 if x > 1 else 0)":               {0, -1, -1, 0},
+		"for i. 2 ^ i":                         {1, 2, 4, 8},
+		"(0 - x) % 2":                          {1, 0, 1, 0},
+		"x % (0 - 2)":                          {-1, 0, -1, 0},
+		"for i. (i - 2) % (0 - 3)":             {-2, -1, 0, -2},
+		"for i. (i - 2) // (0 - 2)":            {1, 0, 0, -1},
+		"(0.5 - x) // 1":                       {-1, -2, -3, 0},
+		"x // 0.75":                            {1, 2, 4, 0},
+		"for i. x[i=|i| - 1 - i]":              {0, 3, 2, 1},
+		"for i. x[i=i + 2]":                    {3, 0, 0, 0}, // positions are clamped
+		"for i. x[i=i - 2]":                    {1, 1, 1, 2},
+		"for i. x[i=floor(x / 2)]":             {1, 2, 2, 1},
+		"x[i=round(x * 0.9)]":                  {2, 3, 0, 1}, // 0.9 1.8 2.7 0
+		"|i|":                                  {4},
+		"sum{i} x * i":                         {8}, // a reduction binds its index
+		"max{i} x":                             {3},
+		"min{i} (x + i)":                       {1},
+		"prod{i} (x + 1)":                      {24},
+		"argmax{i} x":                          {2},
+		"|q| = 0\n    1.0 * max{q} (for q. q)": {math.MinInt64},
+		"|q| = 0\n    max{q} (for q i. x + q)": {math.Inf(-1), math.Inf(-1), math.Inf(-1), math.Inf(-1)},
+		"1.0 * sum{i} (x > 1)":                 {2},
+		"argmin{i} x":                          {3},
+		"argsort{i} x":                         {3, 0, 1, 2},
+		"1.0 if any{i} (x > 2) else 0":         {1},
+		"1.0 if all{i} (x > 0) else 0":         {0},
+		"x - mean{i} x":                        {-0.5, 0.5, 1.5, -1.5},
+		"for i with a = 0\n        10 * a + x": {1230},
+		"scan i with a = 1\n        a + x":     {2, 4, 7, 7},
+		"for i' with a = x\n        a[i=(for i. (i + 1) % |i|)]":      {3, 0, 1, 2},
+		"|p| = 2\n    |q| = 2\n    y = x{(p q)=i}\n    sum{q} y":      {3, 3},
+		"|p| = 2\n    |q| = 2\n    x{(p q)=i}{i=(q p)}":               {1, 3, 2, 0},
+		"|r| = 2\n    sum{i r} (for i r. x * r)":                      {6},
+		"m = x if x > 0 else -inf\n    m":                             {1, 2, 3, -inf},
+		"sum{i} (x if x > 0 else 1 / 0.0) if any{i} (x < 0) else 5.0": {5},
+	} {
+		src := "|i'| = 2\nf(x[i])\n    " + body + "\n"
+		p := compiled(t, load(t, "", src), "f", compile.Options{Float: "f64", Dims: map[string]int64{"i": 4}})
+		if got := run(t, p, map[string][]float64{"x": {1, 2, 3, 0}})[0]; !near(got, want) {
+			t.Errorf("%s = %v, want %v", body, got, want)
+		}
+	}
+}
+
+func count(from, to int) []float64 {
+	var out []float64
+	for i := from; i < to; i++ {
+		out = append(out, float64(i))
+	}
+	return out
+}
+
+// Whole functions with answers worked out by hand. ops counts operations that must appear.
+func TestPrograms(t *testing.T) {
+	type in = map[string][]float64
+	for _, c := range []struct {
+		name, src, dims, static, grad string
+		in                            in
+		want                          [][]float64
+		ops                           map[string]int
+	}{
+		{name: "two results keep the declared order", src: "f(x[i j]) → [j i] = x, x * 2\n", dims: "i=2 j=3", in: in{"x": count(0, 6)},
+			want: [][]float64{{0, 3, 1, 4, 2, 5}, {0, 6, 2, 8, 4, 10}}},
+		{name: "undeclared results follow the parameters", src: "f(x[b i], w[i o]) = w *i x\n", dims: "b=2 i=2 o=3", in: in{"x": {1, 0, 0, 1}, "w": count(0, 6)}, want: [][]float64{count(0, 6)}},
+		{name: "reads that repeat positions add up in the gradient", src: "f(x[b h w], row : [b s]&h, col : [b s]&w) = sum{b s} x[h=row w=col]\n", dims: "b=2 h=2 w=3 s=3", grad: "x",
+			in:   in{"x": count(0, 12), "row": {0, 1, 0, 1, 1, 1}, "col": {2, 0, 2, 1, 1, 2}},
+			want: [][]float64{{38}, {0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 2, 1}}, ops: map[string]int{"scatter": 1}},
+		{name: "clamped reads send their gradient to the edge", src: "f(x[i], at : [k]int) = sum{k} (k + 1) * x[i=at]\n", dims: "i=3 k=4", grad: "x",
+			in: in{"x": {1, 2, 3}, "at": {-7, 1, 2, 9}}, want: [][]float64{{1 + 4 + 9 + 12}, {1, 2, 7}}},
+		{name: "a comparison with an index is a scatter", src: "|v| = 3\nf(val[c s], idx : [b s t]int) → [b t v c] = for b t v c. sum{s} (val if idx == v else 0)\n", dims: "b=2 t=2 s=3 c=2",
+			in:   in{"val": {1, 2, 4, 10, 20, 40}, "idx": {0, -1, 0, 2, 1, 2, 3, 1, 1, 0, 2, 0}},
+			want: [][]float64{{3, 30, 4, 40, 0, 0, 0, 0, 0, 0, 6, 60, 0, 0, 2, 20, 4, 40, 6, 60, 1, 10, 0, 0}}, ops: map[string]int{"scatter": 1}},
+		{name: "ties go to the first position", src: "f(x[b i]) = argmin{i} x, argmax{i} x, x[i=argmax{i} x]\n", dims: "b=3 i=3", in: in{"x": {-1, 3, 3, 4, 2, 2, -2, -4, 0}},
+			want: [][]float64{{0, 1, 1}, {1, 0, 2}, {3, 4, 0}}},
+		{name: "smallest", src: "f(x[i]) = smallest{i → r}(x, 2)\n", dims: "i=4", in: in{"x": {0.8, 0.3, 0.3, 0.1}}, want: [][]float64{{3, 1}}, ops: map[string]int{"sort": 1}},
+		{name: "at most every entry", src: "f(x[i]) = smallest{i → r}(x, 256)\n", dims: "i=4", in: in{"x": {0.8, 0.3, 0.3, 0.1}}, want: [][]float64{{3, 1, 2, 0}}},
+		{name: "odd lengths lose their last entries when pooled", src: "f(a[b z h w]) → [b z' h' w'] = maxpool3d{z h w → z' h' w'}(a)\n", dims: "b=2 z=3 h=5 w=7", in: in{"a": count(0, 210)},
+			want: [][]float64{{43, 45, 47, 57, 59, 61, 148, 150, 152, 162, 164, 166}}},
+		{name: "a helper changes a length", src: "grow(a[i ...]) → [o ...]\n    |o| = 2 * |i|\n    for o. a[i=o // 2]\nf(a[h w]) → [h' w'] = grow{w → w'}(grow{h → h'}(a))\n", dims: "h=2 w=3", in: in{"a": count(0, 6)},
+			want: [][]float64{{0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 3, 3, 4, 4, 5, 5}}},
+		{name: "per-example gradients", src: "loss(w[i], x[i]) = (x *i w)^2\nrow_grad(w[i], x[i]) = grad{w}(loss)(w, x)\nf(w[i], x[b i]) → [b i] = for b. row_grad(w, x)\n", dims: "b=2 i=2", in: in{"w": {1, 2}, "x": {1, 1, 0, 3}},
+			want: [][]float64{{6, 6, 0, 36}}},
+		{name: "loops over records", src: "type P\n    x v : float\nf(p : P, dt)\n    |s| = 3\n    for s with q = p\n        P(x=q.x + dt * q.v, v=q.v - dt * q.x)\n", in: in{"p.x": {1}, "p.v": {0}, "dt": {1}},
+			want: [][]float64{{-2}, {-2}}},
+		{name: "integers set lengths", src: "f(n : int)\n    |i| = n\n    |j| = 2\n    for i j. i^2 - 2 * j + 3\n", static: "n=3", want: [][]float64{{3, 1, 4, 2, 7, 5}}},
+		{name: "a masked window is a convolution", src: "f(x[p], g[k]) = for p. sum{k} (x[p=p + k - 1] if 0 ≤ p + k - 1 < |p| else 0) * g\n", dims: "p=4 k=3", in: in{"x": {1, 2, 3, 4}, "g": {1, 10, 100}},
+			want: [][]float64{{210, 321, 432, 43}}, ops: map[string]int{"convolution": 1}},
+		{name: "a branch that is not taken costs nothing", dims: "k=3 m=2 n=2", ops: map[string]int{"if": 1}, in: in{"x": {1, 2, 3, 4}, "on": {1, 0, 1}},
+			src:  "type P\n    a b : [n]float\npair(x[m n], k)\n    y = sum{m} (x + k)^2\n    P(a=y, b=y * y)\nf(x[m n], on : [k]int) = total(run(x, on))\ntotal(p : P) = sum{n} (p.a + p.b)\nrun(x[m n], on : [k]int)\n    |m| = 2\n    for k with p = 0\n        p + pair(x, k + 1) if on > 0 else p\n",
+			want: [][]float64{{9916}}},
+		{name: "its gradient", dims: "k=3 m=2 n=2", in: in{"x": {1, 2, 3, 4}, "on": {1, 0, 1}}, grad: "x",
+			src:  "type P\n    a b : [n]float\npair(x[m n], k)\n    y = sum{m} (x + k)^2\n    P(a=y, b=y * y)\nf(x[m n], on : [k]int) = total(run(x, on))\ntotal(p : P) = sum{n} (p.a + p.b)\nrun(x[m n], on : [k]int)\n    |m| = 2\n    for k with p = 0\n        p + pair(x, k + 1) if on > 0 else p\n",
+			want: [][]float64{{9916}, {1004, 1904, 1588, 2776}}},
+		{name: "several kernels filter one dimension at a time", dims: "y=2 x=3 u=3 v=3", grad: "a", in: in{"a": count(1, 7), "g": {1, 2, 1}, "h": {1, 0, -1}},
+			src:  "f(a[y x], g[u], h[v]) = sum{y x} blur(a, g, h) * a\nblur(a[y x], g[u], h[v]) = for y x. sum{u v} (a[y=y + u - 1 x=x + v - 1] if 0 ≤ y + u - 1 < |y| and 0 ≤ x + v - 1 < |x| else 0) * g * h\n",
+			want: [][]float64{{0}, {0, 0, 0, 0, 0, 0}}, ops: map[string]int{"convolution": 4}},
+	} {
+		files := load(t, "", c.src)
+		p := compiled(t, files, "f", compile.Options{Float: "f64", Grad: c.grad, Dims: parseDims(t, c.dims), Static: parseDims(t, c.static)})
+		got := run(t, p, c.in)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: %d results", c.name, len(got))
+			continue
+		}
+		for i := range got {
+			if !near(got[i], c.want[i]) {
+				t.Errorf("%s: %s = %v, want %v", c.name, p.Outputs[i].Path, got[i], c.want[i])
+			}
+		}
+		for op, n := range c.ops {
+			if found := strings.Count(p.MLIR, `stablehlo.`+op+`"`) + strings.Count(p.MLIR, `stablehlo.`+op+`(`); found != n {
+				t.Errorf("%s: %d × %s, want %d\n%s", c.name, found, op, n, p.MLIR)
+			}
+		}
+	}
+}
+
+// Probes, precision and layouts leave the results alone.
+func TestOptions(t *testing.T) {
+	files := load(t, "", "f(x[b i], w[i o])\n    h = x *i w\n    y = act(h)\n    for i with s = 0\n        s + sum{b o} y^2\nact(h[...])\n    z = tanh(h)\n    z + 1\ng(x[b i]) = x * 2\n")
+	in := map[string][]float64{"x": {1, 2, 3, -1, -2, -3}, "w": {1, 0, 0, 1, 1, 1}}
+	o := compile.Options{Float: "f64", Grad: "w", Dims: map[string]int64{"b": 2, "i": 3, "o": 2}}
+	want := run(t, compiled(t, files, "f", o), in)
+
+	o.Probes = []string{"f/h", "**/z[b=1]", "f/missing", "f/s"}
+	p := compiled(t, files, "f", o)
+	got := run(t, p, in)
+	if !slices.Equal(p.UnmatchedProbes, []string{"f/missing", "f/s"}) || p.Results != 2 || len(got) != 4 {
+		t.Fatalf("%v unmatched, %d results, %d outputs", p.UnmatchedProbes, p.Results, len(got))
+	}
+	if !near(got[2], []float64{4, 5, -4, -5}) || !near(got[3], []float64{math.Tanh(-4), math.Tanh(-5)}) || p.Outputs[3].Path != "probe:f/act/z[b=1]" {
+		t.Errorf("probes %v %v at %s", got[2], got[3], p.Outputs[3].Path)
+	}
+	o.Remat = true
+	for name, got := range map[string][][]float64{"probed": got, "recomputed": run(t, compiled(t, files, "f", o), in)} {
+		if !near(got[0], want[0]) || !near(got[1], want[1]) {
+			t.Errorf("%s: %v, want %v", name, got[:2], want)
+		}
+	}
+	o.Probes, o.Remat = nil, false
+
+	var err error
+	if o.Precision, err = precision.Parse("*: f32\nf/h: storage bf16\n**/act: compute f64\n"); err != nil {
+		t.Fatal(err)
+	}
+	p = compiled(t, files, "f", o)
+	got = run(t, p, in)
+	if d := math.Abs(got[0][0] - want[0][0]); d == 0 || d > 1e-2*want[0][0] || !strings.Contains(p.MLIR, "bf16") || p.Outputs[0].DType != "f64" {
+		t.Errorf("lower precision changes the loss by %v", d)
+	}
+	if o.Precision, err = precision.Parse("f/nothing: f32\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compile.Compile(files, "f", o); err == nil || !strings.Contains(err.Error(), "matched no scope") {
+		t.Errorf("an unused precision rule gave %v", err)
+	}
+
+	s, err := schedule.Parse("out: layout i b\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o = compile.Options{Dims: o.Dims, Schedule: s, Inspection: &compile.Inspection{}}
+	p = compiled(t, files, "g", o)
+	if got := run(t, p, in)[0]; !near(got, []float64{2, -2, 4, -4, 6, -6}) || p.Schedule != "out: layout i b\n" {
+		t.Errorf("transposed output %v, schedule %q", got, p.Schedule)
+	}
+	if d := o.Inspection.Schedule["out layout"]; d.Line != 1 || len(o.Inspection.Bindings) == 0 {
+		t.Errorf("inspection %+v", o.Inspection)
+	}
+}
+
+// Shapes give lengths to single inputs, and must agree within a record.
+func TestShapes(t *testing.T) {
+	files := []*syntax.File{syntax.Parse("a.tensy", "type L\n    w : [i j]float\n    b : [j]float\nf(p : L, q : L) = (sum{i j} p.w) + (sum{i j} q.w) + sum{j} (p.b * q.b)\n")}
+	shapes := map[string][]int64{"p.w": {2, 3}, "p.b": {3}, "q.w": {4, 3}, "q.b": {3}}
+	if _, err := compile.Compile(files, "f", compile.Options{Shapes: shapes}); err != nil {
+		t.Error(err)
+	}
+	for path, bad := range map[string][]int64{"p.b": {5}, "p.w": {6}, "p.z": {1}} {
+		wrong := map[string][]int64{}
+		for k, v := range shapes {
+			wrong[k] = v
+		}
+		wrong[path] = bad
+		if _, err := compile.Compile(files, "f", compile.Options{Shapes: wrong}); err == nil {
+			t.Errorf("%s %v was accepted", path, bad)
+		}
+	}
+}

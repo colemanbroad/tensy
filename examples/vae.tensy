@@ -1,9 +1,9 @@
-# Variational autoencoder (Kingma & Welling)
+# Variational autoencoder (Kingma & Welling).
+# Uses stdlib.tensy: relu, sigmoid.
 #
-# Reparameterization noise `ep` is an input, so the negative ELBO `vaeloss`
-# is a plain function of weights `w` and `grad{w}(vaeloss)` applies directly.
+# The random numbers ep are an input, so the loss is a plain function.
 
-softplus(x[...]) = (x if x > 0 else 0) + log(1 + exp(-abs(x)))
+softplus(x[...]) = relu(x) + log(1 + exp(-abs(x)))
 
 type VaeW
     we : [p k]float
@@ -17,19 +17,16 @@ type VaeW
     wo : [k p]float
     bo : [p]float
 
-decode(z[q ...], w : [...]VaeW)
-    relu(z *q w.wd + w.bd) *k w.wo + w.bo
+decode(z[q ...], w : VaeW) → [p ...] = relu(z *q w.wd + w.bd) *k w.wo + w.bo
 
-# Negative ELBO of one image: Bernoulli reconstruction + KL to N(0, I).
-vae(x[p ...], ep[q ...], w : [...]VaeW)
+# Negative evidence lower bound: Bernoulli reconstruction, plus KL to N(0, I).
+vae(x[p ...], ep[q ...], w : VaeW)
     hh = relu(x *p w.we + w.be)
     mu = hh *k w.wm + w.bm
     lv = hh *k w.wv + w.bv
     lg = decode(mu + exp(0.5 * lv) * ep, w)
-    (sum{p} (softplus(lg) - x * lg)) - 0.5 * (sum{q} (1 + lv - mu^2 - exp(lv)))
+    (sum{p} (softplus(lg) - x * lg)) - 0.5 * sum{q} (1 + lv - mu^2 - exp(lv))
 
-vaeloss(x[b p ...], ep[b q ...], w : [...]VaeW)
-    mean{b} vae(x, ep, w)
+vaeloss(w : VaeW, x[b p], ep[b q]) = mean{b} vae(x, ep, w)
 
-vaesample(z[b q ...], w : [...]VaeW)
-    sigmoid(decode(z, w))
+vaesample(z[b q], w : VaeW) → [b p] = sigmoid(decode(z, w))

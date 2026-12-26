@@ -1,40 +1,23 @@
 package schedule
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
-func TestParseAndQuerySchedule(t *testing.T) {
-	src := `# Example Tensy schedule
-*:             separable auto
-gpttrain/xl:   recompute
-out:           layout z h w
-Batch:         shard gpu; tile 128
-`
-	sc, err := Parse(src)
+func TestSchedule(t *testing.T) {
+	s, err := Parse("# comment\ngpttrain/xl: recompute\nout: layout z h w; save\n**: layout a\n")
 	if err != nil {
-		t.Fatalf("Parse: %v", err)
+		t.Fatal(err)
 	}
-	if remat, ok := sc.RematFor("gpttrain/xl"); !ok || !remat {
-		t.Fatalf("expected recompute=true for gpttrain/xl, got %v %v", remat, ok)
+	if !s.Recompute("gpttrain/xl") || s.Recompute("out") {
+		t.Error("recompute applies to gpttrain/xl only")
 	}
-	if lay := sc.OutputLayout("out"); strings.Join(lay, " ") != "z h w" {
-		t.Fatalf("expected layout z h w, got %v", lay)
+	if got := s.Layout("out"); got != (Decision{"a", 4}) {
+		t.Errorf("the last rule should win, not %v", got)
 	}
-	if !sc.SeparableEnabled() {
-		t.Fatalf("expected separable enabled")
+	again, err := Parse(s.Format())
+	if err != nil || again.Format() != s.Format() {
+		t.Errorf("%v\n%s", err, s.Format())
 	}
-	// Format must round-trip cleanly!
-	dump := sc.Format()
-	sc2, err := Parse(dump)
-	if err != nil || sc2.Format() != dump {
-		t.Fatalf("Format did not round-trip cleanly:\n%s\nerr=%v", dump, err)
-	}
-}
-
-func TestParseRejectsUnknownDirective(t *testing.T) {
-	if _, err := Parse("out: bogus_knob 123\n"); err == nil {
-		t.Fatalf("expected error for unknown directive")
+	if _, err := Parse("out: tile 128\n"); err == nil {
+		t.Error("an unknown directive was accepted")
 	}
 }

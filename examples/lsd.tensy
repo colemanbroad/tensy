@@ -2,73 +2,73 @@
 #
 # Computes per-object 10-channel local shape descriptors (mean offsets, normalized
 # variances, Pearson correlations, local voxel mass) from a 3D instance
-# segmentation volume using separable 3D Gaussian filtering and short-circuiting
-# per-label accumulation (`stablehlo.if` skips background `0` and padded `-1`).
+# segmentation volume, adding up one object after another.
 #
 # Uses stdlib.tensy: softmax, clamp.
 
-type Kz int
-type Ky int
-type Kx int
-
-d = 3
-kz : Kz
-ky : Ky
-kx : Kx
+|d| = 3  # z, y and x
 
 # One voxel. Only offsets and variances have a component axis.
 type Descriptor
     off va       : [d]float
     zy zx yx cnt : float
 
-# 1D same-padded separable convolution (lowers to native 1D stablehlo.convolution).
-blur1(a[p ...], g[k])
-    r = (k - 1) // 2
-    for p. sum{k} (a[p = p + k - r] if (0 ≤ p + k - r < |p|) else 0) * g
+# Zero-padded filter along one axis.
+blur1(a[p ...], g[k]) → [p ...]
+    r   = (|k| - 1) // 2
+    win = for p k. a[p=p + k - r] if 0 ≤ p + k - r < |p| else 0
+    win *k g
 
-# 3D separable Gaussian blur over any scalar, vector, or tensor volume `[z y x ...]`.
-blur3(a[z y x ...], gz[kz], gy[ky], gx[kx])
+# 3D separable filter over any scalar, vector or tensor volume.
+blur3(a[z y x ...], gz[kz], gy[ky], gx[kx]) → [z y x ...]
     blur1{x kx}(blur1{y ky}(blur1{z kz}(a, gz), gy), gx)
 
-# Local statistics for a single foreground object `id`.
-lsd_label(seg : [z y x]int, coords[d z y x], id : [...]int, gz[kz], gy[ky], gx[kx], sigma[d]) → [z y x ...]Descriptor
+gaussian(size : int, sigma) → [k]
+    |k| = size
+    softmax{k}(for k. -0.5 * ((k - (size - 1) // 2) / sigma)^2)
+
+# Correlation of two axes, from the mean m of their product.
+correlation(m[...], mu1[...], mu2[...], v1[...], v2[...])
+    norm = sqrt(v1 * v2)
+    clamp((m - mu1 * mu2) / (norm if norm > 1e-6 else 1e-6), -1, 1)
+
+# Local statistics of the object `id`.
+lsd_label(seg : [z y x]int, coords[d z y x], id : int, gz[kz], gy[ky], gx[kx], sigma[d]) → [z y x]Descriptor
     m    = 1.0 if seg == id else 0.0
     mc   = coords * m
     cnt0 = blur3(m, gz, gy, gx)
     cnt  = cnt0 if cnt0 > 0 else 1.0
     mu   = blur3(mc, gz, gy, gx) / cnt
-    off  = mu - coords
-    va0  = blur3(mc * coords, gz, gy, gx) / cnt - mu^2
-    vc   = va0 if va0 > 1e-2 else 1e-2
-    czy  = blur3(mc[d=0] * coords[d=1], gz, gy, gx) / cnt - mu[d=0] * mu[d=1]
-    czx  = blur3(mc[d=0] * coords[d=2], gz, gy, gx) / cnt - mu[d=0] * mu[d=2]
-    cyx  = blur3(mc[d=1] * coords[d=2], gz, gy, gx) / cnt - mu[d=1] * mu[d=2]
-    dzy  = sqrt(vc[d=0] * vc[d=1])
-    dzx  = sqrt(vc[d=0] * vc[d=2])
-    dyx  = sqrt(vc[d=1] * vc[d=2])
-    zy   = clamp(czy / (dzy if dzy > 1e-6 else 1e-6), -1.0, 1.0)
-    zx   = clamp(czx / (dzx if dzx > 1e-6 else 1e-6), -1.0, 1.0)
-    yx   = clamp(cyx / (dyx if dyx > 1e-6 else 1e-6), -1.0, 1.0)
-    van  = vc / sigma^2
-    m * Descriptor(off=off, va=van, zy=zy, zx=zx, yx=yx, cnt=cnt)
+    va   = blur3(mc * coords, gz, gy, gx) / cnt - mu^2
+    vc   = va if va > 1e-2 else 1e-2
+    zy   = blur3(mc[d=0] * coords[d=1], gz, gy, gx) / cnt
+    zx   = blur3(mc[d=0] * coords[d=2], gz, gy, gx) / cnt
+    yx   = blur3(mc[d=1] * coords[d=2], gz, gy, gx) / cnt
+    m * Descriptor(
+        off = mu - coords,
+        va  = vc / sigma^2,
+        zy  = correlation(zy, mu[d=0], mu[d=1], vc[d=0], vc[d=1]),
+        zx  = correlation(zx, mu[d=0], mu[d=2], vc[d=0], vc[d=2]),
+        yx  = correlation(yx, mu[d=1], mu[d=2], vc[d=1], vc[d=2]),
+        cnt = cnt
+    )
 
-# Full 3D Gaussian LSD over a padded unique-label list `lbs[lb]` (<= 0 skipped).
-lsd3d(seg : [z y x]int, lbs : [lb]int, sv[d], vs[d]) → [z y x]Descriptor
-    assert lb > 0
+# Descriptors of every object in lbs. Labels below 1 are padding. The filters
+# span nz × ny × nx voxels, with standard deviations sv in voxels of size vs.
+lsd3d(seg : [z y x]int, lbs : [lb]int, sv[d], vs[d], nz : int, ny : int, nx : int) → [z y x]Descriptor
     sigma  = sv * vs
-    gz     = for kz. softmax{kz}(-0.5 * ((kz - (|kz| - 1) // 2) / sv[d=0])^2)
-    gy     = for ky. softmax{ky}(-0.5 * ((ky - (|ky| - 1) // 2) / sv[d=1])^2)
-    gx     = for kx. softmax{kx}(-0.5 * ((kx - (|kx| - 1) // 2) / sv[d=2])^2)
-    coords = for z y x d. (z if d == 0 else (y if d == 1 else x)) * vs
-    z0     = Descriptor(off=0.0 * coords, va=0.0 * coords, zy=0.0, zx=0.0, yx=0.0, cnt=0.0)
-    raw = for lb with acc = z0
+    gz     = gaussian{→ kz}(nz, sv[d=0])
+    gy     = gaussian{→ ky}(ny, sv[d=1])
+    gx     = gaussian{→ kx}(nx, sv[d=2])
+    coords = for z y x d. (z if d == 0 else y if d == 1 else x) * vs
+    raw = for lb with acc = 0
         acc if lbs ≤ 0 else acc + lsd_label(seg, coords, lbs, gz, gy, gx, sigma)
-    fg       = 1.0 if seg ≠ 0 else 0.0
+    fg = 1.0 if seg ≠ 0 else 0.0
     Descriptor(
-        off = clamp((raw.off / sigma * 0.5 + 0.5) * fg, 0.0, 1.0),
-        va  = clamp(raw.va, 0.0, 1.0),
-        zy  = clamp((raw.zy * 0.5 + 0.5) * fg, 0.0, 1.0),
-        zx  = clamp((raw.zx * 0.5 + 0.5) * fg, 0.0, 1.0),
-        yx  = clamp((raw.yx * 0.5 + 0.5) * fg, 0.0, 1.0),
-        cnt = clamp(raw.cnt, 0.0, 1.0)
+        off = clamp((raw.off / sigma * 0.5 + 0.5) * fg, 0, 1),
+        va  = clamp(raw.va, 0, 1),
+        zy  = clamp((raw.zy * 0.5 + 0.5) * fg, 0, 1),
+        zx  = clamp((raw.zx * 0.5 + 0.5) * fg, 0, 1),
+        yx  = clamp((raw.yx * 0.5 + 0.5) * fg, 0, 1),
+        cnt = clamp(raw.cnt, 0, 1)
     )

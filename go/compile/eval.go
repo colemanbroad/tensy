@@ -1,0 +1,1000 @@
+package compile
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"tensy/graph"
+	"tensy/precision"
+	"tensy/syntax"
+)
+
+// scope is the evaluation of one function body or an inner block of it.
+type scope struct {
+	*Compiler
+	fn      *syntax.Func
+	vars    map[string]*Val
+	sizes   map[string]int64    // index lengths
+	inner   map[string][]int64  // lengths that only record fields mention, which can differ
+	groups  map[string][]string // axes passed for a parameter index (i)
+	coords  map[string]*coord
+	reduced []string // indices of enclosing reductions, which may pair up freely
+	path    []string // the calls that led here
+	looped  bool     // inside a loop body
+	mode    precision.Mode
+}
+
+// coord is an index bound by `for`, a reduction or a loop.
+type coord struct {
+	axis string      // one entry per position. A reduction keeps the index's own name
+	at   *graph.Node // or the current step of a loop
+}
+
+func (s *scope) child() *scope {
+	c := *s
+	c.vars, c.sizes, c.inner, c.coords = maps.Clone(s.vars), maps.Clone(s.sizes), maps.Clone(s.inner), maps.Clone(s.coords)
+	return &c
+}
+
+func (s *scope) fail(at syntax.Pos, format string, args ...any) {
+	panic(&syntax.Error{Pos: at, Msg: fmt.Sprintf(format, args...)})
+}
+
+// clash reports an index with two lengths. Lengths made up for checking are left out.
+func (s *scope) clash(at syntax.Pos, axis string, a, b int64) {
+	if s.sample != nil {
+		s.fail(at, "index '%s' can have two different lengths here. Rename one, as in y{new=%s}", plain(axis), plain(axis))
+	}
+	s.fail(at, "index '%s' has length %d in one place and %d in another", plain(axis), a, b)
+}
+
+// expand replaces a parameter index (i) by the axes passed for it.
+func (s *scope) expand(over []string) []string {
+	var out []string
+	for _, n := range over {
+		if g := s.groups[n]; g != nil {
+			out = append(out, g...)
+		} else {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (s *scope) size(at syntax.Pos, axis string) int64 {
+	if g := s.groups[axis]; g != nil {
+		n := int64(1)
+		for _, a := range g {
+			n *= s.size(at, a)
+		}
+		return n
+	}
+	n, ok := s.known(at, axis)
+	if !ok {
+		s.fail(at, "index '%s' has no length here. Set it with |%s| = …", plain(axis), plain(axis))
+	}
+	return n
+}
+
+func (s *scope) known(at syntax.Pos, axis string) (int64, bool) {
+	if n, ok := s.sizes[axis]; ok {
+		return n, true
+	}
+	all := s.inner[axis]
+	for _, n := range all {
+		if !s.unify(all[0], n) {
+			s.fail(at, "index '%s' has several lengths here. Bind the field you mean to a name first", plain(axis))
+		}
+	}
+	if len(all) == 0 {
+		return 0, false
+	}
+	return all[0], true
+}
+
+// note brings the lengths of a new value's axes into scope.
+func (s *scope) note(at syntax.Pos, v *Val) {
+	for _, x := range v.leaves() {
+		for i, a := range x.Axes {
+			n := x.Node.Dims[i]
+			if hidden(a) {
+				if all := s.inner[plain(a)]; !slices.Contains(all, n) {
+					s.inner[plain(a)] = append(slices.Clone(all), n)
+				}
+				continue
+			}
+			if bound(a) || strings.HasPrefix(a, "…") {
+				continue
+			}
+			if old, ok := s.sizes[a]; ok && old != n && !s.unify(old, n) {
+				s.clash(at, a, old, n)
+			}
+			s.sizes[a] = n
+		}
+	}
+}
+
+// join lists the axes of an elementwise result, starting with the widest operand.
+func (s *scope) join(at syntax.Pos, vs ...*Val) (axes []string, dims []int64) {
+	order := slices.Clone(vs)
+	slices.SortStableFunc(order, func(a, b *Val) int { return len(b.Axes) - len(a.Axes) })
+	for _, v := range order {
+		for i, a := range v.Axes {
+			n := v.Node.Dims[i]
+			j := slices.Index(axes, a)
+			if j < 0 {
+				axes, dims = append(axes, a), append(dims, n)
+			} else if dims[j] != n {
+				if !s.unify(dims[j], n) {
+					s.clash(at, a, dims[j], n)
+				}
+				for _, w := range vs {
+					w.Node = s.resize(w.Node, slices.Index(w.Axes, a), dims[j])
+				}
+			}
+		}
+	}
+	return axes, dims
+}
+
+// spread wants one operand to have every index. Others may lack some.
+func (s *scope) spread(at syntax.Pos, vs ...*Val) {
+	free := func(v *Val) []string {
+		return slices.DeleteFunc(v.free(), func(a string) bool { return slices.Contains(s.reduced, a) })
+	}
+	var most []string
+	for _, v := range vs {
+		if f := free(v); len(f) > len(most) {
+			most = f
+		}
+	}
+	for _, v := range vs {
+		if f := free(v); !subset(f, most) {
+			var all []string
+			for _, a := range slices.Concat(most, f) {
+				if !slices.Contains(all, a) {
+					all = append(all, a)
+				}
+			}
+			s.fail(at, "this combines [%s] with [%s], so neither side has every index. To pair all positions, write `for %s.` in front",
+				strings.Join(names(most), " "), strings.Join(names(f), " "), strings.Join(names(all), " "))
+		}
+	}
+}
+
+// ---- expressions ----
+
+func (s *scope) eval(e syntax.Expr) *Val {
+	v := s.value(e)
+	if s.report != nil && len(s.path) <= 1 {
+		s.report.Exprs[e] = v.String()
+	}
+	return v
+}
+
+func (s *scope) value(e syntax.Expr) *Val {
+	switch e := e.(type) {
+	case *syntax.Num:
+		if v, err := strconv.ParseInt(e.Text, 10, 64); err == nil {
+			return &Val{Node: s.g.Int(v)}
+		}
+		v, _ := strconv.ParseFloat(e.Text, 64)
+		return &Val{Node: s.g.Const(v, s.mode.Compute)}
+	case *syntax.Name:
+		return s.name(e)
+	case *syntax.Len:
+		return &Val{Node: s.g.Int(s.size(e.Pos, e.Index))}
+	case *syntax.Unary:
+		return s.unary(e.Pos, e.Op, s.eval(e.X))
+	case *syntax.Binary:
+		return s.binary(e.Pos, e.Op, s.eval(e.L), s.eval(e.R))
+	case *syntax.Contract:
+		return s.product(e)
+	case *syntax.If:
+		return s.choose(e.Pos, s.eval(e.Cond), s.eval(e.Then), s.eval(e.Else))
+	case *syntax.Tuple:
+		out := &Val{}
+		for _, x := range e.Items {
+			out.Items = append(out.Items, s.eval(x))
+		}
+		return out
+	case *syntax.Field:
+		return s.field(e)
+	case *syntax.Gather:
+		return s.gather(e)
+	case *syntax.Rename:
+		return s.swap(e)
+	case *syntax.Reduce:
+		return s.fold(e)
+	case *syntax.For:
+		return s.each(e.Pos, e.Over, func(in *scope) *Val { return in.block(e.Body) })
+	case *syntax.Loop:
+		return s.loop(e)
+	case *syntax.Call:
+		return s.call(e)
+	}
+	panic(fmt.Sprintf("unknown expression %T", e))
+}
+
+func (s *scope) name(e *syntax.Name) *Val {
+	if c := s.coords[e.ID]; c != nil && s.vars[e.ID] == nil {
+		if c.at != nil {
+			return &Val{Node: c.at, Index: e.ID}
+		}
+		return &Val{Node: s.g.Iota(s.size(e.Pos, e.ID)), Axes: []string{c.axis}, Index: e.ID}
+	}
+	if v := s.vars[e.ID]; v != nil {
+		return s.select_(v)
+	}
+	switch e.ID {
+	case "inf":
+		return &Val{Node: s.g.Const(math.Inf(1), s.mode.Compute)}
+	case "pi":
+		return &Val{Node: s.g.Const(math.Pi, s.mode.Compute)}
+	case "true", "false":
+		return &Val{Node: s.g.Bool(e.ID == "true")}
+	}
+	if _, known := s.sizes[e.ID]; known || s.inner[e.ID] != nil || s.groups[e.ID] != nil {
+		s.fail(e.Pos, "'%s' is an index. Write |%s| for its length, or use it inside `for %s.`", e.ID, e.ID, e.ID)
+	}
+	if s.funcs[e.ID] != nil {
+		s.fail(e.Pos, "'%s' is a function. Call it as %s(…)", e.ID, e.ID)
+	}
+	s.fail(e.Pos, "unknown name '%s'", e.ID)
+	return nil
+}
+
+// select_ reads a value at the coordinates that enclosing binders supply.
+func (s *scope) select_(v *Val) *Val {
+	return v.each(func(x *Val) *Val {
+		for i := 0; i < len(x.Axes); i++ {
+			c := s.coords[x.Axes[i]]
+			if c == nil || c.at == nil && c.axis == x.Axes[i] {
+				continue
+			}
+			out := &Val{Index: x.Index}
+			if c.at != nil {
+				out.Node = s.g.At(x.Node, i, c.at)
+				out.Axes = slices.Delete(slices.Clone(x.Axes), i, i+1)
+				i--
+			} else if j := slices.Index(x.Axes, c.axis); j >= 0 {
+				out = s.take(x, []string{x.Axes[i]}, []*Val{{Node: s.g.Iota(x.Node.Dims[i]), Axes: []string{c.axis}}})
+				i = -1
+			} else {
+				out.Node, out.Axes = x.Node, slices.Clone(x.Axes)
+				out.Axes[i] = c.axis
+			}
+			x = out
+		}
+		return x
+	})
+}
+
+// without reads an expression with some indices left unselected.
+func (s *scope) without(over []string) *scope {
+	c := *s
+	c.coords = maps.Clone(s.coords)
+	for _, n := range over {
+		if old := c.coords[n]; old != nil {
+			delete(c.coords, n)
+			if s.vars[n] == nil {
+				c.vars = maps.Clone(c.vars)
+				c.vars[n] = s.name(&syntax.Name{ID: n})
+			}
+		}
+	}
+	return &c
+}
+
+func (s *scope) field(e *syntax.Field) *Val {
+	v := s.eval(e.X)
+	if v.Rec == "" {
+		what := "a " + v.elem()
+		if v.Node == nil {
+			what = "a tuple. Unpack it first, as in a, b = t"
+		}
+		s.fail(e.Pos, "cannot read '.%s' from %s", e.Name, what)
+	}
+	i := slices.Index(v.Keys, e.Name)
+	if i < 0 {
+		s.fail(e.Pos, "%s has no field '%s'. It has %s", v.Rec, e.Name, strings.Join(v.Keys, ", "))
+	}
+	return s.select_(s.reveal(e.Pos, v.Items[i]))
+}
+
+// reveal makes the indices of a field visible.
+func (s *scope) reveal(at syntax.Pos, v *Val) *Val {
+	return v.each(func(x *Val) *Val {
+		out := *x
+		out.Axes = make([]string, len(x.Axes))
+		for i, a := range x.Axes {
+			out.Axes[i] = strings.TrimPrefix(a, ".")
+		}
+		for i, a := range out.Axes {
+			if slices.Contains(out.Axes[:i], a) {
+				s.fail(at, "this field has its own index '%s' and so does the record around it", plain(a))
+			}
+		}
+		out.Index = strings.TrimPrefix(x.Index, ".")
+		return &out
+	})
+}
+
+func hide(v *Val, keep []string) *Val {
+	return v.each(func(x *Val) *Val {
+		out := *x
+		out.Axes = slices.Clone(x.Axes)
+		for i, a := range out.Axes {
+			if !slices.Contains(keep, a) {
+				out.Axes[i] = "." + a
+			}
+		}
+		if out.Index != "" && !slices.Contains(keep, out.Index) {
+			out.Index = "." + out.Index
+		}
+		return &out
+	})
+}
+
+// ---- arithmetic ----
+
+// pair applies f to matching parts of two values. A tensor goes with every part of a record.
+func (s *scope) pair(at syntax.Pos, a, b *Val, f func(a, b *Val) *Val) *Val {
+	if a.Node != nil && b.Node != nil {
+		return f(a, b)
+	}
+	if a.Node != nil {
+		return b.each(func(x *Val) *Val { return f(a, x) })
+	}
+	if b.Node != nil {
+		return a.each(func(x *Val) *Val { return f(x, b) })
+	}
+	if a.Rec != b.Rec || len(a.Items) != len(b.Items) {
+		s.fail(at, "cannot combine %s with %s", a, b)
+	}
+	out := *a
+	out.Items = make([]*Val, len(a.Items))
+	for i := range out.Items {
+		out.Items[i] = s.pair(at, a.Items[i], b.Items[i], f)
+	}
+	return &out
+}
+
+func (s *scope) unary(at syntax.Pos, op string, v *Val) *Val {
+	return v.each(func(x *Val) *Val {
+		n := x.Node
+		if op == "not" {
+			if n.DT != "i1" {
+				s.fail(at, "'not' needs a condition, not %s", x)
+			}
+			return &Val{Node: s.g.Un("not", n), Axes: x.Axes}
+		}
+		return &Val{Node: s.g.Un("negate", s.number(n)), Axes: x.Axes}
+	})
+}
+
+// number reads a condition as 0 or 1.
+func (s *scope) number(n *graph.Node) *graph.Node {
+	if n.DT == "i1" {
+		return s.g.Convert(n, "i64")
+	}
+	return n
+}
+
+// match converts two tensors to a common type.
+func (s *scope) match(a, b *graph.Node) (*graph.Node, *graph.Node) {
+	if graph.Float(a.DT) || graph.Float(b.DT) {
+		return s.g.Convert(a, s.mode.Compute), s.g.Convert(b, s.mode.Compute)
+	}
+	if a.DT != b.DT {
+		return s.number(a), s.number(b)
+	}
+	return a, b
+}
+
+var compares = map[string]string{"==": "EQ", "!=": "NE", "<": "LT", "<=": "LE", ">": "GT", ">=": "GE"}
+
+var arithmetic = map[string]string{"+": "add", "-": "subtract", "*": "multiply", "/": "divide", "^": "power"}
+
+func (s *scope) binary(at syntax.Pos, op string, a, b *Val) *Val {
+	if a.Node == nil && a.Rec == "" || b.Node == nil && b.Rec == "" {
+		s.fail(at, "'%s' cannot take a tuple. Unpack it first, as in a, b = t", op)
+	}
+	s.spread(at, a, b)
+	return s.pair(at, a, b, func(a, b *Val) *Val {
+		axes, dims := s.join(at, a, b)
+		x, y := s.arrange(a, axes, dims), s.arrange(b, axes, dims)
+		out := func(n *graph.Node) *Val { return &Val{Node: n, Axes: axes} }
+		if op == "and" || op == "or" {
+			if x.DT != "i1" || y.DT != "i1" {
+				s.fail(at, "'%s' needs two conditions, not %s and %s", op, a, b)
+			}
+			return out(s.g.Bin(op, x, y))
+		}
+		x, y = s.match(x, y)
+		if dir := compares[op]; dir != "" {
+			return out(s.g.Cmp(dir, x, y))
+		}
+		x, y = s.number(x), s.number(y)
+		switch op {
+		case "//":
+			return out(s.floor(x, y))
+		case "%":
+			return out(s.modulo(x, y))
+		case "/":
+			x, y = s.g.Convert(x, s.mode.Compute), s.g.Convert(y, s.mode.Compute)
+		}
+		return out(s.g.Bin(arithmetic[op], x, y))
+	})
+}
+
+// modulo takes the sign of the divisor.
+func (s *scope) modulo(x, y *graph.Node) *graph.Node {
+	m := s.g.Bin("remainder", x, y)
+	lo, _, ok := x.Range()
+	if v, isConst := y.Value(); ok && lo >= 0 && isConst && v > 0 {
+		return m
+	}
+	zero := s.g.Fill(0, x.Dims, x.DT)
+	wrong := s.g.Bin("and", s.g.Cmp("NE", m, zero), s.g.Bin("xor", s.g.Cmp("LT", m, zero), s.g.Cmp("LT", y, zero)))
+	return s.g.Select(wrong, s.g.Bin("add", m, y), m)
+}
+
+func (s *scope) floor(x, y *graph.Node) *graph.Node {
+	lo, _, ok := x.Range()
+	if v, isConst := y.Value(); ok && lo >= 0 && isConst && v > 0 {
+		return s.g.Bin("divide", x, y)
+	}
+	q := s.g.Bin("divide", s.g.Bin("subtract", x, s.modulo(x, y)), y)
+	if graph.Float(q.DT) {
+		q = s.g.Un("round_nearest_even", q)
+	}
+	return q
+}
+
+func (s *scope) choose(at syntax.Pos, c, a, b *Val) *Val {
+	if c.Node == nil || c.Node.DT != "i1" {
+		s.fail(at, "the condition is %s, not bool", c)
+	}
+	if a.Node == nil && a.Rec == "" && b.Node == nil && b.Rec == "" && len(a.Items) == len(b.Items) {
+		out := &Val{}
+		for i := range a.Items {
+			out.Items = append(out.Items, s.choose(at, c, a.Items[i], b.Items[i]))
+		}
+		return out
+	}
+	s.spread(at, c, a, b)
+	return s.pair(at, a, b, func(a, b *Val) *Val {
+		// The branches come first so that the result keeps their layout.
+		axes, dims := s.join(at, a, b, c)
+		x, y := s.match(s.arrange(a, axes, dims), s.arrange(b, axes, dims))
+		out := &Val{Node: s.g.Select(s.arrange(c, axes, dims), x, y), Axes: axes}
+		if a.Index == b.Index {
+			out.Index = a.Index
+		}
+		return out
+	})
+}
+
+var builtins = map[string]string{
+	"exp": "exponential", "log": "log", "sqrt": "sqrt", "sin": "sine", "cos": "cosine", "tan": "tan", "tanh": "tanh",
+	"abs": "abs", "erf": "erf", "floor": "floor", "ceil": "ceil", "round": "round_nearest_even", "sign": "sign", "stopgrad": "stop",
+}
+
+// Builtins are the names of the elementwise functions.
+var Builtins = slices.Sorted(maps.Keys(builtins))
+
+func (s *scope) builtin(fn string, v *Val) *Val {
+	return v.each(func(x *Val) *Val {
+		op, n := builtins[fn], s.number(x.Node)
+		switch op {
+		case "stop":
+			return &Val{Node: s.g.Stop(x.Node), Axes: x.Axes, Index: x.Index}
+		case "floor", "ceil", "round_nearest_even":
+			if graph.Float(n.DT) {
+				n = s.g.Convert(s.g.Un(op, n), "i64")
+			}
+			return &Val{Node: n, Axes: x.Axes}
+		}
+		if graph.Float(n.DT) || op != "abs" && op != "sign" {
+			n = s.g.Convert(n, s.mode.Compute)
+		}
+		return &Val{Node: s.g.Un(op, n), Axes: x.Axes}
+	})
+}
+
+// product is x *d y.
+func (s *scope) product(e *syntax.Contract) *Val {
+	over := s.expand(e.Over)
+	in := s.without(over)
+	a, b := in.eval(e.L), in.eval(e.R)
+	for _, o := range over {
+		for _, v := range []*Val{a, b} {
+			if !v.has(o) {
+				s.fail(e.Pos, "*%s needs index '%s' on both sides, but one is %s", strings.Join(e.Over, " "), plain(o), v)
+			}
+		}
+	}
+	return s.pair(e.Pos, a, b, func(a, b *Val) *Val {
+		s.join(e.Pos, a, b)
+		sizes := make([]int64, len(over))
+		for i, o := range over {
+			sizes[i] = a.dim(o)
+		}
+		return s.sum(e.Pos, []*Val{a, b}, over, sizes)
+	})
+}
+
+// ---- binders ----
+
+// bind gives indices one coordinate per position in a child scope.
+func (s *scope) bind(at syntax.Pos, over []string) (*scope, map[string]string) {
+	in := s.child()
+	back := map[string]string{}
+	for i, n := range over {
+		if s.groups[n] != nil {
+			s.fail(at, "'%s' can stand for several indices, so it has no coordinate. Declare it without parentheses to use one", n)
+		}
+		if slices.Contains(over[:i], n) {
+			s.fail(at, "index '%s' appears twice", n)
+		}
+		in.sizes[n] = s.size(at, n)
+		s.binders++
+		axis := fmt.Sprintf("%s#%d", n, s.binders)
+		in.coords[n] = &coord{axis: axis}
+		delete(in.vars, n)
+		back[axis] = n
+	}
+	return in, back
+}
+
+// each is `for i j. body`. The named axes lead the result.
+func (s *scope) each(at syntax.Pos, over []string, body func(*scope) *Val) *Val {
+	in, back := s.bind(at, over)
+	v := body(in)
+	dims := make([]int64, len(over))
+	for i, n := range over {
+		dims[i] = in.sizes[n]
+	}
+	v = v.each(func(x *Val) *Val {
+		for _, a := range x.Axes {
+			if slices.Contains(over, a) {
+				s.fail(at, "the body has its own index '%s' besides the coordinate `for %s` binds", a, a)
+			}
+		}
+		return s.order(x.rename(back), over, dims)
+	})
+	return s.select_(v)
+}
+
+func (s *scope) block(b *syntax.Block) *Val {
+	for _, st := range b.Stmts {
+		s.statement(st)
+	}
+	return s.eval(b.Result)
+}
+
+func (s *scope) statement(st syntax.Stmt) {
+	switch st := st.(type) {
+	case *syntax.SetLen:
+		v := s.eval(st.Value)
+		n, ok := int64(0), false
+		if v.Node != nil && v.Node.Op == "const" && v.Node.DT == "i64" {
+			n, ok = v.Node.I, true
+		}
+		if !ok {
+			s.fail(st.Pos, "the length of '%s' must be an integer known when compiling. Pass integer arguments with --static", st.Index)
+		}
+		if n < 0 && s.sample != nil {
+			n = s.sample.length(fmt.Sprint(n)) // made-up lengths can come in the wrong order
+		} else if n < 0 {
+			s.fail(st.Pos, "the length of '%s' would be %d", st.Index, n)
+		}
+		if old, ok := s.sizes[st.Index]; ok && old != n && !s.unify(old, n) {
+			s.clash(st.Pos, st.Index, old, n)
+		}
+		s.sizes[st.Index] = n
+	case *syntax.Assert:
+		s.assert(st.Cond)
+	case *syntax.Assign:
+		s.assign(st)
+	}
+}
+
+func (s *scope) assert(e syntax.Expr) {
+	if b, ok := e.(*syntax.Binary); ok && b.Op == "and" {
+		s.assert(b.L)
+		s.assert(b.R)
+		return
+	} else if ok && b.Op == "==" {
+		l, r := s.eval(b.L), s.eval(b.R)
+		if l.Node != nil && r.Node != nil && l.Node.Op == "const" && r.Node.Op == "const" && l.Node.DT == "i64" && r.Node.DT == "i64" {
+			if l.Node.I != r.Node.I && !s.unify(l.Node.I, r.Node.I) && s.sample == nil {
+				s.fail(b.Pos, "this assertion fails: %d is not %d", l.Node.I, r.Node.I)
+			}
+			return
+		}
+	}
+	v := s.eval(e)
+	if v.Node == nil || v.Node.DT != "i1" {
+		s.fail(e.At(), "assert needs a condition, not %s", v)
+	}
+	if c, ok := v.Node.Value(); !ok {
+		s.fail(e.At(), "this depends on data. An assertion can only check lengths and other integers known when compiling")
+	} else if c == 0 && s.sample == nil {
+		s.fail(e.At(), "this assertion fails")
+	}
+}
+
+func (s *scope) assign(st *syntax.Assign) {
+	saved := s.mode
+	defer func() { s.mode = saved }()
+	first := st.Targets[0]
+	s.mode = s.prec.At(append(s.path, first.ID), saved)
+	if len(st.Targets) == 1 {
+		var v *Val
+		if first.Over != nil {
+			v = s.each(first.Pos, first.Over, func(in *scope) *Val { return in.eval(st.Value) })
+		} else {
+			v = s.eval(st.Value)
+		}
+		s.set(first.Name, v, false)
+		return
+	}
+	v := s.eval(st.Value)
+	if v.Node != nil || v.Rec != "" || len(v.Items) != len(st.Targets) {
+		s.fail(st.Pos, "%d names cannot unpack %s", len(st.Targets), v)
+	}
+	for i, t := range st.Targets {
+		if t.Over != nil {
+			s.fail(t.Pos, "write the indices of '%s' on its own line", t.ID)
+		}
+		s.mode = s.prec.At(append(s.path, t.ID), saved)
+		s.set(t.Name, v.Items[i], true)
+	}
+}
+
+// set names a value and records what the editor and the probes want to know.
+func (s *scope) set(n syntax.Name, v *Val, storage bool) {
+	if s.coords[n.ID] != nil {
+		s.fail(n.Pos, "'%s' is a coordinate here", n.ID)
+	}
+	v = s.store(v)
+	s.note(n.Pos, v)
+	s.vars[n.ID] = v
+	s.record(n, v, storage)
+	s.probe(n.ID, v)
+}
+
+// store rounds the floating parts of a value to the storage format.
+func (s *scope) store(v *Val) *Val {
+	if s.prec == nil {
+		return v
+	}
+	return v.each(func(x *Val) *Val {
+		out := *x
+		if graph.Float(x.Node.DT) {
+			out.Node = s.g.Convert(x.Node, s.mode.Storage)
+		}
+		return &out
+	})
+}
+
+// fold is sum{i} x and the other builtin reductions. Unlike `for`, a reduction
+// leaves index i on the values in its body, so sum{i} f(x) can pass all of x.
+func (s *scope) fold(e *syntax.Reduce) *Val {
+	axes := s.expand(e.Over)
+	in := s.child()
+	in.reduced = append(slices.Clone(s.reduced), axes...)
+	for i, a := range axes {
+		if slices.Contains(axes[:i], a) {
+			s.fail(e.Pos, "index '%s' appears twice", plain(a))
+		}
+		in.coords[a] = &coord{axis: a}
+		delete(in.vars, a)
+	}
+	single := e.Op == "argmax" || e.Op == "argmin" || e.Op == "argsort"
+	if single && len(axes) != 1 {
+		s.fail(e.Pos, "%s works on one index", e.Op)
+	}
+	body := in.eval(e.X)
+	if body.Node == nil && body.Rec == "" {
+		s.fail(e.Pos, "%s cannot reduce a tuple", e.Op)
+	}
+	sizes := make([]int64, len(axes))
+	for i, a := range axes {
+		if sizes[i] = -1; !body.has(a) {
+			sizes[i] = s.size(e.Pos, a)
+		}
+	}
+	return body.each(func(x *Val) *Val {
+		for i, a := range axes {
+			if j := slices.Index(x.Axes, a); j >= 0 && sizes[i] < 0 {
+				sizes[i] = x.Node.Dims[j]
+			} else if j >= 0 && x.Node.Dims[j] != sizes[i] {
+				if !s.unify(x.Node.Dims[j], sizes[i]) {
+					s.clash(e.Pos, a, sizes[i], x.Node.Dims[j])
+				}
+				x.Node = s.resize(x.Node, j, sizes[i])
+			}
+		}
+		switch e.Op {
+		case "sum":
+			return s.sum(e.Pos, []*Val{x}, axes, sizes)
+		case "mean":
+			n := int64(1)
+			for _, d := range sizes {
+				n *= d
+			}
+			f := &Val{Node: s.g.Convert(x.Node, s.mode.Compute), Axes: x.Axes}
+			r := s.sum(e.Pos, []*Val{f}, axes, sizes)
+			return &Val{Node: s.g.Bin("divide", r.Node, s.g.Fill(float64(n), r.Node.Dims, r.Node.DT)), Axes: r.Axes}
+		case "prod":
+			return s.prod(x, axes, sizes)
+		}
+		x = s.order(x, axes, sizes)
+		drop := make([]int, len(axes))
+		for i := range drop {
+			drop[i] = i
+		}
+		rest := x.Axes[len(axes):]
+		switch e.Op {
+		case "argmax", "argmin":
+			if sizes[0] == 0 {
+				s.fail(e.Pos, "%s needs at least one entry", e.Op)
+			}
+			op := map[string]string{"argmax": "maximum", "argmin": "minimum"}[e.Op]
+			return &Val{Node: s.g.Winner(op, s.number(x.Node), 0), Axes: rest, Index: axes[0]}
+		case "argsort":
+			return s.select_(&Val{Node: s.g.Argsort(s.number(x.Node), 0), Axes: x.Axes, Index: axes[0]})
+		case "any", "all":
+			if x.Node.DT != "i1" {
+				s.fail(e.Pos, "%s needs conditions, not %s", e.Op, body)
+			}
+			return &Val{Node: s.g.Reduce(map[string]string{"any": "or", "all": "and"}[e.Op], x.Node, drop), Axes: rest}
+		}
+		op, dt := map[string]string{"max": "maximum", "min": "minimum"}[e.Op], x.Node.DT
+		if dt == "i1" {
+			dt = "i64"
+		} else if graph.Float(dt) {
+			dt = s.mode.Accumulate
+		}
+		// max{e} (x if at == v else -inf) keeps one maximum per v.
+		if n := s.strip(x); n.Node.Op == "select" {
+			if v, ok := n.Node.In[2].Value(); ok && v == graph.Start(op, n.Node.DT) {
+				parts := []*Val{{Node: n.Node.In[0], Axes: n.Axes}, {Node: n.Node.In[1], Axes: n.Axes}}
+				parts[0], parts[1] = s.strip(parts[0]), s.strip(parts[1])
+				if r := s.scatter(e.Pos, op, parts, axes, dt); r != nil {
+					return r
+				}
+			}
+		}
+		return s.reduce(op, x, axes, dt)
+	})
+}
+
+// prod multiplies halves together, which keeps gradients exact when an entry is zero.
+func (s *scope) prod(x *Val, over []string, sizes []int64) *Val {
+	x = s.order(x, over, sizes)
+	n := s.number(x.Node)
+	if graph.Float(n.DT) {
+		n = s.g.Convert(n, s.mode.Compute)
+	}
+	all := int64(1)
+	for _, d := range sizes {
+		all *= d
+	}
+	rest := n.Dims[len(over):]
+	n = s.g.Reshape(n, slices.Concat([]int64{all}, rest))
+	if all == 0 {
+		return &Val{Node: s.g.Fill(1, rest, n.DT), Axes: x.Axes[len(over):]}
+	}
+	for all > 1 {
+		half := all / 2
+		p := s.g.Bin("multiply", s.g.SliceAxis(n, 0, 0, half), s.g.SliceAxis(n, 0, half, 2*half))
+		if all%2 == 1 {
+			p = s.g.Concat([]*graph.Node{p, s.g.SliceAxis(n, 0, all-1, all)}, 0)
+		}
+		n, all = p, half+all%2
+	}
+	n = s.g.Reshape(n, rest)
+	if graph.Float(n.DT) {
+		n = s.g.Convert(n, s.mode.Accumulate)
+	}
+	return &Val{Node: n, Axes: x.Axes[len(over):]}
+}
+
+// ---- indexing ----
+
+func (s *scope) gather(e *syntax.Gather) *Val {
+	targets := make([]string, len(e.Items))
+	at := make([]*Val, len(e.Items))
+	for i, it := range e.Items {
+		if s.groups[it.Index] != nil {
+			s.fail(it.Pos, "'%s' can stand for several indices, so it cannot select one position", it.Index)
+		}
+		if slices.Contains(targets[:i], it.Index) {
+			s.fail(it.Pos, "index '%s' is selected twice", it.Index)
+		}
+		targets[i], at[i] = it.Index, s.eval(it.X)
+		v := at[i]
+		if v.Node == nil || v.Node.DT != "i64" {
+			s.fail(it.Pos, "a position must be an integer, not %s", v)
+		}
+		if v.Index != "" && plain(v.Index) != it.Index && len(names([]string{v.Index})) > 0 && v.Node.Op == "arg" {
+			s.fail(it.Pos, "these positions are for index '%s', not '%s'", plain(v.Index), it.Index)
+		}
+	}
+	x := s.without(targets).eval(e.X)
+	for i, t := range targets {
+		if !x.has(t) {
+			s.fail(e.Items[i].Pos, "this has no index '%s' to select. It is %s", t, x)
+		}
+	}
+	return s.select_(x.each(func(x *Val) *Val {
+		for i, t := range targets {
+			if lo, hi, ok := at[i].Node.Range(); ok && s.sample == nil && x.dim(t) > 0 && (lo >= x.dim(t) || hi < 0) {
+				s.fail(e.Items[i].Pos, "position %d is outside index '%s' of length %d", lo, t, x.dim(t))
+			}
+		}
+		return s.take(x, targets, at)
+	}))
+}
+
+// take reads a tensor at one position per target axis, all at once.
+func (s *scope) take(x *Val, targets []string, at []*Val) *Val {
+	if len(targets) > 1 {
+		// Selections that amount to slices need no joint lookup.
+		out, seen := x, []string{}
+		for i, t := range targets {
+			clash := slices.ContainsFunc(at[i].Axes, func(a string) bool {
+				return slices.Contains(targets, a) || slices.Contains(seen, a) || slices.Contains(x.Axes, a)
+			})
+			if clash {
+				out = nil
+				break
+			}
+			seen = append(seen, at[i].Axes...)
+			out = s.take(out, []string{t}, at[i:i+1])
+			if s.strip(out).Node.Op == "gather" {
+				out = nil
+				break
+			}
+		}
+		if out != nil {
+			return out
+		}
+	}
+	axes, dims := s.join(syntax.Pos{}, at...)
+	var batch, free, rest []string
+	var batchDims, freeDims []int64
+	for i, a := range axes {
+		if slices.Contains(x.Axes, a) && !slices.Contains(targets, a) {
+			batch, batchDims = append(batch, a), append(batchDims, dims[i])
+		} else {
+			free, freeDims = append(free, a), append(freeDims, dims[i])
+		}
+	}
+	first := slices.Concat(batch, targets)
+	src := s.order(x, first, slices.Concat(batchDims, func() (d []int64) {
+		for _, t := range targets {
+			d = append(d, x.dim(t))
+		}
+		return
+	}()))
+	rest = src.Axes[len(first):]
+	idx := make([]*graph.Node, len(at))
+	for i, v := range at {
+		idx[i] = s.arrange(v, slices.Concat(batch, free), slices.Concat(batchDims, freeDims))
+	}
+	return &Val{Node: s.g.Gather(src.Node, idx, len(batch)), Axes: slices.Concat(batch, free, rest), Index: x.Index}
+}
+
+// swap is x{new=old}, including joined x{e=(f g)} and split x{(f g)=e} indices.
+func (s *scope) swap(e *syntax.Rename) *Val {
+	var from, to [][]string
+	var gone []string
+	for _, it := range e.Items {
+		from, to = append(from, s.expand(it.Old)), append(to, s.expand(it.New))
+		gone = append(gone, from[len(from)-1]...)
+	}
+	v := s.without(gone).eval(e.X)
+	for i, it := range e.Items {
+		for _, a := range from[i] {
+			if !v.has(a) {
+				s.fail(it.Pos, "this has no index '%s' to rename. It is %s", plain(a), v)
+			}
+		}
+		if len(from[i]) > 1 && len(to[i]) > 1 {
+			s.fail(it.Pos, "join or split indices one group at a time, as in x{e=(f g)} or x{(f g)=e}")
+		}
+	}
+	return s.select_(v.each(func(x *Val) *Val {
+		out := &Val{Node: x.Node, Axes: slices.Clone(x.Axes), Index: x.Index}
+		for i := range from {
+			if len(from[i]) == 1 && from[i][0] == x.Index && len(to[i]) == 1 {
+				out.Index = to[i][0]
+			}
+		}
+		for i := range from {
+			s.regroup(e.Items[i].Pos, out, from[i], to[i], i)
+		}
+		for i, a := range out.Axes {
+			out.Axes[i] = strings.TrimPrefix(a, "\x00")
+		}
+		for i, a := range out.Axes {
+			if slices.Contains(out.Axes[:i], a) {
+				s.fail(e.Pos, "this would have index '%s' twice", plain(a))
+			}
+		}
+		return out
+	}))
+}
+
+// regroup replaces the axes `from` by `to`, marked with \x00 so that swaps do not chain.
+func (s *scope) regroup(at syntax.Pos, x *Val, from, to []string, item int) {
+	first := slices.Index(x.Axes, from[0])
+	n := int64(1)
+	if len(from) > 1 {
+		var axes []string
+		var dims []int64
+		for i, a := range x.Axes {
+			if i == first {
+				for _, f := range from {
+					axes, dims = append(axes, f), append(dims, x.dim(f))
+					n *= x.dim(f)
+				}
+			} else if !slices.Contains(from, a) {
+				axes, dims = append(axes, a), append(dims, x.Node.Dims[i])
+			}
+		}
+		first = slices.Index(axes, from[0])
+		node := s.arrange(x, axes, dims)
+		x.Node = s.g.Reshape(node, slices.Concat(dims[:first], []int64{n}, dims[first+len(from):]))
+		x.Axes = slices.Concat(axes[:first], []string{"\x00" + to[0]}, axes[first+len(from):])
+		return
+	}
+	if len(to) == 1 {
+		x.Axes[first] = "\x00" + to[0]
+		return
+	}
+	// Split an index. One of the new lengths may follow from the others.
+	n = x.Node.Dims[first]
+	dims := make([]int64, len(to))
+	known, missing := int64(1), -1
+	for i, t := range to {
+		if size, ok := s.known(at, t); ok {
+			dims[i] = size
+			known *= size
+		} else if missing < 0 {
+			missing = i
+		} else {
+			s.fail(at, "the lengths of '%s' and '%s' are unknown. Set one with |%s| = …", to[missing], t, t)
+		}
+	}
+	if missing >= 0 {
+		if known == 0 || n%known != 0 {
+			if !s.fit(n, dims, known, 192) {
+				s.fail(at, "an index of length %d cannot be split into parts of length %d", n, known)
+			}
+			n = known * 192
+		}
+		dims[missing] = n / known
+	} else if known != n {
+		if !s.fit(n, dims, known, 1) {
+			s.fail(at, "index '%s' has length %d, but %s has %d positions", plain(from[0]), n, strings.Join(names(to), " × "), known)
+		}
+		n = known
+	}
+	x.Node = s.resize(x.Node, first, n)
+	x.Node = s.g.Reshape(x.Node, slices.Concat(x.Node.Dims[:first], dims, x.Node.Dims[first+1:]))
+	mark := make([]string, len(to))
+	for i, t := range to {
+		mark[i] = "\x00" + t
+	}
+	x.Axes = slices.Concat(x.Axes[:first], mark, x.Axes[first+1:])
+}

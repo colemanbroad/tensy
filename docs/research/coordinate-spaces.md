@@ -1,5 +1,9 @@
 # Coordinate spaces and collections
 
+> **Historical.** This was written for the Python compiler, whose syntax had
+> features that Tensy no longer has. Its commands and programs run at commit
+> [`4855703c`](https://github.com/colemanbroad/tensy/tree/4855703c). See [the language](../grammar.md) for the current rules.
+
 Exploratory reading notes. Tensy can use the record result below while
 keeping the language focused on numeric tensors.
 

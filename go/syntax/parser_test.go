@@ -1,53 +1,120 @@
 package syntax
 
 import (
-	"os"
-	"path/filepath"
+	"fmt"
+	"strings"
 	"testing"
 )
 
-func TestParseAllExamples(t *testing.T) {
-	paths, err := filepath.Glob("../../examples/*.tensy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(paths) < 7 {
-		t.Fatalf("expected >= 7 example files, got %d", len(paths))
-	}
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
+// show writes an expression with every grouping made explicit.
+func show(e Expr) string {
+	list := func(xs []Expr) string {
+		var out []string
+		for _, x := range xs {
+			out = append(out, show(x))
 		}
-		prog, errs := Parse(string(data), p)
-		if len(errs) > 0 {
-			t.Errorf("%s: parse errors: %v", p, errs)
+		return strings.Join(out, ", ")
+	}
+	groups := func(xs [][]string) string { return strings.ReplaceAll(strings.Trim(fmt.Sprint(xs), "[]"), "] [", "; ") }
+	switch e := e.(type) {
+	case *Num:
+		return e.Text
+	case *Name:
+		return e.ID
+	case *Len:
+		return "|" + e.Index + "|"
+	case *Unary:
+		return "(" + e.Op + " " + show(e.X) + ")"
+	case *Binary:
+		return "(" + show(e.L) + " " + e.Op + " " + show(e.R) + ")"
+	case *Contract:
+		return "(" + show(e.L) + " *{" + strings.Join(e.Over, " ") + "} " + show(e.R) + ")"
+	case *If:
+		return "(" + show(e.Then) + " if " + show(e.Cond) + " else " + show(e.Else) + ")"
+	case *Tuple:
+		return "(" + list(e.Items) + ")"
+	case *Call:
+		out := e.Fn.ID
+		if e.Grad != "" {
+			out = e.Grad + "{" + e.Wrt.ID + "}(" + out + ")"
 		}
-		if len(prog.Stmts) == 0 {
-			t.Errorf("%s: empty program", p)
+		if e.In != nil || e.Out != nil {
+			out += "{" + groups(e.In) + " → " + groups(e.Out) + "}"
+		}
+		return out + "(" + list(e.Args) + ")"
+	case *Reduce:
+		return e.Op + "{" + strings.Join(e.Over, " ") + "}" + show(e.X)
+	case *For:
+		return "for " + strings.Join(e.Over, " ") + "." + show(e.Body.Result)
+	case *Gather:
+		out := show(e.X) + "["
+		for _, it := range e.Items {
+			out += it.Index + "=" + show(it.X) + " "
+		}
+		return strings.TrimRight(out, " ") + "]"
+	case *Rename:
+		out := show(e.X) + "{"
+		for _, it := range e.Items {
+			out += fmt.Sprint(it.New, "=", it.Old, " ")
+		}
+		return strings.TrimRight(out, " ") + "}"
+	case *Field:
+		return show(e.X) + "." + e.Name
+	}
+	return fmt.Sprintf("%T", e)
+}
+
+func TestExpressions(t *testing.T) {
+	for src, want := range map[string]string{
+		"a + b * c - d":             "((a + (b * c)) - d)",
+		"-x^2":                      "(- (x ^ 2))",
+		"x^-1":                      "(x ^ (- 1))",
+		"x^y^z":                     "(x ^ (y ^ z))",
+		"a *i b *{j k} c":           "((a *{i} b) *{j k} c)",
+		"a * i":                     "(a * i)",
+		"sum{i} a * b + c":          "(sum{i}(a * b) + c)",
+		"sum{i j} (a + b)":          "sum{i j}(a + b)",
+		"2 * sum{i} a / n":          "(2 * sum{i}(a / n))",
+		"for i j. a + b":            "for i j.(a + b)",
+		"p + for i. a + b":          "(p + for i.(a + b))",
+		"a if b else c if d else e": "(a if b else (c if d else e))",
+		"not a and b or c":          "(((not a) and b) or c)",
+		"0 ≤ i < n":                 "((0 <= i) and (i < n))",
+		"x[i=a + 1 j=b]":            "x[i=(a + 1) j=b]",
+		"x{i=j}":                    "x{[i]=[j]}",
+		"x{e=(f g)}{(f g)=e}":       "x{[e]=[f g]}{[f g]=[e]}",
+		"f{a (h w) → c}(x, y)":      "f{a; h w → c}(x, y)",
+		"f{→ t}()":                  "f{ → t}()",
+		"grad{w}(f)(w, x)":          "grad{w}(f)(w, x)",
+		"value_and_grad{w}(f)(w)":   "value_and_grad{w}(f)(w)",
+		"p.a.b[i=0]":                "p.a.b[i=0]",
+		"|i| - 1":                   "(|i| - 1)",
+		"a // b % c":                "((a // b) % c)",
+		"x' + x\"":                  "(x' + x\")",
+	} {
+		f := Parse("a", "f() = "+src+"\n")
+		if len(f.Errors) > 0 {
+			t.Errorf("%s: %s", src, f.Errors[0])
+		} else if got := show(f.Funcs[0].Body.Result); got != want {
+			t.Errorf("%s parses as %s, want %s", src, got, want)
 		}
 	}
 }
 
-func TestParseUnifiedConstructs(t *testing.T) {
-	src := `y1 = dconv{p=o}(x, k)
-y2 = concat{p=e q=d -> r}(s, t)
-f1 = x{tok=ravel(gz gy gx)}
-log ls = log(x) if s % 100 == 0
-f(x[i ...]) -> [i ...]float
-    x + 1
-`
-	prog, errs := Parse(src, "test.tensy")
-	if len(errs) > 0 {
-		t.Fatalf("unexpected parse errors: %v", errs)
+// An error in one definition leaves the others usable, so an editor can still show them.
+func TestRecovery(t *testing.T) {
+	f := Parse("a", "# Adds.\nf(x) = x + 1\ng(x) = x +\nh(x)\n    y = )\n    y\ntype T\n    a : [i\ntype U\n    a b : [i]float\nk(x)\n    x\n")
+	var names []string
+	for _, fn := range f.Funcs {
+		names = append(names, fn.ID)
 	}
-	if len(prog.Stmts) != 5 {
-		t.Fatalf("expected 5 stmts, got %d", len(prog.Stmts))
+	if got := strings.Join(names, " "); !strings.HasPrefix(got, "f") || !strings.HasSuffix(got, "k") || len(f.Errors) != 3 {
+		t.Errorf("functions %s, errors %v", got, f.Errors)
 	}
-	if _, ok := prog.Stmts[3].(*LogStmt); !ok {
-		t.Fatalf("expected LogStmt, got %T", prog.Stmts[3])
+	if f.Funcs[0].Doc != "Adds." || f.Funcs[len(f.Funcs)-1].Last != 12 {
+		t.Errorf("doc %q, last line %d", f.Funcs[0].Doc, f.Funcs[len(f.Funcs)-1].Last)
 	}
-	if _, ok := prog.Stmts[4].(*FuncDef); !ok {
-		t.Fatalf("expected FuncDef, got %T", prog.Stmts[4])
+	if n := len(f.Records); n == 0 || len(f.Records[n-1].Fields) != 2 {
+		t.Errorf("records %+v", f.Records)
 	}
 }

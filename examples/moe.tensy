@@ -1,67 +1,45 @@
-# Mixture of Experts (SwiGLU top-k MoE) in Tensy.
+# Mixture of experts: each token uses its k best experts.
+# Uses stdlib.tensy: softmax, silu, smallest, mse.
 #
-# Shows two executable dispatch strategies side by side (plus the ragged
-# dependent-axis sketch at the bottom for comparison):
-#   1. `moe_gather`   - token-centric weight gather (6 lines, broadcasts via `...`)
-#   2. `moe_capacity` - expert-centric static-capacity dispatch (Switch / GShard)
-#   3. `moe_aux_loss` - Switch-Transformer load-balancing auxiliary loss
-#
-# Uses stdlib.tensy (softmax, silu).
+#   moe_gather    reads the weights of each token's experts
+#   moe_capacity  packs tokens into |c| places per expert (Switch, GShard)
 
 type MoeW
-    wr       : [e m]float    # router projection
-    wg wu wd : [e m f]float  # SwiGLU gate, up, down projections
+    wr       : [e m]float    # router
+    wg wu wd : [e m f]float  # gate, up and down projections of each expert
 
-# Top-k indices along e (descending; ties broken by lower index).
-# Descending rank `rk` is a bijection on e, so `sum{e} e * (rk == r)` is its inverse.
-topk(z[e ...], k : int) → [r ...]int
-    r = k
-    assert k ≤ e
-    rk = for e. sum{e'} ((z{e'=e} > z) + (z{e'=e} == z) * (e' < e))
-    for r. sum{e} e * (rk == r)
+# The k experts with the largest scores.
+topk(z[e ...], k : int) → [r ...]&e = smallest{e → r}(-z, k)
 
-# Switch-Transformer load-balancing auxiliary loss: |e| * sum_e (f_e * P_e).
-moe_aux_loss(z[n e ...], tp[n r ...])
-    probs = softmax{e}(z)
-    frac  = for e. mean{(n r)} (tp == e)  # fraction of picks routed to expert e
-    mp    = mean{n} probs                 # mean router probability for expert e
-    e * (frac *e mp)
+# Balances the load: large when popular experts also get high probability.
+moe_aux_loss(z[n e], picks : [n r]&e)
+    share = for e. mean{n r} (picks == e)
+    |e| * (share *e mean{n} softmax{e}(z))
 
-# 1. Token-centric gather-execute-combine (best for small batch / decode).
-#    Broadcasts automatically over any batch/sequence axes via `...`.
-moe_gather(x[m ...], p : MoeW, k : int)
-    z  = x *m p.wr              # router logits
-    tp = topk{e → r}(z, k)      # top-k expert ids
-    g  = softmax{r}(z[e = tp])  # normalized gates over top-k
-    h  = silu(x *m p.wg[e = tp]) * (x *m p.wu[e = tp])
-    y  = h *f p.wd[e = tp]
-    g *r y
+moe_gather(x[m ...], p : MoeW, k : int) → [m ...]
+    z     = x *m p.wr
+    picks = topk(z, k)
+    gate  = softmax{r}(z[e=picks])
+    h     = silu(x *m p.wg[e=picks]) * (x *m p.wu[e=picks])
+    gate *r (h *f p.wd[e=picks])
 
-# 2. Expert-centric static-capacity dispatch (Switch / GShard / XLA style).
-#    Packs tokens into fixed [e c m] expert buffers so each expert runs dense GEMMs
-#    with zero weight gathering; tokens whose slot >= cap are dropped.
-moe_capacity(x[n m ...], p : MoeW, k : int, cap : int)
-    c    = cap
-    z    = x *m p.wr
-    tp   = topk{e → r}(z, k)
-    g    = softmax{r}(z[e = tp])
-    in_e = (tp == (for e. e))  # 1 iff token n's r-th pick is expert e
-    # Exclusive prefix sum over (n, r) gives each token's slot inside expert e's buffer:
-    slot = for n r. sum{(n' r')} in_e{n'=n r'=r} * ((n' < n) + (n' == n) * (r' < r))
-    disp = in_e * (slot == (for c. c))  # dispatch mask (drops overflow >= cap)
-    xe   = sum{(n r)} x * disp          # pack tokens into [e c m] expert buffers
-    ye   = (silu(xe *m p.wg) * (xe *m p.wu)) *f p.wd
-    sum{(r e c)} (g * disp) * ye  # weighted combine back to [n m]
+# Tokens beyond an expert's capacity are dropped.
+moe_capacity(x[n m], p : MoeW, k : int, cap : int) → [n m]
+    |c|   = cap
+    z     = x *m p.wr
+    picks = topk(z, k)
+    gate  = softmax{r}(z[e=picks])
+    # t counts all picks in order. seen[t e] is how many up to t chose expert e.
+    chose = for e. picks{t=(n r)} == e
+    seen = scan t with seen = 0
+        seen + chose
+    place  = (for c. chose and seen == c + 1){(n r)=t}
+    packed = (sum{r} place) *n x
+    h      = silu(packed *m p.wg) * (packed *m p.wu)
+    (sum{r} gate * place) *{e c} (h *f p.wd)
 
-# 3. Ragged / dependent-axis dispatch (design sketch: exact preimage, no capacity drop):
-#    Uses dependent axis `d in Routed[e]` (lowers to grouped GEMM / `lax.ragged_dot`):
-#
-#    moe_ragged(x[n m], p : MoeW, k : int)
-#        z         = x *m p.wr
-#        tp        = topk{e -> r}(z, k)
-#        g         = softmax{r}(z[e = tp])
-#        Routed[e] = {n r : tp == e}            # variable-length bucket per expert e
-#        d in Routed[e]
-#        xe        = x[n = d.n]                 # [e ; d m] ragged pack (zero padding)
-#        ye        = (silu(xe *m p.wg) * (xe *m p.wu)) *f p.wd
-#        sum{e} sum{d} g[n = d.n, r = d.r] * ye * (d.n == n)
+moe_loss(p : MoeW, x[n m], y[n m], k : int) = mse{(n m)}(moe_gather(x, p, k), y)
+
+moe_capacity_loss(p : MoeW, x[n m], y[n m], k : int, cap : int)
+    z = x *m p.wr
+    mse{(n m)}(moe_capacity(x, p, k, cap), y) + 0.01 * moe_aux_loss(z, topk(z, k))

@@ -1,135 +1,70 @@
-// Package schedule parses, validates, and dumps plain-data external schedule
-// files (design/scheduling.md).
+// Package schedule reads files that say how a program runs without changing its results:
 //
-// Format:
-//
-//	# target: directive; directive
-//	*:             separable auto
-//	gpttrain:      recompute
-//	out:           layout z h w
-//	Batch:         shard gpu
-//
-// Rule: a schedule may control how code runs (layout, checkpointing,
-// separable rewrites, bounds checking, tiling/sharding hints), never the
-// mathematical values defined by the Tensy source.
+//	gpttrain: recompute      # or save, for loop steps in the backward pass
+//	out:      layout z h w   # order of an output's indices in memory
 package schedule
 
 import (
+	"fmt"
 	"strings"
+
 	"tensy/policy"
 )
 
-type Directive = policy.Directive
-type Rule = policy.Rule
-
-// Schedule is a collection of path- or domain-addressed scheduling rules.
-type Schedule struct {
-	Rules []Rule
-}
-
-var knownDirectives = map[string]bool{
-	"recompute":    true,
-	"save":         true,
-	"layout":       true,
-	"trust_bounds": true,
-	"check_bounds": true,
-	"separable":    true,
-	"tile":         true,
-	"shard":        true,
-	"block":        true,
-	"prefetch":     true,
-	"store":        true,
-	"stream":       true,
-}
+type Schedule struct{ Rules []policy.Rule }
 
 func Parse(src string) (*Schedule, error) {
-	rules, err := policy.Parse(src, "schedule", knownDirectives)
-	if err != nil {
-		return nil, err
-	}
-	return &Schedule{Rules: rules}, nil
+	rules, err := policy.Parse(src, "schedule", map[string]bool{"recompute": true, "save": true, "layout": true})
+	return &Schedule{rules}, err
 }
 
-// Format prints the schedule in aligned canonical form (editable lockfile format).
+// Add appends one rule.
+func (s *Schedule) Add(target, key string, args ...string) {
+	s.Rules = append(s.Rules, policy.Rule{Target: target, Directives: []policy.Directive{{Key: key, Args: args}}})
+}
+
+// Format writes the rules with aligned directives.
 func (s *Schedule) Format() string {
-	if s == nil || len(s.Rules) == 0 {
-		return ""
-	}
-	maxT := 0
+	width, out := 0, ""
 	for _, r := range s.Rules {
-		if len(r.Target) > maxT {
-			maxT = len(r.Target)
-		}
+		width = max(width, len(r.Target)+1)
 	}
-	var b strings.Builder
 	for _, r := range s.Rules {
-		parts := make([]string, len(r.Directives))
-		for i, d := range r.Directives {
-			parts[i] = d.String()
+		var parts []string
+		for _, d := range r.Directives {
+			parts = append(parts, d.String())
 		}
-		pad := strings.Repeat(" ", maxT-len(r.Target)+1)
-		b.WriteString(r.Target)
-		b.WriteByte(':')
-		b.WriteString(pad)
-		b.WriteString(strings.Join(parts, "; "))
-		b.WriteByte('\n')
+		out += fmt.Sprintf("%-*s %s\n", width, r.Target+":", strings.Join(parts, "; "))
 	}
-	return b.String()
+	return out
 }
 
-// Decision retains the line of the winning directive. Zero indicates a default.
+// Decision is a setting and the line that chose it. Line zero is the default.
 type Decision struct {
 	Value string
 	Line  int
 }
 
-// Resolve uses the same precedence for lowering and inspection. Bounds and
-// separable are global settings. Layout and checkpointing are path-specific.
-func (s *Schedule) Resolve(target, setting string) Decision {
-	var result Decision
+// Layout is the order of indices asked for an output. The last matching rule wins.
+func (s *Schedule) Layout(output string) Decision {
+	return s.find(output, func(d policy.Directive) (string, bool) { return strings.Join(d.Args, " "), d.Key == "layout" })
+}
+
+// Recompute says whether a function's backward pass repeats loop steps instead of saving them.
+func (s *Schedule) Recompute(fn string) bool {
+	return s.find(fn, func(d policy.Directive) (string, bool) { return d.Key, d.Key != "layout" }).Value == "recompute"
+}
+
+func (s *Schedule) find(target string, pick func(policy.Directive) (string, bool)) (out Decision) {
 	if s == nil {
-		return result
+		return out
 	}
 	for _, r := range s.Rules {
-		if target != "" && !policy.Match(r.Target, target) {
-			continue
-		}
 		for _, d := range r.Directives {
-			switch setting {
-			case "checkpoint":
-				if d.Key == "recompute" || d.Key == "save" {
-					result = Decision{d.Key, r.Line}
-				}
-			case "layout":
-				if d.Key == "layout" && len(d.Args) > 0 {
-					result = Decision{strings.Join(d.Args, " "), r.Line}
-				}
-			case "separable":
-				if d.Key == "separable" && len(d.Args) > 0 {
-					mode := "auto"
-					if strings.EqualFold(d.Args[0], "off") || strings.EqualFold(d.Args[0], "false") {
-						mode = "off"
-					}
-					result = Decision{mode, r.Line}
-				}
-			case "bounds":
-				if d.Key == "trust_bounds" || d.Key == "check_bounds" {
-					result = Decision{d.Key, r.Line}
-				}
+			if v, ok := pick(d); ok && policy.Match(r.Target, target) {
+				out = Decision{v, r.Line}
 			}
 		}
 	}
-	return result
+	return out
 }
-
-func (s *Schedule) RematFor(target string) (bool, bool) {
-	d := s.Resolve(target, "checkpoint")
-	return d.Value == "recompute", d.Line != 0
-}
-
-func (s *Schedule) OutputLayout(path string) []string {
-	return strings.Fields(s.Resolve(path, "layout").Value)
-}
-
-func (s *Schedule) SeparableEnabled() bool { return s.Resolve("", "separable").Value != "off" }
-func (s *Schedule) TrustBounds() bool      { return s.Resolve("", "bounds").Value == "trust_bounds" }

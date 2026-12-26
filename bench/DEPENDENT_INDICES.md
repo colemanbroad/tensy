@@ -1,5 +1,9 @@
 # Dependent indices in an editor
 
+> **Historical.** This was written for the Python compiler, whose syntax had
+> features that Tensy no longer has. Its commands and programs run at commit
+> [`4855703c`](https://github.com/colemanbroad/tensy/tree/4855703c). See [the language](../docs/grammar.md) for the current rules.
+
 Keep the feature experimental. The best case so far is graph attention.
 It replaces a hand-written grouped normalization with a call to the
 existing softmax. The Python JAX backend now runs this function on dense
@@ -14,7 +18,7 @@ levels. This replaces any previous inspection file in `examples/`.
 uv run --python 3.12 --with jax python bench/unet_levels.py --inspect > examples/.tensy-inspect.json
 ```
 
-In [unet_levels.tensy](../examples/unet_levels.tensy), hover on `skips`
+In [unet_levels.tensy](https://github.com/colemanbroad/tensy/blob/4855703c/examples/unet_levels.tensy), hover on `skips`
 at the assignment and again inside `unet_expand`. The trace follows each
 loop's visit order.
 
@@ -37,7 +41,7 @@ after changing inputs, or delete it to see only static types.
 ## Reading the examples
 
 Compare [edge lists](../examples/graph.tensy) with
-[incoming neighbor rows](../examples/graph_rows.tensy). The counts below
+[incoming neighbor rows](https://github.com/colemanbroad/tensy/blob/4855703c/examples/graph_rows.tensy). The counts below
 use revision 55b07f09, including both signatures and the then-shared
 extent declaration.
 Exclude blank lines, comments and whitespace.
@@ -65,7 +69,7 @@ sum. The comparison below uses nonempty rows because the original
 edge-list implementation divides by zero at an isolated vertex.
 
 For a counterexample, compare the first two functions in
-[dependent.tensy](../examples/dependent.tensy) with the same functions
+[dependent.tensy](https://github.com/colemanbroad/tensy/blob/4855703c/examples/dependent.tensy) with the same functions
 returning `sum{b} lengths` and `lengths[b=pick]` directly. The direct
 versions take four lines and 101 characters together. Introducing `t`
 takes six lines and 114 characters. The generated JAX source is identical.
@@ -105,7 +109,7 @@ those parallel bookkeeping structures while preserving navigation.
 ## Gather order
 
 Run `python -B bench/gather_order.py` with JAX and NumPy installed.
-The two [sequence examples](../examples/dependent.tensy) return the same
+The two [sequence examples](https://github.com/colemanbroad/tensy/blob/4855703c/examples/dependent.tensy) return the same
 feature vectors from selected rows. Consuming `t` first takes one line
 and 17 non-whitespace characters. Selecting rows first with a named index
 takes four lines and 56 characters, or two lines and 38 characters when
@@ -168,7 +172,7 @@ neighborhood changes at every step.
 ## Diamond traversals
 
 Run `python -B bench/diamond.py` with JAX and NumPy installed.
-The benchmark specializes the generic [diamond functions](../examples/diamond.tensy)
+The benchmark specializes the generic [diamond functions](https://github.com/colemanbroad/tensy/blob/4855703c/examples/diamond.tensy)
 for `a → (b, c) → d` before timing. It compares both legal traversal
 orders against explicit per-cell sums. For both the explicit kernel and
 the ordinary packed tensor call, it checks the gradient of a weighted

@@ -1,5 +1,9 @@
 # Numeric lengths and coordinate binders on CPU
 
+> **Historical.** This was written for the Python compiler, whose syntax had
+> features that Tensy no longer has. Its commands and programs run at commit
+> [`4855703c`](https://github.com/colemanbroad/tensy/tree/4855703c). See [the language](../docs/grammar.md) for the current rules.
+
 Measured on an Apple M5 Max, darwin/arm64, with JAX 0.12.1, NumPy 2.5.5 and Go 1.27.4.
 The compiler sources match `a4e08d8e`. Each suite ran separately. These comparisons use the
 hand-written implementations in this checkout. They do not measure a change from an earlier commit.

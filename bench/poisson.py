@@ -1,14 +1,11 @@
-# /// script
-# requires-python = ">=3.11,<3.14"
-# dependencies = ["jax==0.12.1", "numpy", "scipy", "plotly"]
-# ///
-"""Run with uv run bench/poisson.py [--plot /tmp/poisson.html].
+"""Run with just meshes, or uv run --with jax,scipy,plotly python -m bench.poisson --plot poisson.html.
 
 Solve -Δu = 2π² sin(πx) sin(πy) on the unit square, with u = (x-y)/4
 on the boundary. Sample the source at triangle centroids. Compare the
 matrix-free solve with sparse assembly and the exact continuum solution.
 """
 import argparse
+import time
 
 import jax
 import numpy as np
@@ -16,8 +13,16 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import Delaunay
 
-from diamond import ROOT, time_ms
-from tensy.tojax import load_files
+from bench.compiled import Function
+
+## Median milliseconds of a program, without the first runs.
+def time_ms(fn, args, repeats):
+    inputs, exe, times = fn.inputs(args), fn.program(args)[2], []
+    for _ in range(5 + repeats):
+        start = time.perf_counter()
+        jax.block_until_ready(exe.execute(inputs))
+        times.append(1e3 * (time.perf_counter() - start))
+    return np.median(times[5:])
 
 
 def mesh(n):
@@ -70,10 +75,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plot", metavar="FILE", help="save an interactive HTML surface")
     args = parser.parse_args()
-    jax.config.update("jax_enable_x64", True)
-    ns = load_files([str(ROOT / "examples/poisson.tensy")])
-    solve = jax.jit(ns["poisson"], static_argnames=("steps",))
-
     print(jax.devices()[0], "float64, median warm solve including geometry")
     print("vertices  triangles  steps  max vs sparse  RMS vs exact  time (ms)")
     for n in (8, 16, 32, 64):
@@ -85,17 +86,14 @@ def main():
         # Deliberately give Tensy both clockwise and counterclockwise triangles.
         mixed = node.copy()
         mixed[::2] = node[::2, ::-1]
-        inputs = jax.device_put((x, mixed, source, fixed, value))
         steps = 5 * n
-
-        def run():
-            return solve(*inputs, steps=steps, tol=1e-10).block_until_ready()
-
-        u = np.asarray(run())
+        solve = Function("poisson", "poisson", "--f64", "--static", f"steps={steps}")
+        inputs = dict(x=x, node=mixed, source=source, fixed=fixed, value=value, tol=1e-10)
+        u = np.asarray(solve(inputs)["out"])
         np.testing.assert_array_equal(u[fixed], value[fixed])
         np.testing.assert_allclose(u, ref, atol=1e-9, rtol=0, equal_nan=False)
         rms = np.sqrt(np.mean((u - exact) ** 2))
-        ms = time_ms(run, 10)
+        ms = time_ms(solve, inputs, 10)
         diff = np.max(np.abs(u - ref))
         print(f"{len(x):8}  {len(node):9}  {steps:5}  {diff:13.2e}  {rms:12.2e}  {ms:9.3f}")
         if args.plot and n == 16:

@@ -5,39 +5,35 @@ import (
 	"strings"
 	"testing"
 
-	"tensy/check"
+	"tensy/compile"
+	"tensy/syntax"
 )
 
-func TestBuildAndRenderDiagrams(t *testing.T) {
-	stdBytes, err := os.ReadFile("../../examples/stdlib.tensy")
+func TestDiagram(t *testing.T) {
+	var files []*syntax.File
+	for _, n := range []string{"stdlib", "gpt2", "gmm", "components"} {
+		src, err := os.ReadFile("../../examples/" + n + ".tensy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, syntax.Parse(n, string(src)))
+	}
+	report := compile.Check(files)
+	g, err := Build(files, report, "gptattn")
 	if err != nil {
 		t.Fatal(err)
 	}
-	gptBytes, err := os.ReadFile("../../examples/gpt2.tensy")
-	if err != nil {
-		t.Fatal(err)
+	for text, want := range map[string]string{g.ASCII(): "══ [*h pos *c ...]", g.Mermaid(): `==>|"pos *dim ..."|`, g.DOT(): `digraph "gptattn"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %s in:\n%s", want, text)
+		}
 	}
-	an := check.Analyze([]check.SourceFile{
-		{Path: "stdlib.tensy", Src: string(stdBytes)},
-		{Path: "gpt2.tensy", Src: string(gptBytes)},
-	})
-	if len(an.Diags) > 0 {
-		t.Fatalf("check errors: %v", an.Diags)
-	}
-	g, err := Build(an, "gptattn")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mm := g.RenderMermaid()
-	if !strings.Contains(mm, "flowchart LR") || !strings.Contains(mm, "*dim") || !strings.Contains(mm, "*{h c}") {
-		t.Fatalf("unexpected mermaid output:\n%s", mm)
-	}
-	dot := g.RenderDOT()
-	if !strings.Contains(dot, "digraph gptattn") {
-		t.Fatalf("unexpected dot output:\n%s", dot)
-	}
-	asc := g.RenderASCII()
-	if !strings.Contains(asc, "Penrose tensor graph: gptattn") {
-		t.Fatalf("unexpected ascii output:\n%s", asc)
+	for _, f := range files {
+		for _, fn := range f.Funcs {
+			g, err := Build(files, report, fn.ID)
+			if err != nil || strings.Contains(g.ASCII(), "?") {
+				t.Errorf("%s: %v\n%s", fn.ID, err, g.ASCII())
+			}
+		}
 	}
 }
