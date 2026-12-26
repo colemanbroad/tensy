@@ -27,6 +27,8 @@ func TestRun(t *testing.T) {
 		"one.tensy":  "main()\n    |i| = 2\n    z = for i. 1.0 + i\n    z\n",
 		"cube.tensy": "main(x[a b c]) = 2 * x\n",
 		"none.tensy": "f(x) = x\n",
+		"long.tensy": "main()\n    |i| = 12\n    for i. i\n",
+		"loop.tensy": "steps(x)\n    |s| = 3\n    for s with a = x\n        half = a / 2\n        half\n\nmain()\n    y = steps(1.0)\n    y\n",
 		"rows.csv":   "x, y\n0, 0\n3, 0\n0, 4\n",
 		"one.csv":    "0\n0\n",
 		"bad.csv":    "1,2\n3,oops\n",
@@ -52,6 +54,10 @@ func TestRun(t *testing.T) {
 		{"dist.tensy x=gone.npy", "no such file"},
 		{"dist.tensy points", "neither a .tensy file nor an input"},
 		{example, "accuracy 1\nmap [row=18 col=36]\n"},
+		{"--probe g/loss[step=-1] " + example, "main/p/train/trained/g/loss[step=-1] 1.7"},
+		{"--probe steps/half,main/y/steps/a[s=1] -o log.npz loop.tensy", "y 0.125\nmain/y/steps/a[s=1] 0.5\nmain/y/steps/half [s=3]\n0.5  0.25  0.125"},
+		{"--probe y/none loop.tensy", "warning: probe \"y/none\" matches nothing"},
+		{"long.tensy", "0  1  2  3  4  …  7  8  9  10  11\n"},
 		{"none.tensy", "none.tensy has no function main to run"},
 	} {
 		cmd := exec.Command(tool, append([]string{"run"}, strings.Fields(c.args)...)...)

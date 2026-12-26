@@ -30,7 +30,8 @@ type EncW
 # ---- layers ----
 
 mlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim])
-    affine{f dim}(gelu(affine{dim f}(x, wa, ba)), wb, bb)
+    a = gelu(affine{dim f}(x, wa, ba))
+    affine{f dim}(a, wb, bb)
 
 mha(x[tok dim ...], w[j dim h c], bq[j h c], wo[h c dim], bo[dim])
     z = x *dim w + bq
@@ -53,7 +54,11 @@ band(co[...], u : [...]int, d : int)
 # Position embedding of token coordinates, which may be fractional.
 sincos(cz[...], cy[...], cx[...]) → [d ...]float
     dz = 2 * (|d| // 6)
-    for d. band(cz, d, dz) if d < dz else band(cy, d - dz, dz) if d < 2 * dz else band(cx, d - 2 * dz, |d| - 2 * dz)
+    for d.
+        z = band(cz, d, dz)
+        y = band(cy, d - dz, dz)
+        x = band(cx, d - 2 * dz, |d| - 2 * dz)
+        z if d < dz else y if d < 2 * dz else x
 
 # Tokens after every block, before the final norm.
 resid(h0[tok dim ...], p : EncW) → [l tok dim ...]

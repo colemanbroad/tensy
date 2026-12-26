@@ -250,8 +250,20 @@ func encode[T any](w io.Writer, xs []float64, to func(float64) T) error {
 
 // ---- printing ----
 
+// ends lists the positions to print, with -1 for a gap in the middle.
+func ends(n, most int64) (out []int64) {
+	for i := range n {
+		if n <= most || i < most/2 || i >= n-most/2 {
+			out = append(out, i)
+		} else if i == most/2 {
+			out = append(out, -1)
+		}
+	}
+	return out
+}
+
 // String writes one matrix per position of the axes before the last two, with
-// conditions as a picture. It stops after a few entries of each axis.
+// conditions as a picture. A long axis shows its ends.
 func (a Array) String(axes []string) string {
 	most, gap := int64(10), "  "
 	if a.DType == "i1" && len(a.Dims) > 0 {
@@ -284,26 +296,30 @@ func (a Array) String(axes []string) string {
 			fmt.Fprintf(&out, "[%s]\n", at[1:])
 		}
 		data := a.Data[page*rows*cols:]
-		width := make([]int, min(cols, most))
-		for r := range min(rows, most) {
-			for c := range width {
-				width[c] = max(width[c], len([]rune(cell(data[r*cols+int64(c)]))))
-			}
-		}
-		for r := range min(rows, most) {
-			for c, w := range width {
-				if c > 0 {
-					out.WriteString(gap)
+		across, width := ends(cols, most), map[int64]int{}
+		var lines [][]string
+		for _, r := range ends(rows, most) {
+			var line []string
+			for _, c := range across {
+				text := "…"
+				if r >= 0 && c >= 0 {
+					text = cell(data[r*cols+c])
 				}
-				fmt.Fprintf(&out, "%*s", w, cell(data[r*cols+int64(c)]))
+				line, width[c] = append(line, text), max(width[c], len([]rune(text)))
 			}
-			if cols > most {
-				out.WriteString(gap + "…")
+			if r < 0 {
+				line = []string{"…"}
 			}
-			out.WriteString("\n")
+			lines = append(lines, line)
 		}
-		if rows > most {
-			out.WriteString("…\n")
+		for _, line := range lines {
+			for i, text := range line {
+				if len(line) == len(across) {
+					text = fmt.Sprintf("%*s", width[across[i]], text)
+				}
+				line[i] = text
+			}
+			out.WriteString(strings.Join(line, gap) + "\n")
 		}
 	}
 	return strings.TrimSuffix(out.String(), "\n")

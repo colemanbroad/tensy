@@ -256,14 +256,38 @@ similar(x[i], y[i])
     sum{i} a * b
 ```
 
-`similar/a/scaled/top` and `similar/b/scaled/top` are the two maxima. `--probe`
-returns the values at such paths, and [precision rules](precision.md#scopes) use
-them too. The last line of a function and a line that assigns several names add
-no variable to the path.
+`similar/a/scaled/top` and `similar/b/scaled/top` are the two maxima, and
+`similar/a/scaled` is what the first call returns. The fields of a record that
+you build count as variables, and a line that assigns several names goes by the
+first. The last line of a function adds no variable to the path.
+
+`--probe` also returns the values at some paths. The end of a path is enough,
+`*` stands for one name and `**` for any number. Values inside a loop over `t`
+have the index `t`, with one entry per step, and `[t=-1]` picks the last one.
+
+```sh
+tensy run --probe g/loss examples/spiral.tensy
+tensy run --probe 'trained/g[step=-1],map/net' -o log.npz examples/spiral.tensy
+```
 
 With `sum{i} scaled(x) * scaled(y)`, both maxima would be `similar/scaled/top`.
-Asking for that path is an error that shows which call needs a name. Probes
-cannot return values from inside a loop.
+Asking for that path is an error that shows which call needs a name.
+
+[Precision rules](precision.md#scopes) use the same paths, and so do schedules,
+which change how a program runs but not what it computes.
+
+```text
+gptloss: recompute
+gpt2/x:  save
+out.wp:  layout dim pos
+```
+
+`recompute` repeats the steps of a loop in the backward pass instead of storing
+their values. It covers every loop at or below its path, and the innermost rule
+wins. For the GPT-2 example with 8 layers, `gpt2/x: recompute` lowers the
+workspace from 102 to 22 MiB and takes 9% longer. `layout` orders the indices of
+an output in memory. Pass the file with `--schedule`, and print the choices for
+a program with `--dump-schedule`.
 
 ## Running
 

@@ -122,6 +122,15 @@ func MatchSegments(pat, actual []string) bool {
 	return false
 }
 
+// Applies matches a rule's target with the path of a scope. A standalone * sets
+// what the compiled function starts with.
+func Applies(target, path []string) bool {
+	if len(target) == 1 && target[0] == "*" {
+		return len(path) == 1
+	}
+	return MatchSegments(target, path)
+}
+
 func Match(pattern, path string) bool {
 	return MatchSegments(strings.Split(pattern, "/"), strings.Split(path, "/"))
 }

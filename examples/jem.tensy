@@ -78,7 +78,9 @@ headmlp(x[dim ...], p : MlpW)
 # Head MLP, linear, L2-norm, cosine logits against prototypes.
 jemhead(x[dim ...], p : HeadW)
     z = affine{hid' bot}(headmlp(x, p.mlp), p.w3, p.b3)
-    l2norm{bot}(z, 1e-6) *bot l2norm{bot}(p.pr, 1e-6) / tp
+    u = l2norm{bot}(z, 1e-6)
+    v = l2norm{bot}(p.pr, 1e-6)
+    u *bot v / tp
 
 shead(x[dim ...], p : SHeadW) = affine{hid' sdim}(headmlp(x, p.mlp), p.w3, p.b3)
 
@@ -108,7 +110,11 @@ dy(d : JemIn) = for gy. gy + d.so.y - d.t_o.y
 dx(d : JemIn) = for gx. gx + d.so.x - d.t_o.x
 
 # Student tokens that fall inside the teacher crop.
-inside(d : JemIn) = for gz gy gx. 0 ≤ dz(d) < |gz| and 0 ≤ dy(d) < |gy| and 0 ≤ dx(d) < |gx|
+inside(d : JemIn)
+    z = dz(d)
+    y = dy(d)
+    x = dx(d)
+    for gz gy gx. 0 ≤ z < |gz| and 0 ≤ y < |gy| and 0 ≤ x < |gx|
 
 # Teacher values at the student's tokens. Tokens outside the crop read the
 # nearest one, and `inside` gives them no weight.
@@ -186,4 +192,8 @@ jem_loss(visible, masked, global_loss, struct_loss, st : int)
     wv * visible + wk * masked + wglob(st) * global_loss + wstru(st) * struct_loss
 
 jem(w : JemW, tw : TeachW, d : JemIn, st : int)
-    jem_loss(klterm(d, w, tw, 1), klterm(d, w, tw, 0), rglobal(d, w), rstruct(d, w, tw), st)
+    visible     = klterm(d, w, tw, 1)
+    masked      = klterm(d, w, tw, 0)
+    global_loss = rglobal(d, w)
+    struct_loss = rstruct(d, w, tw)
+    jem_loss(visible, masked, global_loss, struct_loss, st)

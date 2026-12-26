@@ -460,7 +460,8 @@ func (t *tape) while(w *Node, d []*Node) {
 		}
 	}
 	loop := g.open(up, b.N)
-	c := &copier{g: g, w: w, to: loop, memo: map[*Node]*Node{}}
+	loop.Remat, b.Back = b.Remat, true
+	c := &copier{g: g, w: w, to: loop, memo: map[*Node]*Node{}, within: map[*Node]bool{}}
 	c.memo[b.Count] = g.Bin("subtract", g.Int(b.N-1), loop.Count)
 	var init []*Node
 	at := 0
@@ -524,10 +525,30 @@ func (t *tape) while(w *Node, d []*Node) {
 
 // copier moves backward operations out of the forward loop's scope.
 type copier struct {
-	g    *Graph
-	w    *Node  // the forward loop
-	to   *Block // the loop body being written
-	memo map[*Node]*Node
+	g      *Graph
+	w      *Node  // the forward loop
+	to     *Block // the loop body being written
+	memo   map[*Node]*Node
+	within map[*Node]bool
+}
+
+// inside tells whether a value depends on the step of the forward loop. A gradient that comes
+// from a loop around it can be as deep as the forward body without being part of it.
+func (c *copier) inside(n *Node) bool {
+	b := c.w.Body
+	if n.Blk.depth < b.depth {
+		return false
+	}
+	if in, ok := c.within[n]; ok {
+		return in
+	}
+	in := false
+	for x := n.Blk; x != nil && !in; x = x.up {
+		in = x == b
+	}
+	in = in || slices.ContainsFunc(n.In, c.inside) || n.Body != nil && slices.ContainsFunc(n.Body.captures(), c.inside)
+	c.within[n] = in
+	return in
 }
 
 func (c *copier) copy(n *Node) *Node {
@@ -535,7 +556,7 @@ func (c *copier) copy(n *Node) *Node {
 		return m
 	}
 	b := c.w.Body
-	if n.Blk.depth < b.depth {
+	if !c.inside(n) {
 		return n
 	}
 	var m *Node
@@ -564,6 +585,7 @@ func (c *copier) copy(n *Node) *Node {
 func (c *copier) body(b *Block) *Block {
 	outside := c.to
 	out := c.g.open(outside, b.N)
+	out.Remat = b.Remat
 	c.to = out
 	defer func() { c.to = outside }()
 	c.memo[b.Count] = out.Count
@@ -581,10 +603,10 @@ func (c *copier) body(b *Block) *Block {
 // cheap tells whether the backward body recomputes a value instead of storing it.
 func (c *copier) cheap(n *Node) bool {
 	b := c.w.Body
-	if n.Op == "param" || n.Op == "get" && !c.g.Remat {
+	if n.Op == "param" || n.Op == "get" && !b.Remat {
 		return false
 	}
-	if c.g.Remat {
+	if b.Remat {
 		return true
 	}
 	switch n.Op {

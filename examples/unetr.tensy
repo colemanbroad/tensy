@@ -83,7 +83,8 @@ res(x[b p c], k : ResW) → [b p c]float
 
 resp(x[b p c], k : ResPW) → [b p c"]float
     y = lrelu(znorm{p}(conv(x, k.wa), 1e-5), 0.01)
-    lrelu(znorm{p}(x *c k.wp, 1e-5) + znorm{p}(conv{p c' u c"}(y, k.wb), 1e-5), 0.01)
+    s = znorm{p}(x *c k.wp, 1e-5)
+    lrelu(s + znorm{p}(conv{p c' u c"}(y, k.wb), 1e-5), 0.01)
 
 unetr_step(x[b p c], k : StepW) → [b p' c']float = res{b p' c'}(upconv(x, k.wt), k.k)
 

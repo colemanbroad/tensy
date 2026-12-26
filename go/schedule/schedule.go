@@ -1,11 +1,13 @@
 // Package schedule reads files that say how a program runs without changing its results:
 //
-//	gpttrain: recompute      # or save, for loop steps in the backward pass
-//	out:      layout z h w   # order of an output's indices in memory
+//	gpttrain:    recompute     # repeat loop steps in the backward pass, here and in everything it calls
+//	gpt2/x:      save          # store their values instead, for the loop assigned to x
+//	out:         layout z h w  # order of an output's indices in memory
 package schedule
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"tensy/policy"
@@ -45,26 +47,52 @@ type Decision struct {
 	Line  int
 }
 
-// Layout is the order of indices asked for an output. The last matching rule wins.
-func (s *Schedule) Layout(output string) Decision {
-	return s.find(output, func(d policy.Directive) (string, bool) { return strings.Join(d.Args, " "), d.Key == "layout" })
+// Resolver answers for one compilation and remembers which rules it used.
+type Resolver struct {
+	rules []policy.Rule
+	used  map[int]bool
 }
 
-// Recompute says whether a function's backward pass repeats loop steps instead of saving them.
-func (s *Schedule) Recompute(fn string) bool {
-	return s.find(fn, func(d policy.Directive) (string, bool) { return d.Key, d.Key != "layout" }).Value == "recompute"
-}
-
-func (s *Schedule) find(target string, pick func(policy.Directive) (string, bool)) (out Decision) {
+func (s *Schedule) Resolver() *Resolver {
 	if s == nil {
-		return out
+		s = &Schedule{}
 	}
-	for _, r := range s.Rules {
-		for _, d := range r.Directives {
-			if v, ok := pick(d); ok && policy.Match(r.Target, target) {
-				out = Decision{v, r.Line}
+	return &Resolver{s.Rules, map[int]bool{}}
+}
+
+// Layout is the order asked for the indices of an output. The last rule that lists all of them wins.
+func (r *Resolver) Layout(output string, indices []string) (out Decision) {
+	for _, rule := range r.rules {
+		for _, d := range rule.Directives {
+			if d.Key == "layout" && slices.Equal(slices.Sorted(slices.Values(d.Args)), slices.Sorted(slices.Values(indices))) && policy.Match(rule.Target, output) {
+				out, r.used[rule.Line] = Decision{strings.Join(d.Args, " "), rule.Line}, true
 			}
 		}
 	}
 	return out
+}
+
+// Backward tells whether the backward pass of a loop should save or recompute its steps.
+// A loop follows the innermost scope around it that has a rule.
+func (r *Resolver) Backward(path []string) (out Decision) {
+	for i := range path {
+		for _, rule := range r.rules {
+			for _, d := range rule.Directives {
+				if d.Key != "layout" && policy.Applies(strings.Split(rule.Target, "/"), path[:i+1]) {
+					out, r.used[rule.Line] = Decision{d.Key, rule.Line}, true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Check reports a rule that nothing used.
+func (r *Resolver) Check() error {
+	for _, rule := range r.rules {
+		if !r.used[rule.Line] {
+			return fmt.Errorf("schedule line %d: %q matched no loop, or no output with these indices", rule.Line, rule.Target)
+		}
+	}
+	return nil
 }

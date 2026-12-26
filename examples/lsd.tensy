@@ -21,7 +21,9 @@ blur1(a[p ...], g[k]) → [p ...]
 
 # 3D separable filter over any scalar, vector or tensor volume.
 blur3(a[z y x ...], gz[kz], gy[ky], gx[kx]) → [z y x ...]
-    blur1{x kx}(blur1{y ky}(blur1{z kz}(a, gz), gy), gx)
+    az = blur1{z kz}(a, gz)
+    ay = blur1{y ky}(az, gy)
+    blur1{x kx}(ay, gx)
 
 gaussian(size : int, sigma) → [k]
     |k| = size

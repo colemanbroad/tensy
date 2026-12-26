@@ -61,7 +61,7 @@ func fields(files []*syntax.File, path string, t *syntax.Type) (out []string) {
 // run compiles main for the shapes of its inputs, executes it and prints what it returns.
 func run(args []string) {
 	f := flag.NewFlagSet("run", flag.ExitOnError)
-	save := f.String("o", "", "")
+	save, probe := f.String("o", "", ""), f.String("probe", "", "")
 	f.Parse(args)
 	paths, named, in := inputs(f.Args())
 	files, _ := checked(paths)
@@ -76,7 +76,7 @@ func run(args []string) {
 	if main == nil {
 		fatal(fmt.Errorf("%s has no function main to run", strings.Join(paths, ", ")))
 	}
-	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}}
+	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}, Probes: probes(*probe)}
 	for _, p := range main.Params {
 		for _, path := range fields(files, p.ID, p.Type) {
 			a, ok := in[path]
@@ -95,10 +95,7 @@ func run(args []string) {
 	if len(named) > 0 {
 		fatal(fmt.Errorf("main has no input %s", named[0]))
 	}
-	m, err := compile.Compile(files, "main", o)
-	if err != nil {
-		fatal(err)
-	}
+	m := compiled(files, "main", o)
 	values := map[string][]float64{}
 	for _, l := range m.Inputs {
 		if values[l.Path] = in[l.Path].Data; l.DType == "i64" {
@@ -148,8 +145,11 @@ func whole(name string, a data.Array) {
 	}
 }
 
-// title names a result after its field, or after the variable that main returns.
+// title names a result after its field or the variable that main returns, and a probed value after its path.
 func title(main *syntax.Func, path string) string {
+	if at, ok := strings.CutPrefix(path, "probe:"); ok {
+		return at
+	}
 	returned := map[string]syntax.Expr{"out": main.Body.Result}
 	if t, ok := main.Body.Result.(*syntax.Tuple); ok {
 		for i, x := range t.Items {

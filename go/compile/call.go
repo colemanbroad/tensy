@@ -16,7 +16,11 @@ import (
 func (s *scope) call(e *syntax.Call) *Val {
 	args := make([]*Val, len(e.Args))
 	for i, a := range e.Args {
-		args[i] = s.eval(a)
+		in := s
+		if len(e.Fields) > 0 {
+			in = s.named(e.Fields[i].ID)
+		}
+		args[i] = in.eval(a)
 	}
 	id := e.Fn.ID
 	if r := s.records[id]; r != nil {
@@ -175,7 +179,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	}
 	file := s.file(f.File)
 	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), given: map[string]syntax.Pos{}, sizes: maps.Clone(file.sizes), inner: map[string][]int64{},
-		groups: map[string][]string{}, coords: map[string]*coord{}, looped: s.looped,
+		groups: map[string][]string{}, coords: map[string]*coord{},
 		path: append(slices.Clone(s.path), f.ID), calls: append(slices.Clone(s.calls), syntax.Name{Pos: e.Pos, ID: f.ID})}
 	in.mode = s.prec.At(in.path, s.mode)
 
@@ -306,7 +310,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 
 	v := s.body(e, in)
 	seen := map[string]string{}
-	return v.each(func(x *Val) *Val {
+	v = v.each(func(x *Val) *Val {
 		clear(seen)
 		out := *x
 		out.Axes = make([]string, len(x.Axes))
@@ -328,6 +332,10 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		}
 		return &out
 	})
+	if len(in.path) > 1 {
+		in.probe(in.path, e.Pos, v)
+	}
+	return v
 }
 
 // body evaluates the called function. Its errors are reported at the outermost call.
@@ -414,19 +422,16 @@ func (s *scope) loop(e *syntax.Loop) *Val {
 func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mode) (out, wider []*Val) {
 	all := &Val{Items: state}
 	init := all.nodes()
-	count := len(init)
-	if e.Scan {
-		for _, x := range init[:count] {
-			init = append(init, s.g.Fill(0, slices.Concat([]int64{max(n, 1)}, x.Dims), x.DT))
-		}
+	count, before, seen, shown := len(init), len(s.found), maps.Clone(s.first), 0
+	if s.opts.Inspection != nil {
+		shown = len(s.opts.Inspection.Bindings)
 	}
 	done := s.g.Loop(max(n, 1), init, func(i *graph.Node, now []*graph.Node) []*graph.Node {
 		in := s.child()
-		in.looped = true
 		in.sizes[e.Over] = n
 		in.coords[e.Over] = &coord{at: i}
 		delete(in.vars, e.Over)
-		cur := all.with(now[:count])
+		cur := all.with(now)
 		for _, v := range e.Vars {
 			delete(in.given, v.ID) // a loop variable can hide a name from outside
 		}
@@ -460,29 +465,55 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 			after = append(after, s.like(next[j], state[j]).nodes()...)
 		}
 		if e.Scan {
-			for j, x := range after[:count] {
-				after = append(after, s.g.Put(now[count+j], x, 0, i))
+			for _, x := range after {
+				s.g.Keep(x, true, 0)
 			}
+		}
+		for _, p := range s.found[before:] {
+			step, one := p.pick(e.Over, n)
+			for _, x := range p.v.nodes() {
+				s.g.Keep(x, !one, step)
+			}
+			p.one = one
 		}
 		return after
 	})
 	if wider != nil {
+		s.found, s.first = s.found[:before], seen
+		if s.opts.Inspection != nil {
+			s.opts.Inspection.Bindings = s.opts.Inspection.Bindings[:shown]
+		}
 		return nil, wider
+	}
+	body := done[0].In[0].Body
+	choice := s.schedule.Backward(s.path)
+	body.Remat = choice.Value == "recompute" || choice.Value == "" && s.opts.Remat
+	s.loops = append(s.loops, looped{strings.Join(s.path, "/"), choice.Line, body})
+	extra := done[count:] // what the steps kept
+	stack := func(x *Val) *Val {
+		buf := extra[0]
+		extra = extra[1:]
+		if n == 0 {
+			buf = s.g.SliceAxis(buf, 0, 0, 0)
+		}
+		return &Val{Node: buf, Axes: slices.Concat([]string{e.Over}, x.Axes), Index: x.Index}
+	}
+	var stacked []*Val
+	if e.Scan {
+		for _, v := range state {
+			stacked = append(stacked, v.each(stack))
+		}
+	}
+	for _, p := range s.found[before:] {
+		if p.one {
+			p.v = p.v.with(extra)
+			extra = extra[len(p.v.nodes()):]
+		} else {
+			p.v = p.v.each(stack)
+		}
 	}
 	switch {
 	case e.Scan:
-		stacked := make([]*Val, 0, len(state))
-		k := count
-		for _, v := range state {
-			stacked = append(stacked, v.each(func(x *Val) *Val {
-				buf := done[k]
-				k++
-				if n == 0 {
-					buf = s.g.SliceAxis(buf, 0, 0, 0)
-				}
-				return &Val{Node: buf, Axes: slices.Concat([]string{e.Over}, x.Axes), Index: x.Index}
-			}))
-		}
 		return stacked, nil
 	case n == 0:
 		return state, nil

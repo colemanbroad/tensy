@@ -3,6 +3,7 @@ package compile
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,25 +17,26 @@ import (
 
 // Compiler holds what all functions of one compilation share.
 type Compiler struct {
-	g          *graph.Graph
-	funcs      map[string]*syntax.Func
-	records    map[string]*syntax.Record
-	files      map[string]*syntax.File
-	constants  map[string]*scope
-	prec       *precision.Resolver
-	host       precision.Mode
-	opts       Options
-	inputs     []Leaf
-	args       []*graph.Node
-	lengths    map[string]int64 // of each index of a parameter or record in it
-	binders    int
-	probes     []*probe
-	probed     []*Val
-	probeNames []string
-	seen       map[string]kept
-	ambiguous  *syntax.Error // the first probe that stands for two values
-	sample     *sampler      // set when checking
-	report     *Report
+	g         *graph.Graph
+	funcs     map[string]*syntax.Func
+	records   map[string]*syntax.Record
+	files     map[string]*syntax.File
+	constants map[string]*scope
+	prec      *precision.Resolver
+	host      precision.Mode
+	opts      Options
+	inputs    []Leaf
+	args      []*graph.Node
+	lengths   map[string]int64 // of each index of a parameter or record in it
+	binders   int
+	probes    []*probe
+	found     []*found          // for the probes
+	first     map[string]*found // under each name
+	schedule  *schedule.Resolver
+	loops     []looped
+	ambiguous *syntax.Error // the first probe that stands for two values
+	sample    *sampler      // set when checking
+	report    *Report
 }
 
 type Options struct {
@@ -86,7 +88,7 @@ type Binding struct {
 
 func newCompiler(files []*syntax.File) *Compiler {
 	c := &Compiler{g: graph.New(), funcs: map[string]*syntax.Func{}, records: map[string]*syntax.Record{}, files: map[string]*syntax.File{},
-		constants: map[string]*scope{}, lengths: map[string]int64{}, seen: map[string]kept{}, host: precision.Uniform("f32")}
+		constants: map[string]*scope{}, lengths: map[string]int64{}, first: map[string]*found{}, schedule: (*schedule.Schedule)(nil).Resolver(), host: precision.Uniform("f32")}
 	for _, f := range files {
 		c.files[f.Path] = f
 		for _, fn := range f.Funcs {
@@ -150,8 +152,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	if opts.Float != "f32" && opts.Float != "f64" {
 		return nil, fmt.Errorf("inputs can be f32 or f64, not %q", opts.Float)
 	}
-	c.opts, c.host, c.prec = opts, precision.Uniform(opts.Float), opts.Precision.Resolver()
-	c.g.Remat = opts.Remat || opts.Schedule.Recompute(name)
+	c.opts, c.host, c.prec, c.schedule = opts, precision.Uniform(opts.Float), opts.Precision.Resolver(), opts.Schedule.Resolver()
 	for _, p := range opts.Probes {
 		q, err := parseProbe(p)
 		if err != nil {
@@ -189,21 +190,36 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		usual = c.declared(f)
 	}
 	c.tidy(v, usual, 0).paths("out", func(path string, x *Val) {
-		if want := strings.Fields(opts.Schedule.Layout(path).Value); len(want) == len(x.Axes) && subset(want, names(x.Axes)) {
-			x = c.like(x, want)
+		var have, want []string
+		var dims []int64
+		for _, a := range x.Axes {
+			have = append(have, plain(a))
 		}
-		output(path, x)
+		for _, a := range strings.Fields(c.schedule.Layout(path, have).Value) {
+			i := slices.Index(have, a)
+			want, dims = append(want, x.Axes[i]), append(dims, x.Node.Dims[i])
+		}
+		output(path, c.order(x, want, dims))
 	})
 	m.Results = len(outs)
-	for i, x := range c.probed {
-		output(c.probeNames[i], x)
+	for _, f := range c.found {
+		f.v.paths(f.name, output)
 	}
 	for _, p := range c.probes {
 		if !p.matched {
 			m.UnmatchedProbes = append(m.UnmatchedProbes, p.raw)
+			continue
+		}
+		for axis := range p.at {
+			if !p.picked[axis] {
+				return nil, fmt.Errorf("probe %s: there is no index '%s' to pick from", p.raw, axis)
+			}
 		}
 	}
-	m.decisions(opts)
+	if err := c.schedule.Check(); err != nil {
+		return nil, err
+	}
+	m.decisions(c)
 	m.MLIR = c.g.Module(c.args, outs)
 	return m, nil
 }
@@ -381,7 +397,14 @@ func (s *scope) length(at syntax.Pos, path, home, name string) int64 {
 
 // ---- decisions, probes and types for the editor ----
 
-func (m *Module) decisions(opts Options) {
+// looped is a loop of the program and the schedule rule for its backward pass.
+type looped struct {
+	path string
+	line int
+	body *graph.Block
+}
+
+func (m *Module) decisions(c *Compiler) {
 	out, info := &schedule.Schedule{}, map[string]schedule.Decision{}
 	for _, l := range m.Outputs[:m.Results] {
 		if len(l.Axes) == 0 {
@@ -389,14 +412,24 @@ func (m *Module) decisions(opts Options) {
 		}
 		out.Add(l.Path, "layout", l.Axes...)
 		d := schedule.Decision{Value: strings.Join(l.Axes, " ")}
-		if rule := opts.Schedule.Layout(l.Path); rule.Value == d.Value {
+		if rule := c.schedule.Layout(l.Path, l.Axes); rule.Value == d.Value {
 			d = rule
 		}
 		info[l.Path+" layout"] = d
 	}
+	for _, l := range c.loops {
+		d := schedule.Decision{Value: "save", Line: l.line}
+		if l.body.Remat {
+			d.Value = "recompute"
+		}
+		if _, listed := info[l.path+" loop"]; l.body.Back && !listed {
+			out.Add(l.path, d.Value)
+			info[l.path+" loop"] = d
+		}
+	}
 	m.Schedule = out.Format()
-	if opts.Inspection != nil {
-		opts.Inspection.Schedule = info
+	if c.opts.Inspection != nil {
+		c.opts.Inspection.Schedule = info
 	}
 }
 
@@ -406,16 +439,23 @@ type probe struct {
 	path    []string
 	at      map[string]int64
 	matched bool
+	picked  map[string]bool // the indices of `at` that some value has
 }
 
-// kept is a value that a probe returns, with the calls that led to it.
-type kept struct {
-	v     *Val
-	calls []syntax.Name
+// found is a value that a probe returns.
+type found struct {
+	*probe
+	name  string
+	whole *Val
+	v     *Val             // what is left after picking positions
+	rest  map[string]int64 // positions along the loops around the value
+	one   bool             // the innermost of those loops keeps a single step
+	pos   syntax.Pos
+	calls []syntax.Name // that led to it
 }
 
 func parseProbe(raw string) (*probe, error) {
-	p := &probe{raw: raw, at: map[string]int64{}}
+	p := &probe{raw: raw, at: map[string]int64{}, picked: map[string]bool{}}
 	path, picks, sliced := strings.Cut(strings.TrimSpace(raw), "[")
 	if sliced {
 		picks, ok := strings.CutSuffix(picks, "]")
@@ -442,69 +482,73 @@ func parseProbe(raw string) (*probe, error) {
 	return p, nil
 }
 
-// probe keeps a value that a probe asks for. Values inside loops have no single result.
-func (s *scope) probe(name string, v *Val) {
-	if s.looped || len(s.calls) == 0 {
+// position is the entry that a probe asks for along an index. Negative ones count from the end.
+func (p *found) position(axis string, size int64) int64 {
+	n := p.at[axis]
+	if n < -size || n >= size {
+		panic(&syntax.Error{Pos: p.pos, Msg: fmt.Sprintf("probe %s: %s=%d is outside 0 to %d", p.raw, axis, n, size-1)})
+	}
+	delete(p.rest, axis)
+	p.picked[axis] = true
+	return (n + size) % size
+}
+
+// pick is the step that a probe asks for in a loop around its value.
+func (p *found) pick(axis string, size int64) (step int64, ok bool) {
+	if _, ok := p.rest[axis]; !ok {
+		return 0, false
+	}
+	return p.position(axis, size), true
+}
+
+// probe keeps a value that a probe asks for. The loops around it add their steps later.
+func (s *scope) probe(path []string, at syntax.Pos, v *Val) {
+	if len(s.calls) == 0 {
 		return
 	}
-	path := append(slices.Clone(s.path), name)
 	for _, p := range s.probes {
 		if !policy.MatchSegments(p.path, path) {
 			continue
 		}
 		p.matched = true
-		key := "probe:" + strings.Join(path, "/")
+		f := &found{p, "probe:" + strings.Join(path, "/"), v, v, maps.Clone(p.at), false, at, s.calls}
 		var picks []string
-		x := v
-		for _, axis := range slices.Sorted(keys(p.at)) {
-			n := p.at[axis]
-			picks = append(picks, fmt.Sprintf("%s=%d", axis, n))
-			x = x.each(func(x *Val) *Val {
+		axes := slices.Sorted(maps.Keys(p.at))
+		for _, axis := range axes {
+			picks = append(picks, fmt.Sprintf("%s=%d", axis, p.at[axis]))
+		}
+		if len(picks) > 0 {
+			f.name += "[" + strings.Join(picks, ",") + "]"
+		}
+		if old := s.first[f.name]; old != nil {
+			if s.ambiguous == nil && !slices.Equal(old.whole.nodes(), v.nodes()) {
+				s.ambiguous = f.twice(old, strings.Join(path, "/"))
+			}
+			continue
+		}
+		s.first[f.name] = f
+		for _, axis := range axes {
+			f.v = f.v.each(func(x *Val) *Val {
 				i := slices.IndexFunc(x.Axes, func(a string) bool { return plain(a) == axis })
 				if i < 0 {
 					return x
 				}
-				size := x.Node.Dims[i]
-				if n < -size || n >= size {
-					panic(&syntax.Error{Pos: s.fn.Pos, Msg: fmt.Sprintf("probe %s: %s=%d is outside 0 to %d", p.raw, axis, n, size-1)})
-				}
-				return &Val{Node: s.g.At(x.Node, i, s.g.Int((n+size)%size)), Axes: slices.Delete(slices.Clone(x.Axes), i, i+1)}
+				at := s.g.Int(f.position(axis, x.Node.Dims[i]))
+				return &Val{Node: s.g.At(x.Node, i, at), Axes: slices.Delete(slices.Clone(x.Axes), i, i+1)}
 			})
 		}
-		if len(picks) > 0 {
-			key += "[" + strings.Join(picks, ",") + "]"
-		}
-		if old, ok := s.seen[key]; ok {
-			if s.ambiguous == nil && !slices.Equal(old.v.nodes(), v.nodes()) {
-				s.ambiguous = s.twice(strings.Join(path, "/"), old.calls)
-			}
-			continue
-		}
-		s.seen[key] = kept{v, s.calls}
-		x.paths(key, func(path string, x *Val) {
-			s.probed, s.probeNames = append(s.probed, x), append(s.probeNames, path)
-		})
+		s.found = append(s.found, f)
 	}
 }
 
-// twice explains two values with one path, which come from calling a function twice in one expression.
-func (s *scope) twice(path string, old []syntax.Name) *syntax.Error {
-	for i, call := range s.calls {
-		if i < len(old) && call != old[i] {
-			return &syntax.Error{Pos: call.Pos, Msg: fmt.Sprintf("'%s' stands for two values, since %s is also called at line %d. Name the result of one call first, as in y = %s(…)", path, call.ID, old[i].Line, call.ID)}
+// twice explains why a path leads to two values. Mostly, one expression calls a function twice.
+func (f *found) twice(old *found, path string) *syntax.Error {
+	for i, call := range f.calls {
+		if i < len(old.calls) && call != old.calls[i] {
+			return &syntax.Error{Pos: call.Pos, Msg: fmt.Sprintf("'%s' stands for two values, since %s is also called at line %d. Name the result of one call first, as in y = %s(…)", path, call.ID, old.calls[i].Line, call.ID)}
 		}
 	}
-	return &syntax.Error{Pos: s.fn.Pos, Msg: fmt.Sprintf("'%s' stands for two values. Rename one of them", path)}
-}
-
-func keys[V any](m map[string]V) func(func(string) bool) {
-	return func(yield func(string) bool) {
-		for k := range m {
-			if !yield(k) {
-				return
-			}
-		}
-	}
+	return &syntax.Error{Pos: f.pos, Msg: fmt.Sprintf("'%s' stands for two values, here and at line %d. Rename one of them", path, old.pos.Line)}
 }
 
 // record tells the editor about a binding.

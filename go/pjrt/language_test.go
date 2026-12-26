@@ -151,7 +151,7 @@ func TestOptions(t *testing.T) {
 	o.Probes = []string{"f/h", "**/z[b=1]", "f/missing", "f/s"}
 	p := compiled(t, files, "f", o)
 	got := run(t, p, in)
-	if !slices.Equal(p.UnmatchedProbes, []string{"f/missing", "f/s"}) || p.Results != 2 || len(got) != 4 {
+	if !slices.Equal(p.UnmatchedProbes, []string{"f/missing"}) || p.Results != 2 || len(got) != 5 {
 		t.Fatalf("%v unmatched, %d results, %d outputs", p.UnmatchedProbes, p.Results, len(got))
 	}
 	if !near(got[2], []float64{4, 5, -4, -5}) || !near(got[3], []float64{math.Tanh(-4), math.Tanh(-5)}) || p.Outputs[3].Path != "probe:f/y/act/z[b=1]" {
@@ -192,6 +192,107 @@ func TestOptions(t *testing.T) {
 	}
 	if d := o.Inspection.Schedule["out layout"]; d.Line != 1 || len(o.Inspection.Bindings) == 0 {
 		t.Errorf("inspection %+v", o.Inspection)
+	}
+}
+
+// A probe inside a loop returns the value at every step, or at the one it asks for.
+func TestLoopProbes(t *testing.T) {
+	src := "f(x[i])\n    |s| = 3\n    y = for s with a = x\n        b = a * 2\n        b + s\n    sum{i} y\n" +
+		"g(x[i])\n    |r| = 2\n    |t| = 2\n    p, q = for r with p = x, q = 0\n        d = grad{x}(f)(p)\n        c = scan t with u = p\n            v = u + 10 * t\n            v\n        c[t=1], q + d\n    (sum{i} p) + sum{i} q\n" +
+		"h(x[i])\n    |s| = 3\n    for s with a = 0\n        b = for i. a + x * s\n        b\n" +
+		"twin(x[i])\n    d = x * 2\n    d\nk(x[i])\n    twin = for i.\n        d = x * 3\n        d\n    twin + twin(x)\n"
+	files := load(t, "", src)
+	in := map[string][]float64{"x": {1, -1}}
+	for _, c := range []struct {
+		fn, probe, path string
+		axes            []string
+		want            []float64
+	}{
+		{"f", "f/y/b", "f/y/b", []string{"s", "i"}, []float64{2, -2, 4, -4, 10, -6}},
+		{"f", "f/y/a", "f/y/a", []string{"s", "i"}, []float64{1, -1, 2, -2, 5, -3}},
+		{"f", "f/y/b[s=1]", "f/y/b[s=1]", []string{"i"}, []float64{4, -4}},
+		{"f", "f/y/b[s=-1,i=0]", "f/y/b[i=0,s=-1]", nil, []float64{10}},
+		{"f", "f/y", "f/y", []string{"i"}, []float64{12, -4}},
+		{"g", "g/p/d", "g/p/d", []string{"r", "i"}, []float64{8, 8, 8, 8}},
+		{"g", "g/p/d/f/y/b[s=0]", "g/p/d/f/y/b[s=0]", []string{"r", "i"}, []float64{2, -2, 22, 18}},
+		{"g", "g/p/c/v", "g/p/c/v", []string{"r", "t", "i"}, []float64{1, -1, 11, 9, 11, 9, 21, 19}},
+		{"g", "g/p/c/v[t=1]", "g/p/c/v[t=1]", []string{"r", "i"}, []float64{11, 9, 21, 19}},
+		{"g", "g/p/q", "g/p/q", []string{"r", "i"}, []float64{0, 0, 8, 8}},
+		{"g", "g/q", "g/q", []string{"i"}, []float64{16, 16}},
+		{"g", "g/p/c", "g/p/c", []string{"r", "t", "i"}, []float64{1, -1, 11, 9, 11, 9, 21, 19}},
+		{"h", "h/b", "h/b", []string{"s", "i"}, []float64{0, 0, 1, -1, 3, -3}}, // the state widens first
+	} {
+		for _, grad := range []string{"", "x"} {
+			o := compile.Options{Float: "f64", Dims: map[string]int64{"i": 2}}
+			if c.fn != "h" {
+				o.Grad = grad
+			}
+			plain := run(t, compiled(t, files, c.fn, o), in)
+			o.Probes = []string{c.probe}
+			p := compiled(t, files, c.fn, o)
+			got := run(t, p, in)
+			leaf := p.Outputs[len(p.Outputs)-1]
+			if leaf.Path != "probe:"+c.path || !slices.Equal(leaf.Axes, c.axes) || !near(got[len(got)-1], c.want) {
+				t.Errorf("%s gives %s %v %v, want %v %v", c.probe, leaf.Path, leaf.Axes, got[len(got)-1], c.axes, c.want)
+			}
+			for i, x := range plain {
+				if !near(got[i], x) {
+					t.Errorf("%s changes result %d of %s from %v to %v", c.probe, i, c.fn, x, got[i])
+				}
+			}
+		}
+	}
+	for probe, want := range map[string]string{
+		"f/y/b[s=3]": "s=3 is outside 0 to 2",
+		"f/y/b[z=0]": "there is no index 'z'",
+		"k/twin/d":   "'k/twin/d' stands for two values, here and at line 27. Rename one",
+	} {
+		_, err := compile.Compile(files, probe[:1], compile.Options{Dims: map[string]int64{"i": 2}, Probes: []string{probe}})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s gives %v, want %q", probe, err, want)
+		}
+	}
+}
+
+// A schedule chooses for each loop whether its backward pass stores or repeats the steps.
+func TestSchedulePaths(t *testing.T) {
+	files := load(t, "", "f(x[i])\n    |s| = 4\n    a = turn(x)\n    b = for s with b = a\n        sin(b) * a\n    sum{i} b\nturn(x[i])\n    |s| = 5\n    for s with y = x\n        tanh(y) * exp(y)\n")
+	in := map[string][]float64{"x": {0.3, -0.2}}
+	o := compile.Options{Float: "f64", Grad: "x", Dims: map[string]int64{"i": 2}}
+	want := run(t, compiled(t, files, "f", o), in)
+	programs := map[string]bool{}
+	for rules, choices := range map[string]string{
+		"":                         "f/a/turn: save\nf/b:      save\n",
+		"f: recompute":             "f/a/turn: recompute\nf/b:      recompute\n",
+		"*: recompute\nturn: save": "f/a/turn: save\nf/b:      recompute\n",
+		"f/a: recompute":           "f/a/turn: recompute\nf/b:      save\n",
+	} {
+		s, err := schedule.Parse(rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Schedule = s
+		p := compiled(t, files, "f", o)
+		if !strings.HasSuffix(p.Schedule, choices) {
+			t.Errorf("%q gives\n%s", rules, p.Schedule)
+		}
+		if got := run(t, p, in); !near(got[0], want[0]) || !near(got[1], want[1]) {
+			t.Errorf("%q changes the result from %v to %v", rules, want, got)
+		}
+		programs[p.MLIR] = true
+	}
+	if len(programs) != 4 {
+		t.Errorf("four schedules give %d programs", len(programs))
+	}
+	o.Schedule, _ = schedule.Parse("f/c: recompute")
+	if _, err := compile.Compile(files, "f", o); err == nil || !strings.Contains(err.Error(), "matched no loop") {
+		t.Errorf("an unused rule gives %v", err)
+	}
+	files = load(t, "", "type L\n    w : [i j]float\ng(p : L) = 2 * p\n")
+	o = compile.Options{Float: "f64", Dims: map[string]int64{"i": 2, "j": 3}}
+	o.Schedule, _ = schedule.Parse("out.w: layout j i")
+	if got := run(t, compiled(t, files, "g", o), map[string][]float64{"p.w": {1, 2, 3, 4, 5, 6}})[0]; !near(got, []float64{2, 8, 4, 10, 6, 12}) {
+		t.Errorf("the transposed field is %v", got)
 	}
 }
 

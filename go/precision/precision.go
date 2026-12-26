@@ -78,10 +78,7 @@ func (r *Resolver) At(path []string, m Mode) Mode {
 		return m
 	}
 	for i, rule := range r.rules {
-		if len(rule.target) == 1 && rule.target[0] == "*" && len(path) != 1 {
-			continue
-		}
-		if !policy.MatchSegments(rule.target, path) {
+		if !policy.Applies(rule.target, path) {
 			continue
 		}
 		r.used[i] = true

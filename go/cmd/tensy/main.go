@@ -27,7 +27,7 @@ import (
 
 const usage = `tensy runs named-index tensor programs with XLA
 
-  tensy run     [-o OUT.npz] FILE... [x=DATA...]         run the function main
+  tensy run     [-o OUT.npz] [--probe PATHS] FILE... [x=DATA...]    run the function main
   tensy check   FILE...
   tensy shapes  FILE...
   tensy fmt     [-w | --check] [--lint] [--ascii] FILE...
@@ -143,7 +143,7 @@ func (j *job) options() compile.Options {
 	if *j.f64 {
 		o.Float = "f64"
 	}
-	o.Probes = strings.FieldsFunc(*j.probe, func(r rune) bool { return r == ',' })
+	o.Probes = probes(*j.probe)
 	if *j.schedule != "" {
 		src, err := os.ReadFile(*j.schedule)
 		if err != nil {
@@ -167,7 +167,11 @@ func (j *job) options() compile.Options {
 
 func (j *job) compile(o compile.Options) *compile.Module {
 	files, _ := checked(j.Args())
-	m, err := compile.Compile(files, *j.fn, o)
+	return compiled(files, *j.fn, o)
+}
+
+func compiled(files []*syntax.File, fn string, o compile.Options) *compile.Module {
+	m, err := compile.Compile(files, fn, o)
 	if err != nil {
 		fatal(err)
 	}
@@ -175,6 +179,15 @@ func (j *job) compile(o compile.Options) *compile.Module {
 		fmt.Fprintf(os.Stderr, "warning: probe %q matches nothing\n", p)
 	}
 	return m
+}
+
+// probes splits f/x,f/y[i=0,j=1] at the commas outside brackets.
+func probes(list string) []string {
+	inside := false
+	return strings.FieldsFunc(list, func(r rune) bool {
+		inside = r == '[' || inside && r != ']'
+		return r == ',' && !inside
+	})
 }
 
 // snapshot is what --inspect prints. Inputs maps each source file to its hash.

@@ -27,7 +27,6 @@ type scope struct {
 	reduced []string      // indices of enclosing reductions, which may pair up freely
 	path    []string      // the functions and variables that led here, as in f/y/g
 	calls   []syntax.Name // the functions among them, each where it was called
-	looped  bool          // inside a loop body
 	mode    precision.Mode
 }
 
@@ -689,7 +688,9 @@ func (s *scope) assign(st *syntax.Assign) {
 		s.set(first.Name, v, false)
 		return
 	}
-	v := s.eval(st.Value)
+	in := s.named(st.Targets[0].ID) // the path takes the first name, but a precision rule for it covers only its storage
+	in.mode = saved
+	v := in.eval(st.Value)
 	if v.Node != nil || v.Rec != "" || len(v.Items) != len(st.Targets) {
 		s.fail(st.Pos, "%d names cannot unpack %s", len(st.Targets), v)
 	}
@@ -715,7 +716,7 @@ func (s *scope) set(n syntax.Name, v *Val, storage bool) {
 	s.note(n.Pos, v)
 	s.vars[n.ID] = v
 	s.record(n, v, storage)
-	s.probe(n.ID, v)
+	s.probe(append(slices.Clone(s.path), n.ID), n.Pos, v)
 }
 
 // store rounds the floating parts of a value to the storage format.

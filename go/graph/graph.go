@@ -35,15 +35,17 @@ type Block struct {
 	Count   *Node
 	Params  []*Node
 	Results []*Node
+	Remat   bool // the backward pass repeats this body instead of storing its values
+	Back    bool // it has a backward pass
 	saved   map[*Node]int
+	kept    []*Node // the next values of the state that Keep adds
 }
 
 type Graph struct {
-	Remat bool // recompute loop bodies in the backward pass
-	seen  map[string]*Node
-	top   *Block
-	cur   *Block
-	next  int
+	seen map[string]*Node
+	top  *Block
+	cur  *Block
+	next int
 }
 
 func New() *Graph {
@@ -949,6 +951,7 @@ func (g *Graph) open(up *Block, n int64) *Block {
 }
 
 // Loop runs body n times. The body maps the counter and the state to the next state.
+// What the body keeps follows the state in the result.
 func (g *Graph) Loop(n int64, init []*Node, body func(i *Node, state []*Node) []*Node) []*Node {
 	if n == 0 {
 		return init
@@ -959,9 +962,27 @@ func (g *Graph) Loop(n int64, init []*Node, body func(i *Node, state []*Node) []
 		b.Params = append(b.Params, g.param(b, x.Dims, x.DT))
 	}
 	g.cur = b
-	b.Results = body(b.Count, slices.Clone(b.Params))
+	b.Results = append(body(b.Count, slices.Clone(b.Params[:len(init)])), b.kept...)
 	g.cur = saved
+	for _, p := range b.Params[len(init):] {
+		init = append(init, g.Fill(0, p.Dims, p.DT))
+	}
 	return g.loop(b, init)
+}
+
+// Keep makes the loop around it return x as well, for all steps or for a single one.
+func (g *Graph) Keep(x *Node, all bool, step int64) {
+	b, dims := g.cur, x.Dims
+	if all {
+		dims = append([]int64{b.N}, dims...)
+	}
+	p := g.param(b, dims, x.DT)
+	b.Params = append(b.Params, p)
+	if all {
+		b.kept = append(b.kept, g.Put(p, x, 0, b.Count))
+	} else {
+		b.kept = append(b.kept, g.Select(g.Broadcast(g.Cmp("EQ", b.Count, g.Int(step)), x.Dims, nil), x, p))
+	}
 }
 
 func (g *Graph) loop(b *Block, init []*Node) []*Node {
