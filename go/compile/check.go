@@ -127,7 +127,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 		v, err := c.attempt(f)
 		if !t.changed {
 			if err == nil {
-				r.Shown[f.ID] = signature(f, v.each(func(x *Val) *Val { return c.like(x, declared(f)) }))
+				r.Shown[f.ID] = signature(f, v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) }))
 			}
 			return err
 		}
@@ -344,7 +344,7 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 	}
 	first := map[string]syntax.Pos{}
 	global := func(n syntax.Name) {
-		if old, ok := first[n.ID]; ok {
+		if old, ok := first[n.ID]; ok && (n.ID != "main" || old.File == n.File) {
 			fail(n.Pos, "'%s' is already defined at %s", n.ID, old)
 		} else if builtins[n.ID] != "" || slices.Contains(syntax.Reductions, n.ID) || n.ID == "grad" || n.ID == "value_and_grad" {
 			fail(n.Pos, "'%s' is built in", n.ID)

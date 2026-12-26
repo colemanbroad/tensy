@@ -3,6 +3,7 @@ package pjrt
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -34,7 +35,10 @@ func Plugin(name string) (*pjrt.Plugin, error) {
 					return
 				}
 				targetDir := filepath.Join(instPath, "go-xla")
-				if instErr := installer.CPUAutoInstall(targetDir, true, installer.Normal); instErr != nil {
+				stdout := os.Stdout
+				os.Stdout = os.Stderr // the installer prints its progress, but programs own the output
+				instErr := installer.CPUAutoInstall(targetDir, true, installer.Normal)
+				if os.Stdout = stdout; instErr != nil {
 					initErr = fmt.Errorf("auto-install PJRT CPU plugin: %w (initial error: %v)", instErr, err)
 					return
 				}

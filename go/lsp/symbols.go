@@ -85,7 +85,7 @@ func (t *table) link() {
 	for changed := true; changed; {
 		changed = false
 		for _, r := range t.reads {
-			for _, name := range strings.FieldsFunc(r.typ, func(c rune) bool { return strings.ContainsRune("[]() ,:&.→", c) }) {
+			for _, name := range indexNames(r.typ) {
 				a, b := t.own[r.owner][name], t.own[r.from][name]
 				if b == nil || a == b || slices.Contains(t.links[a], b) {
 					continue
@@ -99,6 +99,11 @@ func (t *table) link() {
 			}
 		}
 	}
+}
+
+// indexNames lists the words of a type or signature.
+func indexNames(typ string) []string {
+	return strings.FieldsFunc(typ, func(c rune) bool { return strings.ContainsRune("[]() ,:&.→", c) })
 }
 
 // same lists the symbols that must share a name with s. Reading w.k needs the
@@ -243,7 +248,10 @@ func (w walker) expr(e syntax.Expr) {
 	case *syntax.Call:
 		shown, _, _ := strings.Cut(w.report.Shown[e.Fn.ID], " where ")
 		if e.In != nil {
-			_, shown, _ = strings.Cut(shown, ") → ")
+			// The list names the indices of the parameters. Only the result's own keep their names.
+			params, result, _ := strings.Cut(shown, ") → ")
+			listed := indexNames(params)
+			shown = strings.Join(slices.DeleteFunc(indexNames(result), func(n string) bool { return slices.Contains(listed, n) }), " ")
 		}
 		if e.Out == nil {
 			w.reads = append(w.reads, use{w.owner, e.Fn.ID, shown})

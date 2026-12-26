@@ -1,0 +1,62 @@
+# Trains a small network to tell two spirals apart, and draws what it learned.
+# Run it with `tensy run spiral.tensy`.
+
+type Net
+    wa : [d h]float
+    ba : [h]float
+    wb : [h h']float
+    bb : [h']float
+    wc : [h']float
+
+# Positive where the network expects the second spiral.
+net(x[d ...], p : Net) = tanh(tanh(x *d p.wa + p.ba) *h p.wb + p.bb) *h' p.wc
+
+loss(p : Net, x[c n d]) = mean{c n} log(1 + exp((1 - 2 * c) * net(x, p)))
+
+# Adam
+train(p : Net, x[c n d]) → Net
+    |step| = 1000
+    p, m, v = for step with p = p, m = 0, v = 0
+        g  = grad{p}(loss)(p, x)
+        m' = 0.9 * m + 0.1 * g
+        v' = 0.99 * v + 0.01 * g^2
+        p - 0.01 * m' / (sqrt(v') + 1e-8), m', v'
+    p
+
+# Point n of spiral c. The second is the first turned by half a circle.
+spirals() → [c n d]
+    |c| = 2
+    |n| = 100
+    |d| = 2
+    for c n d.
+        r = (n + 5) / 105
+        a = 3 * pi * r + pi * c
+        r * (cos(a) if d == 0 else sin(a))
+
+# Repeatable numbers between -1 and 1 that look random.
+noise(seed[...])
+    t = sin(12.9898 * seed + 1) * 437.585
+    2 * (t - floor(t)) - 1
+
+# Weights to start from.
+start() → Net
+    |d|  = 2
+    |h|  = 32
+    |h'| = 32
+    Net(
+        wa = for d h. 3 * noise(d + 2 * h),
+        ba = for h. 2 * noise(h + 100),
+        wb = for h h'. noise(h + 32 * h' + 200) / 4,
+        bb = for h'. noise(h' + 2000) / 4,
+        wc = for h'. noise(h' + 3000) / 4
+    )
+
+main()
+    |row|    = 18
+    |col|    = 36
+    x        = spirals()
+    p        = train(start(), x)
+    accuracy = mean{c n} ((net(x, p) > 0) == (c == 1))
+    grid     = for row col d. 2 * col / |col| - 1 if d == 0 else 1 - 2 * row / |row|
+    map      = net(grid, p) > 0
+    accuracy, map

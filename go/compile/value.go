@@ -210,15 +210,52 @@ func (c *Compiler) like(v *Val, want []string) *Val {
 	return c.order(v, axes, dims)
 }
 
+// tidy orders the axes of every tensor: those in want, then those of each
+// enclosing field as its type lists them.
+func (c *Compiler) tidy(v *Val, want []string, depth int) *Val {
+	if v.Node != nil {
+		var axes []string
+		var dims []int64
+		for _, a := range want {
+			if slices.Contains(v.Axes, a) && !slices.Contains(axes, a) {
+				axes, dims = append(axes, a), append(dims, v.dim(a))
+			}
+		}
+		return c.order(v, axes, dims)
+	}
+	out := *v
+	out.Items = make([]*Val, len(v.Items))
+	for i, x := range v.Items {
+		if v.Rec == "" {
+			out.Items[i] = c.tidy(x, want, depth)
+			continue
+		}
+		own := slices.Clone(want)
+		for _, s := range c.records[v.Rec].Fields[i].Type.Slots {
+			own = append(own, strings.Repeat(".", depth+1)+s.Name)
+		}
+		out.Items[i] = c.tidy(x, own, depth+1)
+	}
+	return &out
+}
+
 // declared is the order of the indices in f's result. Without a declared
-// result, it is the order of the parameters.
-func declared(f *syntax.Func) (out []string) {
+// result, it is the order in which the parameters and then the body name them.
+func (c *Compiler) declared(f *syntax.Func) (out []string) {
 	slots := f.Slots()
 	if f.Result != nil {
 		slots = f.Result.Slots
 	}
 	for _, s := range slots {
 		out = append(out, s.Name)
+	}
+	if file := c.files[f.File]; file != nil && f.Result == nil {
+		for i, t := range file.Tokens {
+			length := i > 0 && file.Tokens[i-1].Text == "|" && file.Tokens[i+1].Text == "|"
+			if t.Line >= f.Line && t.Line <= f.Last && t.Kind == "name" && !length {
+				out = append(out, t.Text)
+			}
+		}
 	}
 	return out
 }

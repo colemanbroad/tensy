@@ -73,7 +73,8 @@ to the sum of `x * y`. Put a space after the brace.
 
 The indices of a function's result come from its body. A declared result such
 as `→ [m]` must list exactly those, and sets their order for the caller.
-Without one, they follow the order of the parameters.
+Without one, they follow the order in which the function first names them,
+leaving out lengths such as `|i|`.
 
 ## Selecting and rearranging
 
@@ -236,6 +237,28 @@ lengths, such as `x[i=5]` when `i` has 3 entries, is reported when you compile.
 
 It also shows what a function returns and which lengths have to match although
 their names differ, as in `f(x[p], y[q]) → [p]float where |p| = |q|`.
+
+## Running
+
+`tensy run` calls `main` with inputs from the command line and prints the
+result. The functions of `stdlib.tensy` are always there.
+
+```tensy
+main(x[i d])
+    y = x{i → j}
+    sqrt(for i j. sum{d} (x - y)^2)
+```
+
+```sh
+tensy run distances.tensy x=points.csv
+tensy run distances.tensy x='[[0, 0], [3, 0], [0, 4]]'
+```
+
+An input is a number, a nested list, or a `.csv`, `.npy` or `.npz` file. Its
+shape sets the lengths of its indices. A parameter `n : int` can set others,
+as in `|k| = n`. `w=weights.npz` fills the fields of a record `w`, and an
+`.npz` file without a name holds several inputs. `-o out.npz` before the files
+saves every result under its name, for NumPy or for the next run.
 
 ## Syntax
 

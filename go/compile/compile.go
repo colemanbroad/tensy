@@ -89,7 +89,9 @@ func newCompiler(files []*syntax.File) *Compiler {
 	for _, f := range files {
 		c.files[f.Path] = f
 		for _, fn := range f.Funcs {
-			c.funcs[fn.ID] = fn
+			if c.funcs[fn.ID] == nil { // each file can have a main
+				c.funcs[fn.ID] = fn
+			}
 		}
 		for _, r := range f.Records {
 			c.records[r.ID] = r
@@ -167,8 +169,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	}
 	m = &Module{Inputs: c.inputs}
 	var outs []*graph.Node
-	output := func(path string, x *Val, want []string) {
-		x = c.like(x, want)
+	output := func(path string, x *Val) {
 		if graph.Float(x.Node.DT) {
 			x = &Val{Node: c.g.Convert(x.Node, opts.Float), Axes: x.Axes}
 		}
@@ -181,18 +182,17 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	}
 	var usual []string
 	if opts.Grad == "" {
-		usual = declared(f)
+		usual = c.declared(f)
 	}
-	v.paths("out", func(path string, x *Val) {
-		order := usual
+	c.tidy(v, usual, 0).paths("out", func(path string, x *Val) {
 		if want := strings.Fields(opts.Schedule.Layout(path).Value); len(want) == len(x.Axes) && subset(want, names(x.Axes)) {
-			order = want
+			x = c.like(x, want)
 		}
-		output(path, x, order)
+		output(path, x)
 	})
 	m.Results = len(outs)
 	for i, x := range c.probed {
-		output(c.probeNames[i], x, nil)
+		output(c.probeNames[i], x)
 	}
 	for _, p := range c.probes {
 		if !p.matched {

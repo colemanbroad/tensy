@@ -1,8 +1,8 @@
 # A short tour of Tensy
 
-Start the REPL as in the [quickstart](../README.md#try-it) and pick
-**Pairwise Distances**. If you tried the dot product, pick it again to
-restore the program. Each row of the input is a point on a 3–4–5 triangle.
+[Install Tensy](../README.md#try-it), start `tensy repl`, open
+[localhost:8787](http://localhost:8787) and pick **Pairwise Distances**. Each
+row of the input is a point on a 3–4–5 triangle.
 Let's work out where the nine numbers in the output come from.
 
 ```tensy
@@ -138,11 +138,11 @@ updates all of them, as in the [GPT-2 example](../examples/gpt2.tensy).
 **See the shapes as you edit.** With the
 [language server](../tree-sitter-tensy/README.md), hover over any name to see
 its type. Try `z` in `gptattn` in [GPT-2](../examples/gpt2.tensy). You can also
-print the type of every function from the `go` folder.
+print the type of every function.
 
 ```sh
-go run ./cmd/tensy shapes ../examples/*.tensy
-go run ./cmd/tensy check ../examples/*.tensy
+tensy shapes examples/*.tensy
+tensy check examples/*.tensy
 ```
 
 **Make waves in the browser.** Pick **2D Wave Interference** in the REPL. Change

@@ -2,7 +2,12 @@ module tensy
 
 go 1.27
 
-require github.com/gomlx/go-xla v0.4.44
+require (
+	github.com/gomlx/go-xla v0.4.44
+	tensy/examples v0.0.0
+)
+
+replace tensy/examples => ../examples
 
 require (
 	github.com/go-logr/logr v1.4.3 // indirect

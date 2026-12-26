@@ -1,4 +1,4 @@
-// Command tensy checks Tensy programs and compiles them to StableHLO.
+// Command tensy checks, runs and compiles Tensy programs.
 package main
 
 import (
@@ -25,8 +25,9 @@ import (
 	"tensy/syntax"
 )
 
-const usage = `tensy compiles named-index tensor programs to StableHLO
+const usage = `tensy runs named-index tensor programs with XLA
 
+  tensy run     [-o OUT.npz] FILE... [x=DATA...]         run the function main
   tensy check   FILE...
   tensy shapes  FILE...
   tensy fmt     [-w | --check] [--lint] [--ascii] FILE...
@@ -35,6 +36,8 @@ const usage = `tensy compiles named-index tensor programs to StableHLO
   tensy repl    [--addr 127.0.0.1:8787]
   tensy bind    --fn F [OPTIONS] [--pkg NAME] FILE...    Go code that calls F
   tensy lsp     the language server, on standard input and output
+
+DATA is numbers such as 0.1 or [[1, 2], [3, 4]], or a .csv, .npy or .npz file.
 
 Options for compiling:
   --grad P             also return the gradient of F for its parameter P
@@ -66,10 +69,10 @@ func read(paths []string) []*syntax.File {
 		}
 		files = append(files, syntax.Parse(p, string(src)))
 	}
-	return files
+	return syntax.WithLibrary(files)
 }
 
-// checked reads files and stops at errors.
+// checked reads files and the standard library, and stops at errors.
 func checked(paths []string) ([]*syntax.File, *compile.Report) {
 	files := read(paths)
 	report := compile.Check(files)
@@ -263,13 +266,13 @@ func main() {
 	case "check":
 		files, _ := checked(args)
 		types, funcs := 0, 0
-		for _, f := range files {
+		for _, f := range files[len(files)-len(args):] {
 			types, funcs = types+len(f.Records), funcs+len(f.Funcs)
 		}
-		fmt.Printf("ok: %d files, %d types, %d functions\n", len(files), types, funcs)
+		fmt.Printf("ok: %d files, %d types, %d functions\n", len(args), types, funcs)
 	case "shapes":
 		files, report := checked(args)
-		for _, f := range files {
+		for _, f := range files[len(files)-len(args):] {
 			for _, fn := range f.Funcs {
 				fmt.Println(report.Shown[fn.ID])
 			}
@@ -304,6 +307,8 @@ func main() {
 		default:
 			fmt.Print(j.compile(j.options()).MLIR)
 		}
+	case "run":
+		run(args)
 	case "repl":
 		f := flag.NewFlagSet("repl", flag.ExitOnError)
 		addr := f.String("addr", "127.0.0.1:8787", "address or port")

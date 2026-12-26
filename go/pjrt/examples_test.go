@@ -222,6 +222,7 @@ var examples = []example{
 	{files: "vit3d jem jem2", fn: "jem2", grad: "w", dims: jemDims, given: origins},
 	{files: "vit3d jem jem2 jem_train", fn: "trained", dims: jemDims, given: origins,
 		extra: "trained(w : JemW, d : JemIn)\n    a, s = jemtrain(jeminit(w), d, 0.01)\n    b, s = jemtrain(s, d, 0.01)\n    a, b, s.w.mt\n"},
+	{files: "spiral", fn: "loss", grad: "p", dims: "c=2 n=5 d=2 h=3 h'=4"},
 	{files: "dqn", fn: "tdloss", grad: "w", dims: "f=3 a=2 m=4"},
 	{files: "dqn", fn: "dqn", dims: "f=3 a=2 m=4 s=6 c=3", static: "slots=3"},
 	{files: "poisson", fn: "poisson_misfit", grad: "source", dims: "v=4 e=2", static: "steps=4", given: with(square, "tol", 0)},

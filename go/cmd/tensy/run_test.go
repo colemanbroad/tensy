@@ -1,0 +1,64 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The command must run programs and explain what is wrong with their inputs.
+func TestRun(t *testing.T) {
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "tensy")
+	if out, err := exec.Command("go", "build", "-o", tool, ".").CombinedOutput(); err != nil {
+		t.Fatal(string(out))
+	}
+	example, err := filepath.Abs("../../../examples/spiral.tensy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"dist.tensy": "main(x[i d])\n    y = x{i → j}\n    sqrt(for i j. sum{d} (x - y)^2)\n",
+		"net.tensy":  "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(n : int, p : Net)\n    |h| = n\n    |d| = 2\n    big = for d h. d > h\n    q   = Net(w=for h d. 10 * d + h, b=for h. h)\n    q, big, sum{d h} p.w\n",
+		"load.tensy": "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(q : Net) = q.w[d=1]\n",
+		"soft.tensy": "main(z[i], at : int) = softmax(z)[i=at]\n",
+		"one.tensy":  "main()\n    |i| = 2\n    z = for i. 1.0 + i\n    z\n",
+		"cube.tensy": "main(x[a b c]) = 2 * x\n",
+		"none.tensy": "f(x) = x\n",
+		"rows.csv":   "x, y\n0, 0\n3, 0\n0, 4\n",
+		"one.csv":    "0\n0\n",
+		"bad.csv":    "1,2\n3,oops\n",
+	} {
+		os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644)
+	}
+	for _, c := range []struct{ args, want string }{
+		{"dist.tensy x=[[0,0],[3,0],[0,4]]", "0  3  4\n3  0  5\n4  5  0"},
+		{"dist.tensy x=rows.csv", "0  3  4\n3  0  5\n4  5  0"},
+		{"-o out.npz net.tensy n=3 p.w=[[1,2],[3,4]] p.b=[0,1]", "q.w [d=2 h=3]\n 0   1   2\n10  11  12\nq.b [h=3]\n0  1  2\nbig [d=2 h=3]\n···\n█··\nout_2 10"},
+		{"load.tensy out.npz", "10  11  12"},
+		{"-o one.npz one.tensy", "1  2"},
+		{"soft.tensy one.npz at=1", "0.73106"},
+		{"load.tensy q=out.npz", "main needs a value for q.w"},
+		{"load.tensy out.npz lr=1", "main has no input lr"},
+		{"soft.tensy z=one.csv at=1", "0.5"},
+		{"soft.tensy z=one.csv at=0.5", "at needs whole numbers"},
+		{"soft.tensy z=one.csv", "main needs a value for at"},
+		{"cube.tensy x=[[[1,2]],[[3,4]]]", "[a=0]\n2  4\n[a=1]\n6  8"},
+		{"dist.tensy x=[[1],[2,3]]", "need equal lengths"},
+		{"dist.tensy x=3", "x has 2 indices, but the shape given for it has 0"},
+		{"dist.tensy x=bad.csv", `bad.csv: line 2 has "oops"`},
+		{"dist.tensy x=gone.npy", "no such file"},
+		{"dist.tensy points", "neither a .tensy file nor an input"},
+		{example, "accuracy 1\nmap [row=18 col=36]\n"},
+		{"none.tensy", "none.tensy has no function main to run"},
+	} {
+		cmd := exec.Command(tool, append([]string{"run"}, strings.Fields(c.args)...)...)
+		cmd.Dir = dir
+		out, _ := cmd.CombinedOutput()
+		if !strings.Contains(string(out), c.want) {
+			t.Errorf("tensy run %s\n%s\nwithout\n%s", c.args, out, c.want)
+		}
+	}
+}

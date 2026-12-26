@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -302,8 +303,8 @@ func TestDocuments(t *testing.T) {
 				if on {
 					blocks++
 				}
-			case on:
-				code.WriteString(l)
+			case on: // each program has its own main
+				code.WriteString(strings.Replace(l, "main(", fmt.Sprintf("main%d(", blocks), 1))
 			}
 			code.WriteString("\n")
 		}

@@ -1,7 +1,7 @@
-# Open this file alongside stdlib.tensy (softmax, attn, ...) and gpt2.tensy (GptW, gpt2).
+# The examples in the README. The network is in spiral.tensy.
 
 # A perfect prediction scores 0, even when pred has a trailing index of length 1.
-loss(pred[b o], y[b]) = mean{b o} (pred - y)^2
+mean_square(pred[b o], y[b]) = mean{b o} (pred - y)^2
 
 # The four norms differ only in the indices they average over.
 batch_norm(x[b c h w])    = znorm{(b h w)}(x, 1e-5)
@@ -12,12 +12,6 @@ group_norm(x[b c h w])
     |g| = 32
     y   = znorm{(k h w)}(x{c → (g k)}, 1e-5)
     y{(g k) → c}
-
-# Match images to captions in both directions.
-clip_loss(img[i d], txt[i d], scale)
-    z    = scale * img *d txt{i → j}
-    logp = logsoftmax{j}(z) + logsoftmax{i}(z)
-    -(mean{i} for i. logp[j=i]) / 2
 
 # Causal multi-head attention. The declared result fixes the order for the caller.
 attention(x[b t dim], qkv[j dim h d], out[h d dim]) → [b t dim]
@@ -47,12 +41,6 @@ neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
     total = for v. sum{e} x[v=src] * (dst == v)
     count = for v. sum{e} (dst == v)
     total / (count if count > 0 else 1)
-
-# Stack matching checkpoints along m, then reduce m in every field.
-blend(w[m], models : [m]GptW) = w *m models
-
-# Run every checkpoint and average the predictions.
-ensemble(tk : [b pos]&vo, models : [m]GptW) = mean{m} for m. softmax{vo}(gpt2(tk, models))
 
 # The distance between every pair of points.
 distances(x[i d])

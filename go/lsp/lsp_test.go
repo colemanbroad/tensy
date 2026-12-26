@@ -16,7 +16,7 @@ import (
 	"tensy/syntax"
 )
 
-func examples(t testing.TB) []*syntax.File {
+func sources(t testing.TB) []*syntax.File {
 	paths, _ := filepath.Glob("../../examples/*.tensy")
 	var files []*syntax.File
 	for _, p := range paths {
@@ -31,7 +31,7 @@ func examples(t testing.TB) []*syntax.File {
 
 // Renaming every symbol at once must leave correct programs, so no mention is missed or mixed up.
 func TestRenameEverything(t *testing.T) {
-	files := examples(t)
+	files := sources(t)
 	tab := newTable(files)
 	fresh := map[*Symbol]string{}
 	rows := map[string][][]rune{}
@@ -70,7 +70,10 @@ func TestRenameEverything(t *testing.T) {
 		t.Error(e)
 	}
 	for fn, s := range tab.globals {
-		if s.Kind == "function" && strings.Count(report.Shown[fresh[s]], " ") != strings.Count(tab.report.Shown[fn], " ") {
+		// Lengths that have to match can lose a name that they shared by chance.
+		before, _, _ := strings.Cut(tab.report.Shown[fn], " where ")
+		after, _, _ := strings.Cut(report.Shown[fresh[s]], " where ")
+		if s.Kind == "function" && strings.Count(before, " ") != strings.Count(after, " ") {
 			t.Errorf("%s became %s", tab.report.Shown[fn], report.Shown[fresh[s]])
 		}
 	}
@@ -234,7 +237,7 @@ func TestFieldsAndRename(t *testing.T) {
 		t.Errorf("k has two mentions, not %s", got)
 	}
 	// The other file is not open, but its call changes too.
-	if got := c.ask("rename", "lib.tensy", lib, "den‸se(", object{"newName": "affine"}); strings.Count(got, "newText") != 2 || !strings.Contains(got, "app.tensy") {
+	if got := c.ask("rename", "lib.tensy", lib, "den‸se(", object{"newName": "linear"}); strings.Count(got, "newText") != 2 || !strings.Contains(got, "app.tensy") {
 		t.Error(got)
 	}
 	for to, want := range map[string]string{"loss": "already used at", "sum": "cannot be a name", "2x": "cannot be a name", "eps": "already used at"} {
@@ -262,6 +265,24 @@ func TestFieldsAndRename(t *testing.T) {
 }
 
 // Completion must work while the line is unfinished.
+// A folder without a standard library uses the one in the command, which cannot change.
+func TestLibrary(t *testing.T) {
+	text := "f(x[i]) = softmax{i}(x)\n\ng(x[i]) = znorm(x, 1e-5)\n\nmain() = 1\n"
+	c := start(t, map[string]string{"other.tensy": "main() = 2\n"})
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Error(got)
+	}
+	for _, x := range [][3]string{{"hover", "soft‸max{", "softmax(x[(i) ...])"}, {"definition", "soft‸max{", "null"}, {"rename", "soft‸max{", "the standard library needs the name 'softmax'"},
+		{"rename", "f(x[‸i", "newText"}, {"rename", "g(x[‸i", "List the indices of its calls, as in f{n}(x)"}} {
+		if got := c.ask(x[0], "a.tensy", text, x[1], object{"newName": "n"}); !strings.Contains(got, x[2]) {
+			t.Errorf("%s at %s gave %s", x[0], x[1], got)
+		}
+	}
+	if got := c.open("a.tensy", "relu(x) = x\n"); !strings.Contains(got, "already defined at stdlib.tensy") {
+		t.Error(got)
+	}
+}
+
 func TestComplete(t *testing.T) {
 	c := start(t, map[string]string{"lib.tensy": lib})
 	c.open("app.tensy", app)
@@ -294,7 +315,7 @@ func TestComplete(t *testing.T) {
 }
 
 func BenchmarkTable(b *testing.B) {
-	files := examples(b)
+	files := sources(b)
 	for b.Loop() {
 		newTable(files)
 	}

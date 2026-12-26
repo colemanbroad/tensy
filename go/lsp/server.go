@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"tensy/examples"
 	"tensy/syntax"
 )
 
@@ -204,7 +205,7 @@ func (s *server) refresh(dir string) {
 		files = append(files, syntax.Parse(p, text))
 	}
 	slices.SortFunc(files, func(a, b *syntax.File) int { return strings.Compare(a.Path, b.Path) })
-	f.table = newTable(files)
+	f.table = newTable(syntax.WithLibrary(files))
 	f.remember()
 	for p := range s.texts {
 		if filepath.Dir(p) != dir {
@@ -299,13 +300,19 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 	case "textDocument/hover":
 		return object{"contents": object{"kind": "markdown", "value": f.hover(at, sym, s.source)}, "range": span(at)}, nil
 	case "textDocument/definition":
-		if sym.def.Line > 0 {
-			return location(sym.def), nil
+		if sym.def.Line == 0 {
+			sym.def = sym.Def
 		}
-		return location(sym.Def), nil
+		if sym.def.File == syntax.Library {
+			return nil, nil // it has no file to open
+		}
+		return location(sym.def), nil
 	case "textDocument/references", "textDocument/documentHighlight":
 		out := []object{}
 		for _, p := range sym.Refs {
+			if p.File == syntax.Library {
+				continue
+			}
 			if m.Method == "textDocument/references" && (p != sym.Def || m.Params.Context.IncludeDeclaration) {
 				out = append(out, location(p))
 			} else if m.Method == "textDocument/documentHighlight" && p.File == path {
@@ -325,6 +332,10 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 func (s *server) source(path string) string {
 	if text, ok := s.texts[path]; ok {
 		return text
+	}
+	if path == syntax.Library {
+		src, _ := examples.Files.ReadFile(path)
+		return string(src)
 	}
 	src, _ := os.ReadFile(path)
 	return string(src)
@@ -348,6 +359,9 @@ func (f *folder) rename(s *Symbol, to string) (any, error) {
 			}
 		}
 		for _, p := range s.Refs {
+			if p.File == syntax.Library {
+				return nil, fmt.Errorf("the standard library needs the name '%s'. List the indices of its calls, as in f{%s}(x), to use other names", s.Name, to)
+			}
 			changes[uriOf(p.File)] = append(changes[uriOf(p.File)], object{"range": span(p), "newText": to})
 		}
 	}

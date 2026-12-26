@@ -5,12 +5,10 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"math"
 	"math/rand"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +19,7 @@ import (
 
 	"tensy/compile"
 	"tensy/diagram"
+	"tensy/examples"
 	"tensy/pjrt"
 	"tensy/precision"
 	"tensy/schedule"
@@ -41,28 +40,14 @@ const (
 
 // Server holds the compiled programs, keyed by their StableHLO.
 type Server struct {
-	stdlib string
 	mu     sync.Mutex
 	client *xla.Client
 	cache  map[string]*pjrt.Program
 }
 
-func example(name string) (string, error) {
-	for _, dir := range []string{"examples", "../examples", "../../examples"} {
-		if src, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
-			return string(src), nil
-		}
-	}
-	return "", fmt.Errorf("there is no examples/%s", name)
-}
-
 func NewServer() (*Server, error) {
-	stdlib, err := example("stdlib.tensy")
-	if err != nil {
-		return nil, err
-	}
 	client, err := pjrt.NewClient("cpu")
-	return &Server{stdlib: stdlib, client: client, cache: map[string]*pjrt.Program{}}, err
+	return &Server{client: client, cache: map[string]*pjrt.Program{}}, err
 }
 
 func (s *Server) Close() {
@@ -113,18 +98,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/diagram", post(s.diagram))
 	mux.HandleFunc("/api/example", func(w http.ResponseWriter, r *http.Request) {
 		name := filepath.Base(r.URL.Query().Get("name"))
-		src, err := example(name)
+		src, err := examples.Files.ReadFile(name)
 		if err != nil || filepath.Ext(name) != ".tensy" {
 			reply(w, http.StatusNotFound, map[string]string{"error": "there is no such example"})
 			return
 		}
-		reply(w, http.StatusOK, map[string]string{"name": name, "code": src})
+		reply(w, http.StatusOK, map[string]string{"name": name, "code": string(src)})
 	})
 	return mux
 }
 
 func (s *Server) parse(code string) ([]*syntax.File, *compile.Report) {
-	files := []*syntax.File{syntax.Parse("stdlib.tensy", s.stdlib), syntax.Parse(page, code)}
+	files := syntax.WithLibrary([]*syntax.File{syntax.Parse(page, code)})
 	return files, compile.Check(files)
 }
 

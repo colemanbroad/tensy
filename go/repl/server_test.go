@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"tensy/examples"
 )
 
 // preset is the part of a page's preset that the server needs.
@@ -33,9 +35,11 @@ func presets(t *testing.T) []preset {
 		}
 		p := preset{get("id"), get("code"), get("fn"), get("dims"), get("statics"), get("gradWrt"), get("inputPreset")}
 		if name := get("example"); name != "" {
-			if p.code, err = example(name); err != nil {
+			src, err := examples.Files.ReadFile(name)
+			if err != nil {
 				t.Fatal(err)
 			}
+			p.code = string(src)
 		}
 		out = append(out, p)
 	}
