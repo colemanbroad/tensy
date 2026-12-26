@@ -185,7 +185,7 @@ func (w walker) statement(st syntax.Stmt) {
 	case *syntax.Assign:
 		w.expr(st.Value)
 		for _, x := range st.Targets {
-			w.bind(x.Name)
+			w.bind(x)
 		}
 	case *syntax.SetLen:
 		w.expr(st.Value)

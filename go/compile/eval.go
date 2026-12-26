@@ -30,9 +30,9 @@ type scope struct {
 	mode    precision.Mode
 }
 
-// coord is an index bound by `for`, a reduction or a loop.
+// coord is an index bound by `for` or a loop.
 type coord struct {
-	axis string      // one entry per position. A reduction keeps the index's own name
+	axis string      // one entry per position
 	at   *graph.Node // or the current step of a loop
 }
 
@@ -218,7 +218,7 @@ func (s *scope) value(e syntax.Expr) *Val {
 	case *syntax.Rename:
 		return s.swap(e)
 	case *syntax.Reduce:
-		return s.fold(e)
+		return s.reduction(e)
 	case *syntax.For:
 		return s.each(e.Pos, e.Over, func(in *scope) *Val { return in.block(e.Body) })
 	case *syntax.Loop:
@@ -262,7 +262,7 @@ func (s *scope) select_(v *Val) *Val {
 	return v.each(func(x *Val) *Val {
 		for i := 0; i < len(x.Axes); i++ {
 			c := s.coords[x.Axes[i]]
-			if c == nil || c.at == nil && c.axis == x.Axes[i] {
+			if c == nil {
 				continue
 			}
 			out := &Val{Index: x.Index}
@@ -678,14 +678,9 @@ func (s *scope) assign(st *syntax.Assign) {
 	defer func() { s.mode = saved }()
 	if first := st.Targets[0]; len(st.Targets) == 1 {
 		in := s.named(first.ID)
-		var v *Val
-		if first.Over != nil {
-			v = in.each(first.Pos, first.Over, func(in *scope) *Val { return in.eval(st.Value) })
-		} else {
-			v = in.eval(st.Value)
-		}
+		v := in.eval(st.Value)
 		s.mode = in.mode
-		s.set(first.Name, v, false)
+		s.set(first, v, false)
 		return
 	}
 	in := s.named(st.Targets[0].ID) // the path takes the first name, but a precision rule for it covers only its storage
@@ -695,11 +690,8 @@ func (s *scope) assign(st *syntax.Assign) {
 		s.fail(st.Pos, "%d names cannot unpack %s", len(st.Targets), v)
 	}
 	for i, t := range st.Targets {
-		if t.Over != nil {
-			s.fail(t.Pos, "write the indices of '%s' on its own line", t.ID)
-		}
 		s.mode = s.prec.At(append(s.path, t.ID), saved)
-		s.set(t.Name, v.Items[i], true)
+		s.set(t, v.Items[i], true)
 	}
 }
 
@@ -733,9 +725,9 @@ func (s *scope) store(v *Val) *Val {
 	})
 }
 
-// fold is sum{i} x and the other builtin reductions. Unlike `for`, a reduction
+// reduction is sum{i} x and the other builtin reductions. Unlike `for`, a reduction
 // leaves index i on the values in its body, so sum{i} f(x) can pass all of x.
-func (s *scope) fold(e *syntax.Reduce) *Val {
+func (s *scope) reduction(e *syntax.Reduce) *Val {
 	axes := s.expand(e.Over)
 	in := s.child()
 	in.reduced = append(slices.Clone(s.reduced), axes...)
@@ -743,8 +735,7 @@ func (s *scope) fold(e *syntax.Reduce) *Val {
 		if slices.Contains(axes[:i], a) {
 			s.fail(e.Pos, "index '%s' appears twice", plain(a))
 		}
-		in.coords[a] = &coord{axis: a}
-		delete(in.vars, a)
+		delete(in.coords, a)
 	}
 	single := e.Op == "argmax" || e.Op == "argmin" || e.Op == "argsort"
 	if single && len(axes) != 1 {

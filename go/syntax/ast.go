@@ -95,7 +95,7 @@ type (
 		Over []string
 		Body *Block
 	}
-	// Loop is `for i with x = a` or `scan i with x = a`.
+	// Loop is `fold i with x = a` or `scan i with x = a`.
 	Loop struct {
 		Pos
 		Scan bool
@@ -140,13 +140,8 @@ type Block struct {
 type (
 	Assign struct {
 		Pos
-		Targets []Target
+		Targets []Name
 		Value   Expr
-	}
-	// Target is y or y[i j].
-	Target struct {
-		Name
-		Over []string
 	}
 	SetLen struct {
 		Pos

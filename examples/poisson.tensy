@@ -40,7 +40,7 @@ poisson(source[e], x[v d], node : [e a]&v, fixed : [v]bool, value[v], steps : in
     r0               = 0 if fixed else load - stiffness(start, node, basis_grad, area)
     rr0              = r0 *v r0
     # Conjugate gradient. Freeze the solution once the relative tolerance is met.
-    u, r, p, rr = for step with u = start, r = r0, p = r0, rr = rr0
+    u, r, p, rr = fold step with u = start, r = r0, p = r0, rr = rr0
         ap     = 0 if fixed else stiffness(p, node, basis_grad, area)
         active = rr > tol^2 * rr0
         alpha  = cg_ratio(rr, p *v ap, active)

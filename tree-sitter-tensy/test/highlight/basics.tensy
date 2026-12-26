@@ -51,8 +51,10 @@ look(w : GptW, tk : [t]&vo)
 #          ^ variable.parameter
 #                 ^ operator
 #                   ^ variable.parameter
-    y[t dim] = z
-#     ^ variable.parameter
+    y = fold t with x = z
+#       ^ keyword
+#            ^ variable.parameter
+        x + w.b
     v = for t. t / |t|
 #       ^ keyword
 #           ^ variable.parameter

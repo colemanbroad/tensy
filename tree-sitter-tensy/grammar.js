@@ -67,10 +67,10 @@ module.exports = grammar({
     // |p'| = |p| // 2
     length_statement: $ => prec(1, seq(field('left', $.length), '=', field('right', $._expression), $._newline)),
 
-    // a, y[i j] = …
+    // a, b = …
     assignment: $ => seq(field('left', commaSep1($.target)), '=', $._value_line),
 
-    target: $ => seq(field('name', $.identifier), optional(field('indices', $.shape))),
+    target: $ => field('name', $.identifier),
 
     // A loop with an indented body has already ended its line.
     _value_line: $ => choice(
@@ -93,7 +93,7 @@ module.exports = grammar({
     for_block: $ => seq('for', repeat1($._index), '.', $._newline, field('body', $.block)),
 
     // scan l with x = a, y = b
-    fold: $ => seq(choice('for', 'scan'), $._index, 'with', commaSep1($.loop_variable), $._newline, field('body', $.block)),
+    fold: $ => seq(choice('fold', 'scan'), $._index, 'with', commaSep1($.loop_variable), $._newline, field('body', $.block)),
 
     loop_variable: $ => seq(field('name', $.identifier), '=', field('start', $._expression)),
 

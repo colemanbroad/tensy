@@ -23,7 +23,7 @@ log_likelihood(data[n d], mu[k d], variance[k d], weight[k])
 
 em(data[n d], mu[k d], variance[k d], weight[k], steps : int)
     |i| = steps
-    for i with mu = mu, variance = variance, weight = weight
+    fold i with mu = mu, variance = variance, weight = weight
         resp  = softmax{k}(joint(data, mu, variance, weight))
         count = sum{n} resp
         mu'   = resp *n data / count
@@ -36,7 +36,7 @@ em(data[n d], mu[k d], variance[k d], weight[k], steps : int)
 log_normal_full(x[d], mu[d], cov[d d'])
     l       = cholesky{d d'}(cov)
     y       = tril_solve(l, x - mu)
-    log_det = 2 * sum{d} log(l[d'=d])
+    log_det = 2 * sum{d} for d. log(l[d'=d])
     -0.5 * (|d| * log(2 * pi) + log_det + sum{d} y^2)
 
 joint_full(data[n d], mu[k d], cov[k d d'], weight[k]) → [n k]
@@ -47,7 +47,7 @@ log_likelihood_full(data[n d], mu[k d], cov[k d d'], weight[k])
 
 em_full(data[n d], mu[k d], cov[k d d'], weight[k], steps : int)
     |i| = steps
-    for i with mu = mu, cov = cov, weight = weight
+    fold i with mu = mu, cov = cov, weight = weight
         resp  = softmax{k}(joint_full(data, mu, cov, weight))
         count = sum{n} resp
         mu'   = resp *n data / count

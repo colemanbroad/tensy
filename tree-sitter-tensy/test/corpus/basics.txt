@@ -132,11 +132,11 @@ Blocks end where their indentation does
 
 f(x)
     assert |i| > 1
-    a, y[i j] = x, for i j. i - j if i > j else 0
+    a, y = x, for i j. i - j if i > j else 0
     z = for i.
         q = x[p=i]
         q * 2
-    for l with s = z, t = 0
+    fold l with s = z, t = 0
 
         # a comment inside
         s + 1, t
@@ -152,7 +152,7 @@ g(x) = x
   (function_definition (identifier) (parameter_list (parameter (identifier)))
     (block
       (assert_statement (binary_expression (length (index)) (number)))
-      (assignment (target (identifier)) (target (identifier) (shape (index) (index)))
+      (assignment (target (identifier)) (target (identifier))
         (tuple (identifier)
           (for_expression (index) (index)
             (if_expression (binary_expression (identifier) (identifier)) (binary_expression (identifier) (identifier)) (number)))))

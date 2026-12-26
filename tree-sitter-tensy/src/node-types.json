@@ -2586,16 +2586,6 @@
     "type": "target",
     "named": true,
     "fields": {
-      "indices": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "shape",
-            "named": true
-          }
-        ]
-      },
       "name": {
         "multiple": false,
         "required": true,
@@ -2972,6 +2962,10 @@
   },
   {
     "type": "else",
+    "named": false
+  },
+  {
+    "type": "fold",
     "named": false
   },
   {

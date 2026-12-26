@@ -79,7 +79,7 @@ affine(x[i ...], w[i j], bs[j]) = x *i w + bs
 # Lower-triangular l with m = l lᵀ.
 cholesky(m[i j ...]) → [i j ...]
     |k| = |i|
-    l, a = for k with l = 0 * m, a = m
+    l, a = fold k with l = 0 * m, a = m
         piv = sqrt(a[i=k j=k])
         col = for i. a[j=k] / piv if i ≥ k else 0
         l'  = for j. col if j == k else l
@@ -89,7 +89,7 @@ cholesky(m[i j ...]) → [i j ...]
 # Solves l y = b for lower-triangular l.
 tril_solve(l[i j ...], b[i ...]) → [i ...]
     |k| = |i|
-    for k with y = 0 * b
+    fold k with y = 0 * b
         yk = (b[i=k] - l[i=k] *j y{i → j}) / l[i=k j=k]
         for i. yk if i == k else y
 
@@ -143,7 +143,7 @@ conv(x[p c ...], w[u c c']) → [p c' ...]
 maxpool(x[p ...]) → [p' ...]
     |p'| = |p| // 2
     |r|  = 2
-    for p'. max{r} x[p=2 * p' + r]
+    max{r} for p' r. x[p=2 * p' + r]
 
 maxpool2d(x[h w ...]) → [h' w' ...] = maxpool{w → w'}(maxpool{h → h'}(x))
 

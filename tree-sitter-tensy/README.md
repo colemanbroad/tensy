@@ -42,7 +42,7 @@ precedence over files on disk. Closing a buffer restores the disk version
 for callers.
 
 - In `examples/gpt2.tensy`, hover over `z` in `gptattn` to see the inferred
-  tensor type and the contracted index `dim`.
+  tensor type, the contracted index `dim` and what the indices mean.
 - In `examples/unet.tensy`, try Find References on `wa` in `DConvW`.
   Fields with the same name in other record types have separate identities.
 - Rename an index in a type. The rename follows it into every field,

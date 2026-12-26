@@ -44,7 +44,7 @@ dloss(w : DenW, x0[b d], ep[b d], tt : [b]&t, ab[t])
 # Turns noise into samples. Step s runs from 0 while time runs down.
 ddpm_sample(x[b d], z[s b d], be[t], w : DenW) → [b d]
     ab = abar(be)
-    for s with x = x
+    fold s with x = x
         tv    = |s| - 1 - s
         bt    = be[t=tv]
         at    = ab[t=tv]

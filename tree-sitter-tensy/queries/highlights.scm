@@ -3,7 +3,7 @@
 (ellipsis) @operator
 (contract_operator) @operator
 
-["type" "index" "for" "scan" "with" "if" "else" "assert" "and" "or" "not"] @keyword
+["type" "index" "for" "fold" "scan" "with" "if" "else" "assert" "and" "or" "not"] @keyword
 
 [
   "+" "-" "*" "/" "//" "^" "%"

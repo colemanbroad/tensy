@@ -28,7 +28,7 @@ func TestRun(t *testing.T) {
 		"cube.tensy": "main(x[a b c]) = 2 * x\n",
 		"none.tensy": "f(x) = x\n",
 		"long.tensy": "main()\n    |i| = 12\n    for i. i\n",
-		"loop.tensy": "steps(x)\n    |s| = 3\n    for s with a = x\n        half = a / 2\n        half\n\nmain()\n    y = steps(1.0)\n    y\n",
+		"loop.tensy": "steps(x)\n    |s| = 3\n    fold s with a = x\n        half = a / 2\n        half\n\nmain()\n    y = steps(1.0)\n    y\n",
 		"rows.csv":   "x, y\n0, 0\n3, 0\n0, 4\n",
 		"one.csv":    "0\n0\n",
 		"bad.csv":    "1,2\n3,oops\n",

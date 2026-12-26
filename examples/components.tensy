@@ -24,11 +24,11 @@ spread_ids(labels : [p ...]int) → [p ...]int
 # Other indices, such as the z of a stack, are independent images.
 components2d(mask : [h w ...]bool, steps : int) → [h w ...]int
     |i| = steps
-    for i with labels = (for h w. h * |w| + w + 1 if mask else 0)
+    fold i with labels = (for h w. h * |w| + w + 1 if mask else 0)
         smaller(spread_ids{h}(labels), spread_ids{w}(labels))
 
 # Six neighbors in a volume.
 components(mask : [z h w]bool, steps : int) → [z h w]int
     |i| = steps
-    for i with labels = (for z h w. (z * |h| + h) * |w| + w + 1 if mask else 0)
+    fold i with labels = (for z h w. (z * |h| + h) * |w| + w + 1 if mask else 0)
         smaller(spread_ids{z}(labels), smaller(spread_ids{h}(labels), spread_ids{w}(labels)))

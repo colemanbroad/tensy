@@ -294,7 +294,7 @@ func (p *parser) statement() Stmt {
 		p.endLine()
 		return s
 	}
-	if t.Text == "for" || t.Text == "scan" || !p.assigns() {
+	if t.Text == "for" || t.Text == "fold" || t.Text == "scan" || !p.assigns() {
 		return nil
 	}
 	if p.accept("|") {
@@ -307,13 +307,7 @@ func (p *parser) statement() Stmt {
 	}
 	s := &Assign{Pos: t.Pos}
 	for {
-		x := Target{Name: p.name("a name")}
-		if p.accept("[") {
-			for !p.accept("]") {
-				x.Over = append(x.Over, p.name("an index").ID)
-			}
-		}
-		s.Targets = append(s.Targets, x)
+		s.Targets = append(s.Targets, p.name("a name"))
 		if !p.accept(",") {
 			break
 		}
@@ -369,7 +363,7 @@ func (p *parser) expr() Expr {
 	return x
 }
 
-// loop reads `for i. x` or `for i with x = a` and a body, which extends as far as possible.
+// loop reads `for i. x`, `fold i with x = a` or `scan i with x = a`, and a body that extends as far as possible.
 func (p *parser) loop() Expr {
 	t := p.next()
 	var names []Name
@@ -379,7 +373,11 @@ func (p *parser) loop() Expr {
 	if len(names) == 0 {
 		p.fail(p.peek(), "expected an index after '%s'", t.Text)
 	}
-	if t.Text == "for" && p.accept(".") {
+	if t.Text == "for" {
+		if p.is("with") {
+			p.fail(p.peek(), "`for` carries no values from step to step. Use fold or scan")
+		}
+		p.expect(".")
 		f := &For{Pos: t.Pos}
 		for _, n := range names {
 			f.Over = append(f.Over, n.ID)
@@ -393,7 +391,7 @@ func (p *parser) loop() Expr {
 	}
 	p.expect("with")
 	if len(names) != 1 {
-		p.fail(t, "a '%s … with' loop runs over one index", t.Text)
+		p.fail(t, "a %s runs over one index", t.Text)
 	}
 	l := &Loop{Pos: t.Pos, Scan: t.Text == "scan", Over: names[0].ID}
 	for {
@@ -548,7 +546,7 @@ func (p *parser) group() []string {
 func (p *parser) primary() Expr {
 	t := p.peek()
 	switch {
-	case p.is("for") || p.is("scan"):
+	case p.is("for") || p.is("fold") || p.is("scan"):
 		return p.loop()
 	case t.Kind == "num":
 		p.next()

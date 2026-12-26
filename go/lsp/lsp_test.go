@@ -213,7 +213,7 @@ loss(x : [n i]float, w : Layer, t : [n]&o)
     y = dense(x, w)
     v = y + eps
     z = for n. v[o=t]
-    acc = for i with s = 0
+    acc = fold i with s = 0
         s + sum{n} z *n x
     acc + sum{j} for j. j * eps
 
@@ -241,7 +241,7 @@ func TestEditor(t *testing.T) {
 		{"definition", "for n. ‸v[", []string{`"line":5`}},
 		{"definition", "v = ‸y + eps", []string{`"line":4`}},
 		{"definition", "sum{‸j}", []string{`"character":1,"line":0`}},
-		{"definition", "    ‸s + sum", []string{`"character":21,"line":7`}},
+		{"definition", "    ‸s + sum", []string{`"character":22,"line":7`}},
 		{"prepareRename", "+ e‸ps", []string{`"placeholder":"eps"`}},
 		{"prepareRename", "s‸um{j}", []string{"null"}},
 		{"documentSymbol", "‸eps = 0.5", []string{`"name":"eps"`, `"detail":"float"`, `"name":"loss"`}},
@@ -344,6 +344,9 @@ func TestIndices(t *testing.T) {
 		{"hover", "‸c m :", "", []string{"index c : Channel", "\n\nfeature"}},
 		{"hover", ": Chan‸nel", "", []string{"tag Channel", "Tag of `c`, `m`."}},
 		{"hover", "at‸tn(", "", []string{"# here: attn{c p' c} →"}},
+		{"hover", "at‸tn(", "", []string{"s : Position  # entry that attention reads", "[b p c]float\nindex\n    c : Channel   # feature\n    p : Position  # place\n    b : Batch     # example\n```"}},
+		{"hover", "‸pool(x", "", []string{"→ [b p' c]float\nindex\n    b : Batch     # example\n    p : Position  # place\n    c : Channel   # feature\n```"}},
+		{"hover", ", ‸w[c", "", []string{"w : [c k]float\nindex\n    c : Channel  # feature\n    k            # class\n```"}},
 		{"definition", "for ‸p'.", "", []string{`"line":2`}},
 		{"references", "‸k   #", "", []string{`"line":10`}},
 		{"rename", "w[c ‸k]", "q", []string{"newText"}},

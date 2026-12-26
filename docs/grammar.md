@@ -24,7 +24,7 @@ same index, and a tensor uses each of its indices once.
 | Write | Meaning |
 | --- | --- |
 | `\|i\|` | the length of `i` |
-| `i` | the position along `i`, inside `for i.`, a loop or a reduction over `i` |
+| `i` | the position along `i`, inside `for i.` or a loop over `i` |
 | `\|i\| = 3` | sets the length of an index that no argument has |
 
 Parameters bring their indices with them. Any other index needs a length
@@ -43,7 +43,8 @@ file. Functions and types can be used from every file that is compiled with it.
 ### What an index means
 
 Short names need an explanation. An `index` block gives one for each letter of a
-file, and an editor shows it when you hover over the letter.
+file. An editor shows it when you hover over the letter, or over a function or
+array that uses it.
 
 ```tensy
 index
@@ -90,6 +91,9 @@ index. If `x[i d]` and `y[d k]` share only `d`, `x *d y` is short for
 
 A reduction takes the whole product after it. So `sum{i} x * y + 1` adds 1
 to the sum of `x * y`. Put a space after the brace.
+
+A reduction works on whole tensors, so `mean{i} (x - mean{i} x)^2` is the variance.
+To use the position `i` in it, add a `for`, as in `sum{i} for i. i * x`.
 
 The indices of a function's result come from its body. A declared result such
 as `→ [m]` must list exactly those, and sets their order for the caller.
@@ -197,20 +201,21 @@ all of them. To pair the rest, put `for` around the call.
 A function body is one expression after `=`, or indented lines of which the
 last is the result. `a, b` returns two values, and `x, y = f(z)` unpacks them.
 A name gets a value only once in a function. A loop variable may reuse a name
-from outside the loop, as in `for i with w = w`.
+from outside the loop, as in `fold i with w = w`.
 `assert` checks a fact about lengths when compiling, and rejects a condition
 that depends on data. Functions cannot call themselves. When you compile a
 function, its untyped parameters are `float` inputs.
 
 ## Loops
 
-`for i with` carries values from one step to the next and returns the last.
+`for i.` treats every position on its own. A loop goes through them in order and
+carries values from one step to the next. `fold i with` returns the last value, and
 `scan i with` returns the value after every step, along `i`.
 
 ```tensy
 newton(a[...])
     |s| = 6
-    for s with x = 1
+    fold s with x = 1
         (x + a / x) / 2
 
 balance(gain[t], start)
@@ -218,7 +223,7 @@ balance(gain[t], start)
         total + gain
 ```
 
-Inside a loop or `for`, a tensor with index `t` reads its entry for this step.
+Inside `for` or a loop, a tensor with index `t` reads its entry for this step.
 Write `gain[t=t - 1]` to read another one.
 
 ## Records
@@ -283,7 +288,7 @@ step(w[i], x[b i], y[b])
     w - 0.1 * mean{b} g
 ```
 
-The loop over `b` gives a gradient per example. `stopgrad(x)` is `x` with a
+`for b.` gives a gradient per example. `stopgrad(x)` is `x` with a
 gradient of zero.
 
 ## Numbers
@@ -401,8 +406,7 @@ elem      = "float" | "int" | "bool" | "&" NAME | NAME
 body      = NEWLINE INDENT statement* values NEWLINE DEDENT
 statement = "assert" expr NEWLINE | length | assign
 length    = "|" NAME "|" "=" expr NEWLINE
-assign    = target ("," target)* "=" values NEWLINE
-target    = NAME ["[" NAME+ "]"]               # y[i j] = x means y = for i j. x
+assign    = NAME ("," NAME)* "=" values NEWLINE
 values    = expr ("," expr)*
 
 expr      = or ["if" or "else" expr]
@@ -417,7 +421,7 @@ call      = NAME ["{" names* ["→" names*] "}"] "(" [arg ("," arg)*] ")"
 arg       = [NAME "="] expr                    # names are for the fields of a record
 names     = NAME | "(" NAME+ ")"
 loop      = "for" NAME+ "." (expr | body)
-          | ("for" | "scan") NAME "with" NAME "=" expr ("," NAME "=" expr)* body
+          | ("fold" | "scan") NAME "with" NAME "=" expr ("," NAME "=" expr)* body
 ```
 
 A name starts with a letter and can end in primes, as in `p'`. Comments start

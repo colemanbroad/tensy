@@ -41,6 +41,10 @@ func TestRejects(t *testing.T) {
 		{"f(x[b]) = sum{c} x", "1", "c"},
 		{"f(x[b], x[c]) = x", "1", "appears twice"},
 		{"f(x[b b]) = x", "1", "appears twice"},
+		{"f(x[r]) = sum{r} r * x", "1", "'r' is an index"},
+		{"f(x[r]) = for r. sum{r} r * x", "1", "'r' is an index"},
+		{"f(x[r]) = for r with s = 0. s", "1", "Use fold or scan"},
+		{"f(x[r])\n    y[r] = x\n    y", "2", "expected '='"},
 		{"index\n    b\n    c b : Batch\nf(x[b]) = x", "3", "'b' is already declared"},
 		{"index\n    b' : Batch\nf(x[b]) = x", "2", "declare it without primes"},
 		{"f(x[b]) = 1\nf(y) = 2", "2", "already defined"},
@@ -60,7 +64,7 @@ func TestRejects(t *testing.T) {
 		{"f(x[p]) = sq{p q}(x)", "1", ""},
 		{"f(x[p q]) = sq{(p q)}(x)", "1", "(n)"},
 		{"f(x[p]) = x{r → q}", "1", "r"},
-		{"f(x[p]) = for p with s = 0. s", "2", "indented body"},
+		{"f(x[p]) = fold p with s = 0. s", "2", "indented body"},
 		{"f(x)\n    |q| = 3\n    |q| = 4\n    for q. x", "3", "q"},
 		{"f(x) = for q. x", "1", "has no length"},
 		{"f(x[p]) = sq(x, x)", "1", "sq"},
@@ -79,7 +83,7 @@ func TestRejects(t *testing.T) {
 		{"f(x[p])\n    x = x + 1\n    x", "2", "'x' already has a value from line 1"},
 		{"f(x[p])\n    y = x + 1\n    for p.\n        y = x\n        y", "4", "'y' already has a value from line 2"},
 		{"f(x[p])\n    y, y = x, x\n    y", "2", "'y' already has a value"},
-		{"f(x[p])\n    |i| = 3\n    for i with x = x\n        x = x + 1\n        x", "4", "'x' already has a value from line 3"},
+		{"f(x[p])\n    |i| = 3\n    fold i with x = x\n        x = x + 1\n        x", "4", "'x' already has a value from line 3"},
 		{"eps = 1\neps = 2\nf(x[p]) = x + eps", "2", "'eps' already has a value from line 1"},
 		{"f(x[p]) = x{q=p}", "1", "a rename looks like x{old → new}"},
 		{"f(x[p]) = x{q}", "1", "a rename looks like x{old → new}"},
@@ -94,7 +98,7 @@ func TestRejects(t *testing.T) {
 		{"f(x[p])\n    |q| = |p| - |p| - 1\n    for q. 1.0", "2", "always negative"},
 		{"f(at : [p]&n, y[q]) = y[q=max{p} at]", "1", "not 'q'"},
 		{"f(a : [p]&n, b : [p]&m) = a if a > b else b", "1", "mixes positions along 'n' and 'm'"},
-		{"f(a : [p]&n, b[m])\n    best = for p with best = 0\n        a if a > best else best\n    b[m=best]", "4", "not 'm'"},
+		{"f(a : [p]&n, b[m])\n    best = fold p with best = 0\n        a if a > best else best\n    b[m=best]", "4", "not 'm'"},
 		{"f(x[p], a[...]) = x * a", "1", "write `for p.` in front"},
 		{"f(x[p])\n    assert x > 0\n    x", "2", "depends on data"},
 		{"f(x[p])\n    assert |p| > 1 and x == 0\n    x", "2", "depends on data"},
@@ -382,7 +386,7 @@ func TestRecordLengths(t *testing.T) {
 // A path names the functions and variables on the way to a value.
 func TestPaths(t *testing.T) {
 	src := "norm(x[i])\n    d = x - mean{i} x\n    d / sqrt(sum{i} d^2)\n" +
-		"f(x[i])\n    |s| = 2\n    a = norm(x)\n    b = for s with a = norm(x^2)\n        c = norm(a)\n        c + s\n    y = norm(a) + x\n    y + b + norm(norm(x^3))\n" +
+		"f(x[i])\n    |s| = 2\n    a = norm(x)\n    b = fold s with a = norm(x^2)\n        c = norm(a)\n        c + s\n    y = norm(a) + x\n    y + b + norm(norm(x^3))\n" +
 		"same(x[i]) = norm(x) + norm(x)\n"
 	files := []*syntax.File{syntax.Parse("a.tensy", src)}
 	for _, c := range []struct{ fn, probe, want string }{

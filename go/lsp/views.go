@@ -17,7 +17,53 @@ import (
 
 // ---- hover ----
 
-// hover describes a mention: its type here, where it comes from and its comments.
+var (
+	brackets = regexp.MustCompile(`\[[^\]]*\]|\{[^}]*\}|&[\pL\pN_]+`)
+	word     = regexp.MustCompile(`\pL[\pL\pN_]*`)
+)
+
+// legend explains the indices that a type or signature mentions, as an index block would.
+// The first file that says something about an index decides.
+func (f *folder) legend(text string, source func(string) string, files ...string) string {
+	out, seen := "", map[string]bool{}
+	for _, name := range word.FindAllString(strings.Join(brackets.FindAllString(text, -1), " "), -1) {
+		for _, file := range files {
+			if tag, meaning := f.explain(file, name, source); !seen[name] && tag+meaning != "" {
+				seen[name] = true
+				out += "    " + name
+				if tag != "" {
+					out += " : " + tag
+				}
+				if meaning != "" {
+					out += "  # " + meaning
+				}
+				out += "\n"
+			}
+		}
+	}
+	if out == "" {
+		return ""
+	}
+	return "\n" + strings.TrimSpace(format.Source("index\n"+out, false))
+}
+
+// explain finds the tag and the comment of an index, which are in the index block or where the file sets its length.
+func (f *folder) explain(file, index string, source func(string) string) (tag, meaning string) {
+	x := f.letters[file][syntax.Letter(index)]
+	if x == nil {
+		x = f.own[file][index]
+	}
+	if x == nil {
+		return "", ""
+	}
+	code, comment, _ := strings.Cut(strings.Split(source(file), "\n")[x.Def.Line-1], "#")
+	if x == f.own[file][index] && !strings.HasPrefix(code, "|"+index+"|") {
+		return "", ""
+	}
+	return f.sites[x.Def].Type, strings.TrimSpace(comment)
+}
+
+// hover describes a mention: its type here, where it comes from, what its indices mean and its comments.
 func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string {
 	code, comment, _ := strings.Cut(strings.Split(source(s.Def.File)+"\n", "\n")[s.Def.Line-1], "#")
 	code, comment = strings.TrimSpace(code), strings.TrimSpace(strings.TrimLeft(comment, "#"))
@@ -29,8 +75,13 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 	switch s.Kind {
 	case "function":
 		code, comment = f.shown[s.Name], f.function(s.Name).Doc
-		if at != s.Def && s.Type != "" {
-			code += "\n# here: " + s.Type
+		switch here := "\n# here: " + s.Type; {
+		case at == s.Def || s.Type == "":
+			code += f.legend(code, source, s.Def.File)
+		case at.File == s.Def.File:
+			code += here + f.legend(code+here, source, at.File)
+		default:
+			code += f.legend(code, source, s.Def.File) + here + f.legend(here, source, at.File, s.Def.File)
 		}
 	case "type":
 		code = "type " + s.Name
@@ -41,12 +92,14 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 					for _, p := range r.Fields {
 						code += "\n    " + p.ID + " : " + p.Type.String()
 					}
+					code += f.legend(code, source, file.Path)
 				}
 			}
 		}
 	case "constant":
 		if typ != "" {
 			note = "`" + s.Name + " : " + typ + "`"
+			code += f.legend(typ, source, at.File)
 		}
 	case "tag":
 		code, comment = "tag "+s.Name, ""
@@ -70,8 +123,8 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 			code, comment = index, ""
 			note = fmt.Sprintf("First used on line %d.", s.Def.Line)
 		}
-		if x := f.letters[at.File][syntax.Letter(s.Name)]; x != nil {
-			_, meaning, _ = strings.Cut(strings.Split(source(at.File), "\n")[x.Def.Line-1], "#")
+		if f.letters[at.File][syntax.Letter(s.Name)] != nil {
+			_, meaning = f.explain(at.File, s.Name, source)
 			note = ""
 		}
 		if fn := f.function(s.Owner); fn != nil {
@@ -83,9 +136,9 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 			}
 		}
 	default:
-		code, note = s.Name+" : "+typ, fmt.Sprintf("%s of `%s`", s.Kind, s.Owner)
+		code, note = s.Name+" : "+typ+f.legend(typ, source, at.File, s.Def.File), fmt.Sprintf("%s of `%s`", s.Kind, s.Owner)
 	}
-	parts := []string{"```tensy\n" + code + "\n```", strings.TrimSpace(meaning), note, comment, f.compiled(s, at, source)}
+	parts := []string{"```tensy\n" + code + "\n```", meaning, note, comment, f.compiled(s, at, source)}
 	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "\n\n")
 }
 
@@ -155,7 +208,7 @@ func (f *folder) outline(path string) []object {
 		}
 		for _, st := range file.Consts {
 			if a, ok := st.(*syntax.Assign); ok {
-				add(a.Targets[0].Name, 14, a.Line, "", nil)
+				add(a.Targets[0], 14, a.Line, "", nil)
 			}
 		}
 		for _, r := range file.Records {

@@ -248,7 +248,7 @@ var examples = []example{
 	{fn: "norms", grad: "x", dims: "b=3 n=5",
 		extra: "norms(x[b n], g[n], y : [b]&n)\n    a = softmax{n}(x) * logsoftmax{n}(x) + l2norm{n}(x, 1e-6) + rmsnorm{n}(x, g, 1e-5)\n    (sum{b n} a * g) + (sum{b} (var{n}(x) + xent{n}(x, y))) + wmean{(b n)}(x, x^2)\n"},
 	{fn: "nested", grad: "x", dims: "i=3",
-		extra: "nested(x[i])\n    |r| = 2\n    |s| = 3\n    |t| = 2\n    y, z = for r with y = x, z = 0\n        a = scan s with u = y\n            b = scan t with v = u\n                sin(v) + 0.1 * u * s\n            b[t=1] * u\n        a[s=1], z + (sum{s} a) * y\n    sum{i} y * z\n"},
+		extra: "nested(x[i])\n    |r| = 2\n    |s| = 3\n    |t| = 2\n    y, z = fold r with y = x, z = 0\n        a = scan s with u = y\n            b = scan t with v = u\n                sin(v) + 0.1 * u * s\n            b[t=1] * u\n        a[s=1], z + (sum{s} a) * y\n    sum{i} y * z\n"},
 	{fn: "pieces", grad: "x", dims: "n=5 m=3",
 		extra: "pieces(x[n m], w[n m])\n    s = smallest{n → k}(x, 2)\n    top = for k. x[n=s]\n    g = gram{n m → n n'}(x)\n    (sum{k m} top^2) + (sum{n n'} pairmask{n → n n'}(x[m=0]) * g) + (sum{n m} rank{n}(x) * x) + mse{(n m)}(matmul{m n'}(x, w{n → n'}) *n' x{n → n'}, x)\n"},
 }

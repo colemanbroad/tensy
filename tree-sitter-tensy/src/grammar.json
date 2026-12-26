@@ -650,33 +650,12 @@
       ]
     },
     "target": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "FIELD",
-          "name": "name",
-          "content": {
-            "type": "SYMBOL",
-            "name": "identifier"
-          }
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "FIELD",
-              "name": "indices",
-              "content": {
-                "type": "SYMBOL",
-                "name": "shape"
-              }
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        }
-      ]
+      "type": "FIELD",
+      "name": "name",
+      "content": {
+        "type": "SYMBOL",
+        "name": "identifier"
+      }
     },
     "_value_line": {
       "type": "CHOICE",
@@ -948,7 +927,7 @@
           "members": [
             {
               "type": "STRING",
-              "value": "for"
+              "value": "fold"
             },
             {
               "type": "STRING",

@@ -125,11 +125,11 @@ fit(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
 descend(w[d], x[i d], y[i])
     |step| = 100
-    for step with w = w
+    fold step with w = w
         w - 0.1 * grad{w}(fit)(w, x, y)
 ```
 
-`for step with w = w` carries `w` from one step to the next and returns the last
+`fold step with w = w` carries `w` from one step to the next and returns the last
 one. `w` can also be a record with every weight of a model. `w - 0.1 * g` then
 updates all of them, as in the [GPT-2 example](../examples/gpt2.tensy).
 
@@ -137,9 +137,9 @@ updates all of them, as in the [GPT-2 example](../examples/gpt2.tensy).
 
 **See the shapes as you edit.** With the
 [language server](../tree-sitter-tensy/README.md), hover over any name to see
-its type. Try `z` in `gptattn` in [GPT-2](../examples/gpt2.tensy), then `c`. The
-`index` block at the top of the file explains the letters. You can also print the
-type of every function.
+its type and what its indices mean. Try `z` in `gptattn` in
+[GPT-2](../examples/gpt2.tensy). The meanings come from the `index` block at the
+top of the file. You can also print the type of every function.
 
 ```sh
 tensy shapes examples/*.tensy

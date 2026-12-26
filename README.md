@@ -36,11 +36,11 @@ Here is a network with two hidden layers, its loss, and Adam.
 ```tensy
 net(x[d ...], p : Net) = tanh(tanh(x *d p.wa + p.ba) *h p.wb + p.bb) *h' p.wc
 
-loss(p : Net, x[c n d]) = mean{c n} log(1 + exp((1 - 2 * c) * net(x, p)))
+loss(p : Net, x[c n d]) = mean{c n} for c. log(1 + exp((1 - 2 * c) * net(x, p)))
 
 train(p : Net, x[c n d]) → Net
     |step| = 1000
-    trained, m, v = for step with p = p, m = 0, v = 0
+    trained, m, v = fold step with p = p, m = 0, v = 0
         g  = grad{p}(loss)(p, x)
         m' = 0.9 * m + 0.1 * g
         v' = 0.99 * v + 0.01 * g^2
@@ -48,10 +48,11 @@ train(p : Net, x[c n d]) → Net
     trained
 ```
 
-`*d` means multiply and sum over `d`. In the loss, `c` is 0 for points of the
-first class and 1 for the second. `p` holds every weight of the network, and `g`,
-`m` and `v` have the same fields. You write the update once, with no `tree_map`
-in sight.
+`*d` means multiply and sum over `d`. In the loss, `for c.` lets you use `c` as a
+number, 0 for points of the first class and 1 for the second. `fold` repeats the
+update and passes `p`, `m` and `v` on to the next step. `p` holds every weight of
+the network, and `g`, `m` and `v` have the same fields. You write the update once,
+with no `tree_map` in sight.
 
 The rest of [the file](examples/spiral.tensy) makes two spirals of points and
 asks the network which one each spot belongs to.
@@ -142,13 +143,14 @@ video_block(x[b t h w d]) → [b t h w d]
     y + attn(y, y{h w → h' w'}, y{h w → h' w'})
 ```
 
-In PyTorch you'd fold the other axes into the batch, attend, unfold, and do it
-again for the next axis. Here the braces say which axes to attend over, and the
-rest pass through.
+In PyTorch you'd reshape the other axes into the batch, attend, reshape back, and
+do it again for the next axis. Here the braces say which axes to attend over, and
+the rest pass through.
 
 The `index` block says what the letters mean. Your editor shows it when you hover
-over one, and the compiler uses it too. `attn` attends over a `Position` and
-compares `Channel`s, which rules out most mix-ups.
+over a letter, or over a function or array that uses it. The compiler uses it too.
+`attn` attends over a `Position` and compares `Channel`s, which rules out most
+mix-ups.
 
 ## Four norms, one function
 
@@ -243,7 +245,7 @@ along with the shape of any variable and the meaning of any index you hover over
 | `emb[tokens]` | `emb[vocab=tokens]` |
 | `x.view(B, T, H, C // H)` | `x{c → (h d)}` |
 | `F.one_hot(y, n)` | `for c. y == c` |
-| `lax.scan(step, x0, layers)` | `for l with x = x0` |
+| `lax.scan(step, x0, layers)` | `fold l with x = x0` |
 | `tree_map(lambda p, g: p - lr * g, params, grads)` | `params - lr * grads` |
 | `jax.grad(loss)(params, x)` | `grad{params}(loss)(params, x)` |
 | `vmap(grad(loss), (None, 0))(params, x)` | `for b. grad{params}(loss)(params, x)` |
@@ -299,7 +301,7 @@ misfit(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
 main(x[i d], y[i])
     |step| = 500
-    w = for step with w = for d. 0.0
+    w = fold step with w = for d. 0.0
         w - 0.1 * grad{w}(misfit)(w, x, y)
     w
 ```

@@ -17,12 +17,12 @@ type Net
 # Positive where the network expects the second spiral.
 net(x[d ...], p : Net) = tanh(tanh(x *d p.wa + p.ba) *h p.wb + p.bb) *h' p.wc
 
-loss(p : Net, x[c n d]) = mean{c n} log(1 + exp((1 - 2 * c) * net(x, p)))
+loss(p : Net, x[c n d]) = mean{c n} for c. log(1 + exp((1 - 2 * c) * net(x, p)))
 
 # Adam
 train(p : Net, x[c n d]) → Net
     |step| = 1000
-    trained, m, v = for step with p = p, m = 0, v = 0
+    trained, m, v = fold step with p = p, m = 0, v = 0
         g  = grad{p}(loss)(p, x)
         m' = 0.9 * m + 0.1 * g
         v' = 0.99 * v + 0.01 * g^2
@@ -62,7 +62,7 @@ main()
     |col|    = 36
     x        = spirals()
     p        = train(start(), x)
-    accuracy = mean{c n} ((net(x, p) > 0) == (c == 1))
+    accuracy = mean{c n} for c. (net(x, p) > 0) == (c == 1)
     grid     = for row col d. 2 * col / |col| - 1 if d == 0 else 1 - 2 * row / |row|
     map      = net(grid, p) > 0
     accuracy, map

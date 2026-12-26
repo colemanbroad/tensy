@@ -110,7 +110,7 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 	if *fields && found == 0 && r.indent > 0 && first != "" {
 		r.split, r.bare = width(r.code), true
 	}
-	if found != 1 && !r.bare || call || slices.Contains([]string{"assert", "type", "index", "for", "scan"}, first) {
+	if found != 1 && !r.bare || call || slices.Contains([]string{"assert", "type", "index", "for", "fold", "scan"}, first) {
 		r.split = -1
 	}
 	return r
@@ -170,7 +170,7 @@ func Lint(f *syntax.File) []string {
 		for _, st := range body {
 			if a, ok := st.(*syntax.Assign); ok {
 				for _, t := range a.Targets {
-					check("local", t.Name, false)
+					check("local", t, false)
 				}
 			}
 		}
