@@ -58,11 +58,15 @@ outer(x[i], y[j]) = for i j. x * y
 | Write | Result |
 | --- | --- |
 | `for i j. x` | one entry per pair, with `i` and `j` readable as positions |
-| `x *d y` | the sum over `d` of `x * y` |
+| `x *d y` | every product of entries of `x` and `y`, summed over `d` |
 | `x *{h c} y` | the same over two indices |
 | `sum{i j} x` | `sum`, `prod`, `mean`, `max`, `min`, `any` or `all` over one or more indices |
 | `argmax{i} x` | the first position of the largest entry. `argmin` finds the smallest |
 | `argsort{i} x` | positions in ascending order. Ties keep their order |
+
+Unlike `x * y`, a contraction needs no `for`, even if neither side has every
+index. If `x[i d]` and `y[d k]` share only `d`, `x *d y` is short for
+`for i k. sum{d} x * y`. Indices that both sides have still match.
 
 A reduction takes the whole product after it. So `sum{i} x * y + 1` adds 1
 to the sum of `x * y`. Put a space after the brace.
@@ -83,7 +87,8 @@ Without one, they follow the order of the parameters.
 | `x{(h w)=e}` | the reverse. All but one of the lengths must be known |
 
 Positions outside the range read the nearest entry. Mask them if you want
-another value there. A selection that can never be in range is an error.
+another value there. It is an error if all the positions are known to be
+outside, or if the index is empty.
 
 ```tensy
 diagonal(m[i j]) = for i. m[j=i]
@@ -94,8 +99,10 @@ blur(x[p], k[u])
     win *u k
 ```
 
-`&i` is the type of a position along `i`. Results of `argmax{i}` have it,
-and so do parameters such as token numbers.
+`&i` is the type of a position along `i`. Results of `argmax{i}` and
+`argsort{i}` have it, and so do parameters such as token numbers. It can only
+select along `i`. A coordinate, as in `m[j=i]` above, is a plain integer and can
+select along any index. So is the result of arithmetic on a position.
 
 ```tensy
 lookup(table[word dim], text : [t]&word) = table[word=text]
@@ -217,6 +224,13 @@ gradient of zero.
 
 Files say `float` and leave the format to the compiler. See
 [floating-point precision](precision.md).
+
+## Checking
+
+`tensy check` evaluates every function with two sets of made-up lengths. It
+finds mistakes in names, types and indices, and lengths and positions that are
+wrong whatever the input. A mistake that depends on real lengths, such as
+`x[i=5]` when `i` has 3 entries, is reported when you compile.
 
 ## Syntax
 

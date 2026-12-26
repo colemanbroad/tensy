@@ -17,10 +17,10 @@ default:
 [parallel]
 test: go-test check fmt ts-test
 
-# Test the compiler, the language server and the runtime
+# Test the compiler, the language server and the runtime. Go's test cache would miss changes to the examples
 [group('test')]
 go-test:
-    cd go && go vet ./... && go test ./...
+    cd go && go vet ./... && go test -count=1 ./...
 
 # Run the tree-sitter tests and parse all examples
 [group('test')]

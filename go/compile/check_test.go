@@ -59,6 +59,17 @@ func TestRejects(t *testing.T) {
 		{"f(x) = for q. x", "1", "has no length"},
 		{"f(x[p]) = sq(x, x)", "1", "sq"},
 		{"f(k : &p, x[p q]) = x[q=k]", "1", "not 'q'"},
+		{"f(x[p], y[q]) = y[q=argmax{p} x]", "1", "not 'q'"},
+		{"f(x[p], y[q])\n    at = argsort{p} x\n    y[q=at]", "3", "not 'q'"},
+		{"best(x[p ...]) = argmax{p} x\nf(x[p], y[q]) = y[q=best(x)]", "2", "not 'q'"},
+		{"f(x[p]) = x[p=-1]", "1", "always outside index 'p'"},
+		{"f(x[p]) = x[p=|p|]", "1", "always outside index 'p'"},
+		{"f(x[p]) = for p. x[p=p + |p|]", "1", "always outside index 'p'"},
+		{"f(x[p])\n    |q| = 3\n    y = for q. x[p=q]\n    y[q=5]", "4", "always outside index 'q'"},
+		{"f(x[p]) → &p = |p| + 3", "1", "always outside index 'p'"},
+		{"f(a : int, b : int, c : int, d : int)\n    |p| = a * c\n    |q| = d\n    x = for p. 1.0\n    y = for q. 2.0\n    x + y{p=q}", "6", "two different lengths"},
+		{"scale(x[p], a) = x * a\nf(x[p], a[p]) = scale(x, a)", "2", "List it in the signature"},
+		{"f(x[p], a[...]) = x * a", "1", "write `for p.` in front"},
 		{"f(x[p])\n    assert x > 0\n    x", "2", "depends on data"},
 		{"f(x[p])\n    assert |p| > 1 and x == 0\n    x", "2", "depends on data"},
 		{"f(x) = (x", "", ""},
@@ -90,6 +101,13 @@ func TestAccepts(t *testing.T) {
 		"f(x[p]) = x + half(x){p'=p'}[p'=0]",
 		"f(x[p q])\n    assert |p| == |q| and |p| > 1\n    x",
 		"f(x[b c], n : int)\n    |k| = n\n    for k. sum{c} x[b=k]",
+		"f(x[p], y[q]) = x[p=|q|] + x[p=2 * |q|] + sum{q} y",
+		"f(x[p], y[q], z[r]) = x[p=|q| * |r|] + x[p=|q| - |r|] + (sum{q} y) + sum{r} z",
+		"f(x[p], n : int) = x[p=n - 20]",
+		"f(x[p q]) = for p. x[q=p]",
+		"f(x[p], y[q]) = y[q=argmax{p} x + 1]",
+		"f(x[p], a[...]) = for p. x * a",
+		"best(x[p ...]) = argmax{p} x\nf(x[p], y[q]) = y[q=best{q}(y)]",
 	} {
 		if errs := Check([]*syntax.File{syntax.Parse("helpers", helpers), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
 			t.Errorf("%s\n  %s", src, errs[0])
@@ -168,6 +186,28 @@ func TestResultOrder(t *testing.T) {
 	}
 	if want := "f(a[x y], b[z y], c[w]) → ([x z]float, [z w]float)"; shown != want {
 		t.Errorf("got %s, want %s", shown, want)
+	}
+}
+
+// Real lengths can put a position outside its index, or leave nothing to select.
+func TestRejectsLengths(t *testing.T) {
+	for _, c := range []struct {
+		src  string
+		dims map[string]int64
+		want string
+	}{
+		{"f(x[p]) = x[p=5]", map[string]int64{"p": 5}, "position 5 is outside index 'p' of length 5"},
+		{"f(x[p], y[q]) = x[p=|q|] + sum{q} y", map[string]int64{"p": 2, "q": 3}, "position 3 is outside index 'p' of length 2"},
+		{"f(x[p]) = x[p=0]", map[string]int64{"p": 0}, "index 'p' is empty"},
+		{"f(x[p], at : &p) = x[p=at]", map[string]int64{"p": 0}, "index 'p' is empty"},
+	} {
+		files := []*syntax.File{syntax.Parse("a", c.src+"\n")}
+		if errs := Check(files).Errors; len(errs) > 0 {
+			t.Errorf("%s\n  %s", c.src, errs[0])
+		}
+		if _, err := Compile(files, "f", Options{Float: "f32", Dims: c.dims}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s\n  gives %v\n  instead of %q", c.src, err, c.want)
+		}
 	}
 }
 

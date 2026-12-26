@@ -76,7 +76,7 @@ func (r *Report) sorted() *Report {
 
 func (r *Report) constants(files []*syntax.File, f *syntax.File) (err *syntax.Error) {
 	c := newCompiler(files)
-	c.sample, c.report = newSampler(), r
+	c.sample, c.report = newSampler(nil), r
 	defer func() {
 		if e, ok := recover().(*syntax.Error); ok {
 			err = e
@@ -86,14 +86,23 @@ func (r *Report) constants(files []*syntax.File, f *syntax.File) (err *syntax.Er
 	return nil
 }
 
-// function repeats the evaluation until the made-up lengths fit all requirements.
+// function evaluates f with two sets of lengths, since one set could fit by accident.
 func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
-	t := newSampler()
+	first := newSampler(nil)
+	if err := r.fitted(files, f, first); err != nil {
+		return err
+	}
+	return r.fitted(files, f, newSampler(first))
+}
+
+// fitted repeats the evaluation until the made-up lengths fit all requirements.
+func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *syntax.Error {
 	for range 100 {
 		c := newCompiler(files)
 		c.sample, c.report = t, r
 		t.changed, t.integers = false, 0
 		clear(t.same)
+		clear(t.misses)
 		v, err := c.attempt(f)
 		if !t.changed {
 			if err == nil {
@@ -146,10 +155,18 @@ type sampler struct {
 	same     map[int64]int64 // made equal during this evaluation
 	changed  bool
 	integers int
+	misses   map[string]bool // positions outside their index, and by how much
+	first    *sampler        // the lengths used before these
 }
 
-func newSampler() *sampler {
-	return &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}}
+func newSampler(first *sampler) *sampler {
+	return &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, misses: map[string]bool{}, first: first}
+}
+
+// missed notes a position outside its index. It reports whether that also happened with the first lengths.
+func (t *sampler) missed(where string) bool {
+	t.misses[where] = true
+	return t.first != nil && t.first.misses[where]
 }
 
 // Every sample is 192 times its own prime, so it can be halved and split.
@@ -157,8 +174,11 @@ func (t *sampler) length(key string) int64 {
 	if n, ok := t.value[key]; ok {
 		return n
 	}
-	p := int64(5)
-	for n := len(t.value); n >= 0; n-- {
+	p, n := int64(5), len(t.value)
+	if t.first != nil {
+		n = 2*n + 3
+	}
+	for ; n >= 0; n-- {
 		for p += 2; !prime(p); p += 2 {
 		}
 	}
@@ -178,7 +198,11 @@ func prime(p int64) bool {
 // integer is the value of an int parameter that sets lengths.
 func (t *sampler) integer() int64 {
 	t.integers++
-	return []int64{2, 4, 3, 6, 8, 12}[(t.integers-1)%6]
+	values := []int64{2, 4, 3, 6, 8, 12}
+	if t.first != nil {
+		values = []int64{12, 3, 6, 2, 4, 8}
+	}
+	return values[(t.integers-1)%6]
 }
 
 func (t *sampler) find(n int64) int64 {

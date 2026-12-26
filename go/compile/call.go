@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -155,6 +156,13 @@ func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, posi
 				s.fail(at, "%s should hold positions along '%s', but this is %s", what, plain(position), v)
 			}
 			out.Index = position
+			n := int64(math.MaxInt64) // unknown
+			if own, ok := s.sizes[position]; ok {
+				n = own
+			} else if all := s.inner[position]; len(all) == 1 {
+				n = all[0]
+			}
+			s.reach(at, v.Node, position, n)
 		}
 	}
 	return &out

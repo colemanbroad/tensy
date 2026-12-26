@@ -13,9 +13,12 @@ windows2d(x[h w ...], high : int, wide : int, fill) → [h w u v ...]
 correlate2d(x[h w ...], kern[u v]) → [h w ...]
     windows2d{h w → h w u v}(x, |u|, |v|, 0) *{u v} kern
 
-# Ignores positions outside the image, even when all the pixels are negative.
+# Ignores positions outside the signal, even when all the samples are negative.
+local_max(x[p ...], size : int) → [p ...] = max{k} windows(x, size, -inf)
+
+# The largest pixel of a rectangle is the largest of its rows' largest pixels.
 local_max2d(x[h w ...], high : int, wide : int) → [h w ...]
-    max{u v} windows2d(x, high, wide, -inf)
+    local_max{w}(local_max{h}(x, high), wide)
 
 # Starts at zero and keeps only complete windows. With a 5×5 window,
 # step 2 overlaps by 3 pixels per axis and step 5 gives disjoint tiles.

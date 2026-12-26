@@ -160,8 +160,14 @@ func (s *scope) spread(at syntax.Pos, vs ...*Val) {
 					all = append(all, a)
 				}
 			}
-			s.fail(at, "this combines [%s] with [%s], so neither side has every index. To pair all positions, write `for %s.` in front",
-				strings.Join(names(most), " "), strings.Join(names(f), " "), strings.Join(names(all), " "))
+			named := slices.DeleteFunc(names(all), func(a string) bool { return a == "..." })
+			advice := fmt.Sprintf("To pair all positions, write `for %s.` in front", strings.Join(named, " "))
+			for _, a := range all {
+				if strings.HasPrefix(a, "…") && slices.Contains(named, plain(a)) {
+					advice = fmt.Sprintf("The ... includes an index '%s' of the caller. List it in the signature to match it", plain(a))
+				}
+			}
+			s.fail(at, "this combines [%s] with [%s], so neither side has every index. %s", strings.Join(names(most), " "), strings.Join(names(f), " "), advice)
 		}
 	}
 }
@@ -223,9 +229,9 @@ func (s *scope) value(e syntax.Expr) *Val {
 func (s *scope) name(e *syntax.Name) *Val {
 	if c := s.coords[e.ID]; c != nil && s.vars[e.ID] == nil {
 		if c.at != nil {
-			return &Val{Node: c.at, Index: e.ID}
+			return &Val{Node: c.at}
 		}
-		return &Val{Node: s.g.Iota(s.size(e.Pos, e.ID)), Axes: []string{c.axis}, Index: e.ID}
+		return &Val{Node: s.g.Iota(s.size(e.Pos, e.ID)), Axes: []string{c.axis}}
 	}
 	if v := s.vars[e.ID]; v != nil {
 		return s.select_(v)
@@ -825,7 +831,7 @@ func (s *scope) gather(e *syntax.Gather) *Val {
 		if v.Node == nil || v.Node.DT != "i64" {
 			s.fail(it.Pos, "a position must be an integer, not %s", v)
 		}
-		if v.Index != "" && plain(v.Index) != it.Index && len(names([]string{v.Index})) > 0 && v.Node.Op == "arg" {
+		if v.Index != "" && plain(v.Index) != it.Index && len(names([]string{v.Index})) > 0 {
 			s.fail(it.Pos, "these positions are for index '%s', not '%s'", plain(v.Index), it.Index)
 		}
 	}
@@ -837,12 +843,36 @@ func (s *scope) gather(e *syntax.Gather) *Val {
 	}
 	return s.select_(x.each(func(x *Val) *Val {
 		for i, t := range targets {
-			if lo, hi, ok := at[i].Node.Range(); ok && s.sample == nil && x.dim(t) > 0 && (lo >= x.dim(t) || hi < 0) {
-				s.fail(e.Items[i].Pos, "position %d is outside index '%s' of length %d", lo, t, x.dim(t))
-			}
+			s.reach(e.Items[i].Pos, at[i].Node, t, x.dim(t))
 		}
 		return s.take(x, targets, at)
 	}))
+}
+
+// reach rejects positions that are all outside index t of length n. The lengths
+// are made up when checking, so there a position must miss by the same amount
+// with other lengths too.
+func (s *scope) reach(at syntax.Pos, p *graph.Node, t string, n int64) {
+	if slices.Contains(p.Dims, 0) {
+		return
+	}
+	if n == 0 && s.sample == nil {
+		s.fail(at, "index '%s' is empty, so it has no position to select", plain(t))
+	}
+	lo, hi, ok := p.Range()
+	if !ok || lo < n && hi >= 0 {
+		return
+	}
+	if s.sample == nil {
+		s.fail(at, "position %d is outside index '%s' of length %d", lo, plain(t), n)
+	}
+	miss := lo - n
+	if hi < 0 {
+		miss = hi
+	}
+	if s.sample.missed(fmt.Sprint(s.path, at, miss)) {
+		s.fail(at, "this position is always outside index '%s'", plain(t))
+	}
 }
 
 // take reads a tensor at one position per target axis, all at once.
