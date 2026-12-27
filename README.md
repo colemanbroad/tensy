@@ -38,9 +38,9 @@ net(x[d ...], p : Net) = tanh(tanh(x *d p.wa + p.ba) *h p.wb + p.bb) *h' p.wc
 
 loss(p : Net, x[c n d]) = mean{c n} for c. log(1 + exp((1 - 2 * c) * net(x, p)))
 
-train(p : Net, x[c n d]) → Net
+train(p : Net, x[c n d]) → [step]Net
     |step| = 1000
-    trained, m, v = fold step with p = p, m = 0, v = 0
+    trained, m, v = scan step with p = p, m = 0, v = 0
         g  = grad{p}(loss)(p, x)
         m' = 0.9 * m + 0.1 * g
         v' = 0.99 * v + 0.01 * g^2
@@ -49,19 +49,22 @@ train(p : Net, x[c n d]) → Net
 ```
 
 `*d` means multiply and sum over `d`. In the loss, `for c.` lets you use `c` as a
-number, 0 for points of the first class and 1 for the second. `fold` repeats the
+number, 0 for points of the first class and 1 for the second. `scan` repeats the
 update and passes `p`, `m` and `v` on to the next step. `p` holds every weight of
 the network, and `g`, `m` and `v` have the same fields. You write the update once,
 with no `tree_map` in sight.
 
+`train` returns the network after every step, not just the last one. So you can
+watch it learn.
+
 The rest of [the file](examples/spiral.tensy) makes two spirals of points and
-asks the network which one each spot belongs to. The bright dots are the points it
-learned from.
+asks 100 of these networks which one each spot belongs to. The bright dots are the
+points they learn from.
 
-![Two interleaved spirals of points in a terminal, with the regions that the network assigns to each](docs/pictures/spiral.svg)
+![A film in a terminal. Two regions of color wind around each other until each covers one of two spirals of points](docs/pictures/spiral.svg)
 
-Compiling, 1,000 training steps and the picture take **0.15 seconds** on an
-Apple M5 Max.
+Compiling, 1,000 training steps and all 100 pictures take **0.16 seconds** on an
+Apple M5 Max. Then `tensy run` plays them in your terminal.
 
 ## Math, logging, scheduling and quantization are separate concerns
 
@@ -78,7 +81,7 @@ points into the program by name.
 | **Quantization** | how many bits each value gets | `--precision` | yes, by rounding |
 
 All three point at a value by its path, the functions and variables that lead to it.
-The loss of the network above is `main/p/train/trained/g/loss`, and the end of a
+The loss of the network above is `main/nets/train/trained/g/loss`, and the end of a
 path is enough, so `g/loss` will do. The names in your math are the names in your
 logs.
 
@@ -137,7 +140,7 @@ simulate(x[i d], v[i d], dt) → [t i d]
 From just the right start, all three chase each other around a figure eight. Each
 leaves a trail that fades.
 
-![Three comets, red, green and blue, on a figure eight in a terminal](docs/pictures/motion.svg)
+![A film in a terminal. Three comets, red, green and blue, follow each other around a figure eight](docs/pictures/motion.svg)
 
 **Now run it backwards.** `throw` is another small simulation. It says where a
 ball is after two seconds of flight with air drag. How do you throw it to hit a
@@ -317,12 +320,13 @@ stretched, `neo_hookean` turns that into the energy of rubber, and `stored` adds
 it up. The gradient goes back through the lookup and adds up the forces wherever
 triangles share a corner. That was the assembly.
 
-Clamp one end of a rubber beam, let the forces move the other vertices until
-they rest, and it sags under its own weight. The colors show the strain.
+Clamp one end of a rubber beam and let go. The forces move the other vertices, and
+the beam swings under its own weight until friction brings it to rest. The colors
+show the strain.
 
-![A bent beam in a terminal, colored by strain, which is largest where it is clamped](docs/pictures/beam.svg)
+![A film in a terminal. A beam falls, swings back and comes to rest, with the largest strain where it is clamped](docs/pictures/beam.svg)
 
-Those are 256 triangles and 8,000 steps in 0.14 seconds, compiling included. The
+Those are 256 triangles and 8,000 steps in 0.24 seconds, compiling included. The
 [Poisson solver](examples/poisson.tensy) works the same way with conjugate
 gradients. You can differentiate through the whole solve, say to find the heat
 source behind the temperatures you measured.
@@ -366,24 +370,31 @@ dilated.
 
 ## Write it for one point
 
-The Mandelbrot set asks how long each point of the plane stays near zero when you
-square it and add it again and again. So write that loop for one point, and put
-`for y x.` in front.
+The Mandelbrot set asks how long a point of the plane stays near zero when you
+square it and add it again and again. So write that loop for one point.
 
 ```tensy
-mandelbrot(cr[x], ci[y]) → [y x]int
-    |t| = 100
-    for y x.
-        zr, zi = scan t with zr = 0, zi = 0
-            gone = zr * zr + zi * zi > 4
-            zr if gone else zr * zr - zi * zi + cr, zi if gone else 2 * zr * zi + ci
-        sum{t} (zr * zr + zi * zi ≤ 4)
+mandelbrot(cr, ci) → int
+    |t| = 300
+    zr, zi, steps = fold t with zr = 0, zi = 0, steps = 0
+        near = zr^2 + zi^2 ≤ 4
+        zr^2 - zi^2 + cr if near else zr, 2 * zr * zi + ci if near else zi, steps + near
+    steps
 ```
 
-![The Mandelbrot set in a terminal](docs/pictures/mandel.svg)
+Put `for y x.` in front to get a picture. Give the coordinates one more index, and
+the same function makes a film that zooms in.
+
+```tensy
+picture(cr[x], ci[y])          = for y x. mandelbrot(cr, ci)
+zoom(cr[frame x], ci[frame y]) = for frame y x. mandelbrot(cr, ci)
+```
+
+![A film in a terminal that zooms into the edge of the Mandelbrot set, down to a spiral](docs/pictures/mandel.svg)
 
 All of these pictures are plain text. `tensy run` draws any large enough result
-this way, in every terminal with colors and even over `ssh`.
+this way, in every terminal with colors and even over `ssh`. If there are more than
+ten pictures, they play as a film.
 
 ## Shortest paths, which `einsum` can't do
 

@@ -1,12 +1,13 @@
-# Trains a small network to tell two spirals apart, and draws what it learned.
-# Run it with `tensy run spiral.tensy`.
+# Trains a small network to tell two spirals apart, and shows how it learns.
+# Watch it with `tensy run spiral.tensy`.
 
 index
     c       : Class     # spiral
     n                   # point of a spiral
     d                   # horizontal or vertical coordinate
     h       : Channel   # hidden unit
-    row col : Position  # pixel of the drawing
+    row col : Position  # pixel of the film
+    frame               # picture of the film
     rgb                 # red, green and blue
 
 type Net
@@ -21,10 +22,10 @@ net(x[d ...], p : Net) = tanh(tanh(x *d p.wa + p.ba) *h p.wb + p.bb) *h' p.wc
 
 loss(p : Net, x[c n d]) = mean{c n} for c. log(1 + exp((1 - 2 * c) * net(x, p)))
 
-# Adam
-train(p : Net, x[c n d]) → Net
+# Adam. Returns the network after every step.
+train(p : Net, x[c n d]) → [step]Net
     |step| = 1000
-    trained, m, v = fold step with p = p, m = 0, v = 0
+    trained, m, v = scan step with p = p, m = 0, v = 0
         g  = grad{p}(loss)(p, x)
         m' = 0.9 * m + 0.1 * g
         v' = 0.99 * v + 0.01 * g^2
@@ -59,19 +60,25 @@ start() → Net
         wc = for h'. noise(h' + 3000) / 4
     )
 
-main()
+# What each network makes of the plane. A spot is orange or blue where the network
+# is sure, and brighter at the points that it learns from.
+regions(p : [frame]Net, x[c n d]) → [frame row col rgb]
     |row|    = 72
     |col|    = 72
     |rgb|    = 3
-    x        = spirals()
-    p        = train(start(), x)
-    accuracy = mean{c n} for c. (net(x, p) > 0) == (c == 1)
     grid     = for row col d. 2 * col / |col| - 1 if d == 0 else 1 - 2 * row / |row|
-    # Orange or blue where the network is sure, and brighter at the points it has seen.
-    second   = 1 / (1 + exp(-net(grid, p)))
-    sure     = for row col c. second if c == 1 else 1 - second
+    second   = 1 / (1 + exp(-for frame row col. net(grid, p)))
+    sure     = for frame row col c. second if c == 1 else 1 - second
     distance = min{n} for row col c n. sum{d} (grid - x)^2
     light    = 1 if distance < 0.0003 else 0.5 * sure
     color    = for c rgb. 0.5 if rgb == 1 else rgb == 2 * c
-    map      = max{c} for row col rgb c. color * light
+    max{c} for frame row col rgb c. color * light
+
+main()
+    |frame|  = 100
+    x        = spirals()
+    nets     = train(start(), x)
+    accuracy = mean{c n} for c. (net(x, nets[step=999]) > 0) == (c == 1)
+    # The first steps change the most, so they get more of the film.
+    map      = regions(for frame. nets[step=frame * frame // 10], x)
     accuracy, map

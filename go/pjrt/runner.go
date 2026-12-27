@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/gomlx/go-xla/installer"
 	"github.com/gomlx/go-xla/pjrt"
@@ -63,6 +64,9 @@ func NewClient(pluginName string) (*pjrt.Client, error) {
 	}
 	var client *pjrt.Client
 	var cerr error
+	// The hack closes file 2 for a moment. A first timer makes Go open its event queue now, which
+	// would otherwise get that number if it came later, and crash when the hack takes it back.
+	time.Sleep(time.Nanosecond)
 	pjrt.SuppressAbseilLoggingHack(func() {
 		client, cerr = pl.NewClient(nil)
 	})

@@ -1,22 +1,27 @@
-# Counts how many steps each point of the complex plane stays within radius 2.
-# Draw it with `tensy run mandel.tensy`.
+# Zooms into the edge of the Mandelbrot set.
+# Watch it with `tensy run mandel.tensy`.
 
 index
-    y x : Position  # row and column
-    t               # step
+    y x   : Position  # row and column
+    t                 # step
+    frame             # picture of the film
 
-|t| = 100
+|t| = 300
 
-mandelbrot(cr[x], ci[y]) → [y x]int
-    for y x.
-        zr, zi = scan t with zr = 0, zi = 0
-            gone = zr * zr + zi * zi > 4
-            zr if gone else zr * zr - zi * zi + cr, zi if gone else 2 * zr * zi + ci
-        sum{t} (zr * zr + zi * zi ≤ 4)
+# Counts how many steps one point of the complex plane stays within radius 2.
+mandelbrot(cr, ci) → int
+    zr, zi, steps = fold t with zr = 0, zi = 0, steps = 0
+        near = zr^2 + zi^2 ≤ 4
+        zr^2 - zi^2 + cr if near else zr, 2 * zr * zi + ci if near else zi, steps + near
+    steps
 
+# Points that never leave stay dark.
 main()
-    |y| = 54
-    |x| = 80
-    ci  = for y. (y - 26.5) / 22
-    cr  = for x. x / 27 - 2.2
-    mandelbrot(cr, ci)
+    |frame| = 100
+    |y|     = 84
+    |x|     = 160
+    size    = for frame. 0.02 * 0.93^frame
+    ci      = for frame y. 0.13646737 + size * (41.5 - y)
+    cr      = for frame x. size * (x - 79.5) - 0.77568377
+    steps   = for frame y x. mandelbrot(cr, ci)
+    sqrt(steps) if steps < |t| else -inf

@@ -9,6 +9,7 @@ import (
 // Screen says what can be drawn where results are printed.
 type Screen struct {
 	Width  int // in characters
+	Height int // in lines, or 0 if what is printed stays, as in a file
 	Colors int // 0, 256 or more
 }
 
@@ -46,18 +47,24 @@ func (p picture) at(r, c, part int64) float64 {
 	return p.data[(r*p.cols+c)*p.parts+part]
 }
 
-// fit averages squares of pixels until at most width of them are side by side.
-func (p picture) fit(width int64) picture {
-	step := (p.cols + width - 1) / width
-	if step == 1 {
+// fit averages squares of pixels until there are at most rows by cols.
+func (p picture) fit(rows, cols int) picture {
+	side := max(1, float64(p.rows)/float64(rows), float64(p.cols)/float64(cols))
+	if side == 1 {
 		return p
 	}
-	q := picture{(p.rows + step - 1) / step, (p.cols + step - 1) / step, p.parts, nil}
+	q := picture{max(1, int64(float64(p.rows)/side+0.5)), max(1, int64(float64(p.cols)/side+0.5)), p.parts, nil}
+	// Squares can cover parts of pixels. share is how much of pixel i belongs to square k.
+	share := func(i, k int64) float64 {
+		return min(float64(i+1), float64(k+1)*side) - max(float64(i), float64(k)*side)
+	}
 	for i := range q.rows * q.cols * q.parts {
-		pixel, sum, n := i/q.parts, 0.0, 0.0
-		for j := range step * step {
-			if x := p.at(pixel/q.cols*step+j/step, pixel%q.cols*step+j%step, i%q.parts); finite(x) {
-				sum, n = sum+x, n+1
+		row, col, sum, n := i/q.parts/q.cols, i/q.parts%q.cols, 0.0, 0.0
+		for r := int64(float64(row) * side); share(r, row) > 1e-6; r++ {
+			for c := int64(float64(col) * side); share(c, col) > 1e-6; c++ {
+				if x, w := p.at(r, c, i%q.parts), share(r, row)*share(c, col); finite(x) {
+					sum, n = sum+w*x, n+w
+				}
 			}
 		}
 		q.data = append(q.data, sum/n)

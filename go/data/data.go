@@ -263,11 +263,35 @@ func ends(n, most int64) (out []int64) {
 	return out
 }
 
-// String writes one matrix per position of the axes before the last two. Where both have at
-// least 16 entries, conditions become a picture, and with colors so do numbers. A last axis of
-// length 3 is then red, green and blue. Otherwise a long axis shows its ends, below a curve if
-// it is the only one.
+// String writes one matrix per position of the axes before the last two, or a list below its curve.
 func (a Array) String(axes []string, screen Screen) string {
+	screen.Height = 0
+	n, _, page := a.pages(axes, screen)
+	var out strings.Builder
+	for _, i := range ends(n, 10) {
+		if i < 0 {
+			out.WriteString("…\n")
+		} else {
+			out.WriteString(page(i))
+		}
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+// Film gives n pictures that each fit on the screen, for showing them one after the other.
+// n is 0 if there are no pictures, if ten are enough to print them all or if the screen cannot change.
+func (a Array) Film(axes []string, screen Screen) (n int64, picture func(i int64) string) {
+	n, drawn, picture := a.pages(axes, screen)
+	if !drawn || n <= 10 || screen.Height == 0 {
+		n = 0
+	}
+	return n, picture
+}
+
+// pages splits an array into n matrices along the axes before the last two, and writes any of them.
+// Where both have at least 16 entries, conditions are drawn, and with colors so are numbers.
+// A last axis of length 3 is then red, green and blue. Otherwise a long axis shows its ends.
+func (a Array) pages(axes []string, screen Screen) (n int64, drawn bool, page func(i int64) string) {
 	most, gap := int64(10), "  "
 	condition := a.DType == "i1"
 	if condition && len(a.Dims) > 0 {
@@ -290,46 +314,50 @@ func (a Array) String(axes []string, screen Screen) string {
 	}
 	dims := slices.Concat([]int64{1, 1}, inner)
 	rows, cols, outer := dims[len(dims)-2], dims[len(dims)-1], inner[:max(0, len(inner)-2)]
-	drawn := rows >= 16 && cols >= 16 && (condition || screen.Colors > 0)
+	drawn = rows >= 16 && cols >= 16 && (condition || screen.Colors > 0)
+	n = 1
+	for _, d := range outer {
+		n *= d
+	}
 	lo, hi := math.Inf(1), math.Inf(-1)
 	for _, x := range a.Data {
 		if finite(x) {
 			lo, hi = min(lo, x), max(hi, x)
 		}
 	}
-	size := rows * cols * parts
-	var out strings.Builder
-	if len(a.Dims) == 1 && cols > most && !condition && screen.Colors > 0 && lo < hi {
-		out.WriteString(screen.curve(a.Data, lo, hi))
+	lines := math.MaxInt32 / 4 // for a picture
+	if screen.Height > 0 {
+		lines = max(1, screen.Height-3) // below its position, and above its scale and the cursor
 	}
-	for page := int64(0); page*size < int64(len(a.Data)); page++ {
-		if page == 10 {
-			out.WriteString("…\n")
-			break
+	size := rows * cols * parts
+	return n, drawn, func(i int64) string {
+		var out strings.Builder
+		if len(a.Dims) == 1 && cols > most && !condition && screen.Colors > 0 && lo < hi {
+			out.WriteString(screen.curve(a.Data, lo, hi))
 		}
-		at, left := "", page
-		for i, d := range slices.Backward(outer) {
-			at, left = fmt.Sprintf(" %s=%d", axes[i], left%d)+at, left/d
+		at, left := "", i
+		for k, d := range slices.Backward(outer) {
+			at, left = fmt.Sprintf(" %s=%d", axes[k], left%d)+at, left/d
 		}
 		if at != "" {
 			fmt.Fprintf(&out, "[%s]\n", at[1:])
 		}
-		data := a.Data[page*size:]
+		data := a.Data[i*size:]
 		if drawn {
 			switch p := (picture{rows, cols, parts, data}); {
 			case condition:
-				out.WriteString(p.fit(2 * int64(screen.Width)).dots())
+				out.WriteString(p.fit(4*lines, 2*screen.Width).dots())
 			case parts == 3:
-				p = p.fit(int64(screen.Width))
+				p = p.fit(2*lines, screen.Width)
 				out.WriteString(p.blocks(screen, p.rgb))
 			default:
-				p = p.fit(int64(screen.Width))
+				p = p.fit(2*lines, screen.Width)
 				out.WriteString(p.blocks(screen, func(r, c int64) color { return heat(p.at(r, c, 0), lo, hi) }) + screen.scale(lo, hi))
 			}
-			continue
+			return out.String()
 		}
 		across, width := ends(cols, most), map[int64]int{}
-		var lines [][]string
+		var cells [][]string
 		for _, r := range ends(rows, most) {
 			var line []string
 			for _, c := range across {
@@ -342,9 +370,9 @@ func (a Array) String(axes []string, screen Screen) string {
 			if r < 0 {
 				line = []string{"…"}
 			}
-			lines = append(lines, line)
+			cells = append(cells, line)
 		}
-		for _, line := range lines {
+		for _, line := range cells {
 			for i, text := range line {
 				if len(line) == len(across) {
 					text = fmt.Sprintf("%*s", width[across[i]], text)
@@ -353,6 +381,6 @@ func (a Array) String(axes []string, screen Screen) string {
 			}
 			out.WriteString(strings.Join(line, gap) + "\n")
 		}
+		return out.String()
 	}
-	return strings.TrimSuffix(out.String(), "\n")
 }

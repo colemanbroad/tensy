@@ -2,6 +2,7 @@ package data
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,7 +21,7 @@ func fill(kind string, f func(at int64) float64, dims ...int64) Array {
 }
 
 func TestPictures(t *testing.T) {
-	none, few, full := Screen{Width: 80}, Screen{80, 256}, Screen{80, 1 << 24}
+	none, few, full := Screen{Width: 80}, Screen{Width: 80, Colors: 256}, Screen{Width: 80, Colors: 1 << 24}
 	diagonal := fill("i1", func(i int64) float64 { return map[bool]float64{true: 1}[i/16 == i%16] }, 16, 16)
 	ramp := fill("f32", func(i int64) float64 { return float64(i / 16) }, 16, 16)
 	hole := fill("f32", func(i int64) float64 {
@@ -67,7 +68,50 @@ func TestPictures(t *testing.T) {
 			t.Errorf("a list without a curve became %q", got)
 		}
 	}
-	if got := red.String([]string{"y", "x", "c"}, Screen{10, 1 << 24}); strings.Count(got, "▀") != 40 {
+	if got := red.String([]string{"y", "x", "c"}, Screen{Width: 10, Colors: 1 << 24}); strings.Count(got, "▀") != 40 {
 		t.Errorf("20 by 16 pixels need 10 by 4 characters, not %q", got)
+	}
+}
+
+// More than ten pictures become a film where the screen can change, and each must leave room for the cursor.
+func TestFilm(t *testing.T) {
+	at := func(i int64) float64 { return float64(i) }
+	axes := []string{"t", "y", "x"}
+	for _, c := range []struct {
+		name   string
+		a      Array
+		screen Screen
+		n      int64
+	}{
+		{"numbers", fill("f32", at, 12, 32, 40), Screen{80, 24, 256}, 12},
+		{"conditions", fill("i1", at, 12, 90, 40), Screen{80, 24, 0}, 12},
+		{"short screen", fill("f32", at, 12, 60, 40), Screen{80, 10, 256}, 12},
+		{"narrow screen", fill("f32", at, 12, 60, 40), Screen{9, 40, 256}, 12},
+		{"ten pictures", fill("f32", at, 10, 32, 40), Screen{80, 24, 256}, 0},
+		{"a file", fill("f32", at, 12, 32, 40), Screen{80, 0, 256}, 0},
+		{"no colors", fill("f32", at, 12, 32, 40), Screen{80, 24, 0}, 0},
+		{"small matrices", fill("f32", at, 12, 3, 4), Screen{80, 24, 256}, 0},
+	} {
+		n, picture := c.a.Film(axes, c.screen)
+		if n != c.n {
+			t.Errorf("%s: a film of %d pictures, not %d", c.name, n, c.n)
+		}
+		if n == 0 {
+			continue
+		}
+		text := picture(n - 1)
+		if lines := strings.Count(text, "\n"); lines >= c.screen.Height || !strings.HasPrefix(text, "[t=11]\n") {
+			t.Errorf("%s: %d lines do not fit in %d, or the position is missing:\n%q", c.name, lines, c.screen.Height, text)
+		}
+		if row := strings.Split(text, "\n")[1]; strings.Count(row, "▀") > c.screen.Width {
+			t.Errorf("%s: %q is too wide", c.name, row)
+		}
+	}
+	if got := fill("i1", at, 12, 16, 16).String(axes, Screen{Width: 80}); !strings.Contains(got, "⣿\n…\n[t=7]\n") || strings.Count(got, "[t=") != 10 {
+		t.Errorf("a file needs the first and the last five pictures, not\n%s", got)
+	}
+	// 3 pixels become 2, so each new one covers half of the pixel in the middle.
+	if got := (picture{3, 3, 1, []float64{0, 3, 6, 0, 3, 6, 0, 3, 6}}).fit(2, 2).data; !slices.Equal(got, []float64{1, 5, 1, 5}) {
+		t.Errorf("the averages should be 1 and 5, not %v", got)
 	}
 }

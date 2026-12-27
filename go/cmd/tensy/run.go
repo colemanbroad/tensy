@@ -124,17 +124,19 @@ func run(args []string) {
 	for i, l := range m.Outputs {
 		a := data.Array{Dims: l.Dims, Data: results[i], DType: l.DType}
 		names, arrays = append(names, title(main, l.Path)), append(arrays, a)
-		switch text := a.String(l.Axes, out); {
-		case len(m.Outputs) == 1:
-			fmt.Println(text)
-		case len(l.Dims) == 0:
-			fmt.Println(names[i], text)
-		default:
+		if len(m.Outputs) > 1 && len(l.Dims) == 0 {
+			fmt.Print(names[i], " ")
+		} else if len(m.Outputs) > 1 {
 			shape := make([]string, len(l.Dims))
 			for j, d := range l.Dims {
 				shape[j] = fmt.Sprintf("%s=%d", l.Axes[j], d)
 			}
-			fmt.Printf("%s [%s]\n%s\n", names[i], strings.Join(shape, " "), text)
+			fmt.Printf("%s [%s]\n", names[i], strings.Join(shape, " "))
+		}
+		if n, picture := a.Film(l.Axes, out); n > 0 {
+			play(n, picture)
+		} else {
+			fmt.Println(a.String(l.Axes, out))
 		}
 	}
 	if *save != "" {
@@ -146,18 +148,20 @@ func run(args []string) {
 
 // screen finds out what the terminal can show. A file or pipe gets numbers, unless CLICOLOR_FORCE is set.
 func screen() data.Screen {
-	width, _, err := term.GetSize(int(os.Stdout.Fd()))
+	width, height, err := term.GetSize(int(os.Stdout.Fd()))
 	switch b1, b2 := err == nil, os.Getenv("CLICOLOR_FORCE") != ""; {
 	case !b1 && !b2:
 		return data.Screen{Width: 120}
 	case b2 && !b1:
 		return data.Screen{Width: 120, Colors: 1 << 24}
-	case os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb":
+	case os.Getenv("TERM") == "dumb":
 		return data.Screen{Width: width}
+	case os.Getenv("NO_COLOR") != "":
+		return data.Screen{Width: width, Height: height}
 	case os.Getenv("COLORTERM") == "":
-		return data.Screen{Width: width, Colors: 256}
+		return data.Screen{Width: width, Height: height, Colors: 256}
 	}
-	return data.Screen{Width: width, Colors: 1 << 24}
+	return data.Screen{Width: width, Height: height, Colors: 1 << 24}
 }
 
 func whole(name string, a data.Array) {

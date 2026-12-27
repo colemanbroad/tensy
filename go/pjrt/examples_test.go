@@ -237,7 +237,7 @@ var examples = []example{
 	{files: "radiance", fn: "splat_loss", grad: "center", dims: "p=3 t=4 d=2 c=3 g=4 xyz=3", given: map[string][]float64{"radius": {1, 0.5, 0.8, 1.2}},
 		extra: "splat_loss(center[t xyz], basis[d xyz], pixel[p d], radius[t], opacity[t], color[t c], sky[p c]) = sum{p c} splat(pixel, project_points{t xyz d}(center, basis), radius, opacity, color, sky)^2\n"},
 	{files: "radiance", fn: "ray_points", dims: "p=3 t=4 d=2 xyz=3"},
-	{files: "mandel", fn: "mandelbrot", dims: "x=4 y=3"},
+	{files: "mandel", fn: "mandelbrot"},
 	{files: "components", fn: "components", dims: "z=2 h=3 w=4", static: "steps=8"},
 	{files: "components", fn: "components2d", dims: "h=3 w=4", static: "steps=8"},
 	{files: "patches", fn: "correlate_loss", grad: "kern", dims: "h=5 w=6 u=3 v=3"},

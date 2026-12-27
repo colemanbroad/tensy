@@ -1,14 +1,15 @@
 # Compressible neo-Hookean energy under plane strain, and a rubber beam that bends under its weight.
 # Uses triangle_geometry from poisson.tensy on the reference mesh.
 # y holds the current positions. Every triangle must keep its orientation (det > 0).
-# Draw the beam with `tensy run elasticity.tensy poisson.tensy`.
+# Watch the beam with `tensy run elasticity.tensy poisson.tensy`.
 
 index
     v       : Vertex
     e       : Triangle
     a                   # corner of a triangle
     d                   # Cartesian component
-    row col : Position  # pixel of the drawing
+    row col : Position  # pixel of the film
+    frame               # picture of the film
     step                # step on the way to rest
 
 |d|  = 2
@@ -31,12 +32,13 @@ elasticity(x[v d], y[v d'], node : [e a]&v, mu, lam)
     energy, -g
 
 # Lets the forces move the vertices, with friction, until they rest. The left end is fixed.
-bend(x[v d], node : [e a]&v, weight) → [v d']
+# Returns the positions after every step.
+bend(x[v d], node : [e a]&v, weight) → [step v d']
     |step| = 8000
-    y, u = fold step with y = x{d → d'}, u = 0 * x{d → d'}
+    y, u = scan step with y = x{d → d'}, u = 0 * x{d → d'}
         energy, force = elasticity(x, y, node, 1, 1)
         pull          = for d'. weight if d' == 1 else 0
-        u'            = 0 if x[d=0] == 0 else 0.996 * u + 0.1 * (force - pull)
+        u'            = 0 if x[d=0] == 0 else 0.9985 * u + 0.1 * (force - pull)
         y + u', u'
     y
 
@@ -60,12 +62,14 @@ draw(value[e], x[v d], node : [e a]&v, pixel[row col d]) → [row col]
     share            = for row col e. 1 / 3 + basis_grad *d (pixel - center)
     max{e} (value if min{a} share ≥ 0 else -inf)
 
-main()
+main() → [frame row col]
+    |frame|          = 100
     |row|            = 42
     |col|            = 80
     pixel            = for row col d. (col - 2) / 9.5 if d == 0 else (11 - row) / 9.5
     x, node          = beam()
-    y                = bend(x, node, 0.00008)
     area, basis_grad = triangle_geometry(x, node)
-    strain           = sqrt(neo_hookean(y, node, basis_grad, 1, 1))
-    draw(strain, y{d' → d}, node, pixel)
+    path             = bend(x, node, 0.00007)
+    y                = for frame. path[step=80 * frame + 79]
+    strain           = sqrt(abs(for frame. neo_hookean(y, node, basis_grad, 1, 1)))
+    for frame. draw(strain, y{d' → d}, node, pixel)
