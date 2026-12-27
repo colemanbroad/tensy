@@ -125,6 +125,11 @@ the operands of `+`, so one of them must have every index of the others:
 `[i: -x, 0, x]` has the indices of `x` and a new one, `i`. None may have `i`
 already.
 
+A list always adds an index, so `[i: x, y]` stacks `x` and `y`. To put them end to end
+along their index `p` instead, flatten the two, as in `[i: x, y]{(i p) → q}`. If their
+lengths differ, give each its own index name and use `concat(x, y)` from the standard
+library.
+
 To take a tensor apart, select its entries, as in `x, y = p[d=0], p[d=1]`.
 
 ## Selecting and rearranging
