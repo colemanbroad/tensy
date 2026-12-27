@@ -33,6 +33,8 @@ func show(e Expr) string {
 		return "(" + show(e.Then) + " if " + show(e.Cond) + " else " + show(e.Else) + ")"
 	case *Tuple:
 		return "(" + list(e.Items) + ")"
+	case *Array:
+		return "[" + strings.Join(e.Over, " ") + strings.ReplaceAll(fmt.Sprint(e.Dims), " ", "×") + ": " + list(e.Items) + "]"
 	case *Call:
 		out := e.Fn.ID
 		if e.Grad != "" {
@@ -90,6 +92,9 @@ func TestExpressions(t *testing.T) {
 		"p.a.b[i=0]":                "p.a.b[i=0]",
 		"|i| - 1":                   "(|i| - 1)",
 		"a // b % c":                "((a // b) % c)",
+		"[d: 1, -x] * 2":            "([d[2]: 1, (- x)] * 2)",
+		"[i d: [1, 2], [3, 4],]":    "[i d[2×2]: 1, 2, 3, 4]",
+		"[i: [d: 1, 2], y][i=0]":    "[i[2]: [d[2]: 1, 2], y][i=0]",
 		"x' + x\"":                  "(x' + x\")",
 	} {
 		f := Parse("a", "f() = "+src+"\n")

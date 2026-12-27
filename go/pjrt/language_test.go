@@ -54,6 +54,11 @@ func TestExpressions(t *testing.T) {
 		"|p| = 2\n    |q| = 2\n    x{i → (p q)}{(q p) → i}":           {1, 3, 2, 0},
 		"|r| = 2\n    sum{i r} (for i r. x * r)":                      {6},
 		"m = x if x > 0 else -inf\n    m":                             {1, 2, 3, -inf},
+		"[j: 1, 2.5, 3 > 2]":                                          {1, 2.5, 1},
+		"[j k: [1, 2, 3], [4, 5, 6]][k=1]":                            {2, 5},
+		"[j: x, 0, -x][i=1]":                                          {2, 0, -2},
+		"[j k: [x, 0], [1, 2 * x]][i=2]":                              {3, 0, 1, 6},
+		"for i. [i: 5, 6, 7, 8] + i":                                  {5, 7, 9, 11},
 		"sum{i} (x if x > 0 else 1 / 0.0) if any{i} (x < 0) else 5.0": {5},
 	} {
 		src := "|i'| = 2\nf(x[i])\n    " + body + "\n"
@@ -104,6 +109,10 @@ func TestPrograms(t *testing.T) {
 			want: [][]float64{{6, 6, 0, 36}}},
 		{name: "loops over records", src: "type P\n    x v : float\nf(p : P, dt)\n    |s| = 3\n    fold s with q = p\n        P(x=q.x + dt * q.v, v=q.v - dt * q.x)\n", in: in{"p.x": {1}, "p.v": {0}, "dt": {1}},
 			want: [][]float64{{-2}, {-2}}},
+		{name: "an array of records", src: "type P\n    x : [i]float\n    v : float\nf(p : P) → [k]P = [k: p, P(x=2 * p.x, v=0)]\n", dims: "i=2", in: in{"p.x": {1, 2}, "p.v": {3}},
+			want: [][]float64{{1, 2, 2, 4}, {3, 0}}},
+		{name: "the gradient of an array", src: "f(a[i])\n    m = [r c: [a[i=0], 7], [a[i=0] * a[i=1], a[i=1]]]\n    sum{r c} for r c. (r + 2 * c + 1) * m\n", dims: "i=2", grad: "a", in: in{"a": {3, 5}},
+			want: [][]float64{{3 + 21 + 30 + 20}, {1 + 10, 6 + 4}}},
 		{name: "integers set lengths", src: "f(n : int)\n    |i| = n\n    |j| = 2\n    for i j. i^2 - 2 * j + 3\n", static: "n=3", want: [][]float64{{3, 1, 4, 2, 7, 5}}},
 		{name: "a masked window is a convolution", src: "f(x[p], g[k]) = for p. sum{k} for k. (x[p=p + k - 1] if 0 ≤ p + k - 1 < |p| else 0) * g\n", dims: "p=4 k=3", in: in{"x": {1, 2, 3, 4}, "g": {1, 10, 100}},
 			want: [][]float64{{210, 321, 432, 43}}, ops: map[string]int{"convolution": 1}},

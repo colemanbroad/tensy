@@ -32,7 +32,7 @@ func (s *scope) call(e *syntax.Call) *Val {
 	f := s.funcs[id]
 	if f == nil {
 		if builtins[id] == "" {
-			s.fail(e.Fn.Pos, "unknown function '%s'", id)
+			panic(&syntax.Error{Pos: e.Fn.Pos, Msg: fmt.Sprintf("unknown function '%s'", id), Missing: id})
 		}
 		if len(args) != 1 || len(e.In) > 0 || e.Out != nil || e.Grad != "" {
 			s.fail(e.Pos, "%s takes one value, as in %s(x)", id, id)

@@ -101,7 +101,7 @@ module.exports = grammar({
 
     _expression: $ => choice(
       $.for_expression, $.if_expression, $.binary_expression, $.contraction, $.reduction, $.unary_expression, $.power,
-      $.call, $.gradient, $.selection, $.rename, $.member, $.length, $.parenthesized, $.tuple, $.identifier, $.number,
+      $.call, $.gradient, $.selection, $.rename, $.member, $.length, $.parenthesized, $.tuple, $.array, $.identifier, $.number,
     ),
 
     if_expression: $ => prec.right(PREC.IF, seq(
@@ -174,6 +174,11 @@ module.exports = grammar({
 
     parenthesized: $ => seq('(', $._expression, ')'),
     tuple: $ => seq('(', $._expression, repeat1(seq(',', $._expression)), ')'),
+
+    // [d: 1, 2] and [i d: [1, 2], [3, 4]]
+    array: $ => seq('[', repeat1($._index), ':', $._items, ']'),
+    row: $ => seq('[', $._items, ']'),
+    _items: $ => seq(commaSep1(choice($._expression, $.row)), optional(',')),
 
     // ---- names ----
 

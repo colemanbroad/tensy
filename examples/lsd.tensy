@@ -68,7 +68,7 @@ lsd3d(seg : [z y x]int, lbs : [lb]int, sv[d], vs[d], nz : int, ny : int, nx : in
     gz     = gaussian{→ kz}(nz, sv[d=0])
     gy     = gaussian{→ ky}(ny, sv[d=1])
     gx     = gaussian{→ kx}(nx, sv[d=2])
-    coords = for z y x d. (z if d == 0 else y if d == 1 else x) * vs
+    coords = for z y x. [d: z, y, x] * vs
     raw = fold lb with acc = 0
         acc if lbs ≤ 0 else acc + lsd_label(seg, coords, lbs, gz, gy, gx, sigma)
     fg = 1.0 if seg ≠ 0 else 0.0

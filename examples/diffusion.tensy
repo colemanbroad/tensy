@@ -30,7 +30,7 @@ abar(be[t]) → [t]
     scan t with left = 1
         left * (1 - be)
 
-temb(tv[...], om[f]) → [j f ...] = for j f. sin(tv * om) if j == 0 else cos(tv * om)
+temb(tv[...], om[f]) → [j f ...] = for f. [j: sin(tv * om), cos(tv * om)]
 
 # Predicts the noise in x at time tv.
 eps(x[d ...], tv[...], w : DenW) → [d ...]

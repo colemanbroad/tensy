@@ -19,7 +19,7 @@ RUNS = {
     "spiral": "examples/spiral.tensy",
     "loss": "--probe 'g/loss[step=::10]' examples/spiral.tensy",
     "motion": "examples/motion.tensy",
-    "beam": "examples/elasticity.tensy examples/poisson.tensy",
+    "beam": "examples/elasticity.tensy",
     "mandel": "examples/mandel.tensy",
 }
 PAUSE = {"spiral": 2, "beam": 1, "mandel": 2}  # seconds before a film starts again

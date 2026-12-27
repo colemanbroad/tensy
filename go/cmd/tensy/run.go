@@ -67,9 +67,9 @@ func run(args []string) {
 	save, x := f.String("o", "", ""), newOutside(f)
 	f.Parse(args)
 	paths, named, in := inputs(f.Args())
-	files, _ := checked(paths)
+	files, own, _ := checked(paths)
 	var main *syntax.Func
-	for _, f := range files {
+	for _, f := range own {
 		for _, fn := range f.Funcs {
 			if fn.ID == "main" && main == nil {
 				main = fn

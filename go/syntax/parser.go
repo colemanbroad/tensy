@@ -559,6 +559,8 @@ func (p *parser) primary() Expr {
 		x := p.exprs()
 		p.expect(")")
 		return x
+	case p.is("["):
+		return p.array()
 	case t.Kind == "name":
 		n := p.name("a value")
 		if (n.ID == "grad" || n.ID == "value_and_grad") && p.accept("{") {
@@ -594,6 +596,46 @@ func (p *parser) primary() Expr {
 	}
 	p.fail(t, "expected an expression but found %s", t.describe())
 	return nil
+}
+
+// array reads [d: 1, 2] or [i d: [1, 2], [3, 4]]. The names say how deep the brackets go.
+func (p *parser) array() Expr {
+	t := p.peek()
+	p.expect("[")
+	a := &Array{Pos: t.Pos}
+	for p.peek().Kind == "name" {
+		a.Over = append(a.Over, p.name("an index").ID)
+	}
+	if len(a.Over) == 0 || !p.accept(":") {
+		p.fail(t, "name the indices of an array, as in [d: 1, 2] or [i d: [1, 2], [3, 4]]")
+	}
+	a.Dims = make([]int64, len(a.Over))
+	var row func(from Token, depth int)
+	row = func(from Token, depth int) {
+		n := int64(0)
+		for ; !p.accept("]"); n++ {
+			if t := p.peek(); depth == len(a.Over)-1 {
+				a.Items = append(a.Items, p.expr())
+			} else if p.accept("[") {
+				row(t, depth+1)
+			} else {
+				p.fail(t, "an array over %s needs a row in brackets here. If the items are tensors themselves, name only the new index, as in [%s: a, b]", strings.Join(a.Over, " "), a.Over[0])
+			}
+			if !p.is("]") {
+				p.expect(",")
+			}
+		}
+		if n == 0 {
+			p.fail(from, "an array needs at least one item")
+		}
+		if a.Dims[depth] == 0 {
+			a.Dims[depth] = n
+		} else if a.Dims[depth] != n {
+			p.fail(from, "this row has length %d, but the first one has %d", n, a.Dims[depth])
+		}
+	}
+	row(t, 0)
+	return a
 }
 
 // binds tells the call f{i → j}(x) from the rename x{i → j}.

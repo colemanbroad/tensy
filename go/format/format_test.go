@@ -31,6 +31,13 @@ f(x[i], p : W) -> [j]
     x == y
 g(x) = x
 h(x) = x
+turn(a)
+    r = [i j:
+        [cos(a), -sin(a)], # first
+        [sin(a), cos(a)],
+    ]
+    r + [i j: [1,  0],
+              [10, x[i=0]]]
 
 `
 	want := `index
@@ -52,6 +59,13 @@ f(x[i], p : W) → [j]
     x == y
 g(x) = x
 h(x) = x
+turn(a)
+    r = [i j:
+        [cos(a), -sin(a)],  # first
+        [sin(a),  cos(a)],
+    ]
+    r + [i j: [1,  0],
+              [10, x[i=0]]]
 `
 	if got := Source(in, false); got != want {
 		t.Errorf("got:\n%s", got)

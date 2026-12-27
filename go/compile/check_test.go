@@ -110,6 +110,20 @@ func TestRejects(t *testing.T) {
 		{"f(x[(i)]) = sq(x)", "1", "needs index 'n'"},
 		{"flat(x[(i)]) → [n] = x{(i) → n}\nf(x[b c]) = flat(x)", "2", "the order of the indices in 'i' matters"},
 		{"flat(x[(i)]) → [n] = x{(i) → n}\nmid(x[(j)]) → [n] = flat{j}(x)\nf(x[b c]) = mid(x)", "3", "the order of the indices in 'i' matters"},
+		{"f(x) = [1, 2]", "1", "name the indices of an array"},
+		{"f(x) = [i:]", "1", "at least one item"},
+		{"f(x) = [i j: 1, 2]", "1", "name only the new index, as in [i: a, b]"},
+		{"f(x) = [i: [1, 2]]", "1", "name the indices of an array"},
+		{"f(x) = [i j: [1, 2], [3]]", "1", "this row has length 1, but the first one has 2"},
+		{"f(x) = [i i: [1, 2], [3, 4]]", "1", "appears twice"},
+		{"f(x[i]) = [i: x, x]", "1", "already has an index 'i'"},
+		{"f(x[i], y[j]) = [k: x, y]", "1", "for i j."},
+		{"f(x) = [i: (x, x), 1]", "1", "cannot hold a tuple"},
+		{"f(x : [b]Lev) = [i: x, 1]", "1", "but the first item is"},
+		{"f(x)\n    |i| = 3\n    [i: 1, 2]", "3", "length 2, but it has length 3"},
+		{"f(x)\n    y = [i: 1, 2]\n    [i: 1, 2, 3]", "3", "length 3, but it has length 2"},
+		{"f(x[(i) ...]) = [i: x, x]", "1", "'i'"},
+		{"f(x[d])\n    a, b = x\n    a", "2", "as in x[d=0], x[d=1]"},
 		{"f(x) = (x", "", ""},
 		{"f(x) = x $ 2", "1", "unexpected character"},
 		{"f(x)\n    y = x\ng(x) = x", "3", "last line"},
@@ -149,6 +163,8 @@ func TestAccepts(t *testing.T) {
 		"f(x[p q]) = for p. x[q=p]",
 		"f(x[p], y[q]) = y[q=argmax{p} x + 1]",
 		"f(x[p], a[...]) = for p. x * a",
+		"f(x[p]) = [i j: [x, 0], [1, 2 * x],]",
+		"f(x : [b]Lev) = [i: x, 2 * x].data[i=0]",
 		"best(x[p ...]) = argmax{p} x\nf(x[p], y[q]) = y[q=best{q}(y)]",
 	} {
 		if errs := Check([]*syntax.File{syntax.Parse("helpers", helpers), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
@@ -243,6 +259,8 @@ func TestNeeds(t *testing.T) {
 		"f(x[p], y[q])\n    assert |p| == |q|\n    x":                                  "f(x[p], y[q]) → [p]float where |p| = |q|",
 		"f(x[p])\n    |q| = 3\n    for q. 1.0 + x[p=q]":                                "f(x[p]) → [q]float",
 		"f(x[p])\n    assert |p| == 3\n    x":                                          "f(x[p]) → [p]float where |p| = 3",
+		"f(x[p]) = x - [p: 0, 9.8]":                                                    "f(x[p]) → [p]float where |p| = 2",
+		"f(x[p]) = [i j: [x, 0], [1, x]]":                                              "f(x[p]) → [p i j]float",
 		"f(x[n])\n    |a| = 2\n    |b| = |n| // 2\n    assert |a| * |b| == |n|\n    x": "f(x[n]) → [n]float",
 	} {
 		r := Check([]*syntax.File{syntax.Parse("a", src+"\n")})

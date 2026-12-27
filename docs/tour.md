@@ -6,10 +6,7 @@ row of the input is a point on a 3–4–5 triangle.
 Let's work out where the nine numbers in the output come from.
 
 ```tensy
-triangle() → [i d]
-    |i| = 3
-    |d| = 2
-    for i d. 3 * (i == 1 and d == 0) + 4 * (i == 2 and d == 1)
+triangle() = [i d: [0, 0], [3, 0], [0, 4]]
 
 distances(x[i d])
     y = x{i → j}
@@ -25,9 +22,8 @@ distances(x[i d])
         3
 ```
 
-`triangle` builds the points. `|i| = 3` sets the length of `i`. Inside
-`for i d.`, the names `i` and `d` are positions, and a condition counts as
-1 or 0.
+`triangle` lists the points. The names in front of the colon say what the brackets
+mean. `i` counts the rows, and `d` the numbers in each row.
 
 In `x[i d]`, `i` picks a point and `d` picks a coordinate. **`x{i → j}`** is the
 same tensor with `i` called `j`. Now `i` and `j` vary independently, while the
@@ -75,9 +71,7 @@ version and keep just the two short sides of our triangle.
 edge_lengths(x[i d], a : [e]&i, b : [e]&i)
     sqrt(sum{d} (x[i=a] - x[i=b])^2)
 
-sides()
-    |e| = 2
-    edge_lengths(triangle(), for e. 0, for e. e + 1)
+sides() = edge_lengths(triangle(), [e: 0, 0], [e: 1, 2])
 ```
 
 Every edge `e` joins two points. Each entry of `a` and `b` has type `&i`, a

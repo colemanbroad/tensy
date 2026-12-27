@@ -19,8 +19,9 @@ func (p Pos) String() string { return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.
 // Error is a message about one place in the source.
 type Error struct {
 	Pos
-	Msg  string
-	From *Pos // where a called function failed
+	Msg     string
+	From    *Pos   // where a called function failed
+	Missing string // a function or type that no file defines
 }
 
 func (e *Error) Error() string {
@@ -70,6 +71,13 @@ type (
 	}
 	Tuple struct {
 		Pos
+		Items []Expr
+	}
+	// Array is [d: a, b] or [i d: [a, b], [c, e]], with the items of all rows in order.
+	Array struct {
+		Pos
+		Over  []string
+		Dims  []int64
 		Items []Expr
 	}
 	// Call covers functions f{a (h w) → c}(x), records R(x=a) and grad{w}(f)(x).

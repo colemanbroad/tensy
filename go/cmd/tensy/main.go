@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -72,17 +73,52 @@ func read(paths []string) []*syntax.File {
 	return syntax.WithLibrary(files)
 }
 
-// checked reads files and the standard library, and stops at errors.
-func checked(paths []string) ([]*syntax.File, *compile.Report) {
-	files := read(paths)
-	report := compile.Check(files)
+// checked reads files, the standard library and what they need from their folders, and stops at errors.
+// own are the files that were named.
+func checked(paths []string) (files, own []*syntax.File, report *compile.Report) {
+	files = read(paths)
+	own = files[len(files)-len(paths):]
+	report = compile.Check(files)
+	for more := missing(files, report); len(more) > 0; more = missing(files, report) {
+		files = append(files, more...)
+		report = compile.Check(files)
+	}
 	for _, e := range report.Errors {
 		fmt.Fprintln(os.Stderr, e)
 	}
 	if len(report.Errors) > 0 {
 		os.Exit(1)
 	}
-	return files, report
+	return files, own, report
+}
+
+// missing finds the files that define the functions and types that others lack, in the same folder as those.
+func missing(files []*syntax.File, report *compile.Report) (more []*syntax.File) {
+	for _, e := range report.Errors {
+		defines := func(f *syntax.File) bool {
+			return slices.ContainsFunc(f.Funcs, func(fn *syntax.Func) bool { return fn.ID == e.Missing }) ||
+				slices.ContainsFunc(f.Records, func(r *syntax.Record) bool { return r.ID == e.Missing })
+		}
+		if e.Missing == "" || slices.ContainsFunc(more, defines) {
+			continue
+		}
+		paths, _ := filepath.Glob(filepath.Join(filepath.Dir(e.File), "*.tensy"))
+		var found []*syntax.File
+		var names []string
+		for _, p := range paths {
+			if src, err := os.ReadFile(p); err == nil {
+				if f := syntax.Parse(p, string(src)); defines(f) {
+					found, names = append(found, f), append(names, filepath.Base(p))
+				}
+			}
+		}
+		if len(found) == 1 {
+			more = append(more, found[0])
+		} else if len(found) > 1 {
+			e.Msg += fmt.Sprintf(". It is in %s, so name the file you mean", strings.Join(names, " and "))
+		}
+	}
+	return more
 }
 
 // items splits a=1,b=2.
@@ -147,12 +183,13 @@ type job struct {
 	outside
 	fn, grad, dims, shapes, static *string
 	f64, remat                     *bool
+	files                          []*syntax.File // set by compile
 }
 
 func newJob(name string) *job {
 	f := flag.NewFlagSet(name, flag.ExitOnError)
 	return &job{f, newOutside(f), f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""),
-		f.Bool("f64", false, ""), f.Bool("remat", false, "")}
+		f.Bool("f64", false, ""), f.Bool("remat", false, ""), nil}
 }
 
 func (j *job) options() compile.Options {
@@ -174,8 +211,8 @@ func (j *job) options() compile.Options {
 }
 
 func (j *job) compile(o compile.Options) *compile.Module {
-	files, _ := checked(j.Args())
-	return compiled(files, *j.fn, o)
+	j.files, _, _ = checked(j.Args())
+	return compiled(j.files, *j.fn, o)
 }
 
 func compiled(files []*syntax.File, fn string, o compile.Options) *compile.Module {
@@ -230,8 +267,10 @@ func (j *job) inspect() {
 		return full
 	}
 	full := map[string]string{}
-	for _, p := range j.Args() {
-		full[p] = hash(p)
+	for _, f := range j.files {
+		if f.Path != syntax.Library { // the one inside the command
+			full[f.Path] = hash(f.Path)
+		}
 	}
 	s.Precision, s.ScheduleFile = hash(*j.precision), hash(*j.schedule)
 	for _, b := range o.Inspection.Bindings {
@@ -285,15 +324,15 @@ func main() {
 	args := os.Args[2:]
 	switch os.Args[1] {
 	case "check":
-		files, _ := checked(args)
+		_, own, _ := checked(args)
 		types, funcs := 0, 0
-		for _, f := range files[len(files)-len(args):] {
+		for _, f := range own {
 			types, funcs = types+len(f.Records), funcs+len(f.Funcs)
 		}
 		fmt.Printf("ok: %d files, %d types, %d functions\n", len(args), types, funcs)
 	case "shapes":
-		files, report := checked(args)
-		for _, f := range files[len(files)-len(args):] {
+		_, own, report := checked(args)
+		for _, f := range own {
 			for _, fn := range f.Funcs {
 				fmt.Println(report.Shown[fn.Key()])
 			}
@@ -304,7 +343,7 @@ func main() {
 		f := flag.NewFlagSet("diagram", flag.ExitOnError)
 		fn, style := f.String("fn", "", ""), f.String("format", "ascii", "")
 		f.Parse(args)
-		files, report := checked(f.Args())
+		files, _, report := checked(f.Args())
 		g, err := diagram.Build(files, report, *fn)
 		if err != nil {
 			fatal(err)

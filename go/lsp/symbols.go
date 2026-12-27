@@ -234,6 +234,10 @@ func (w walker) expr(e syntax.Expr) {
 		for _, x := range e.Items {
 			w.expr(x)
 		}
+	case *syntax.Array:
+		for _, x := range e.Items {
+			w.expr(x)
+		}
 	case *syntax.Reduce:
 		w.expr(e.X)
 	case *syntax.For:

@@ -378,7 +378,7 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 		switch {
 		case t.Elem == "", t.Elem == "float", t.Elem == "int", t.Elem == "bool", t.Elem[0] == '&', c.records[t.Elem] != nil:
 		default:
-			fail(t.Pos, "unknown type '%s'", t.Elem)
+			errs = append(errs, &syntax.Error{Pos: t.Pos, Msg: fmt.Sprintf("unknown type '%s'", t.Elem), Missing: t.Elem})
 		}
 	}
 	for _, f := range files {

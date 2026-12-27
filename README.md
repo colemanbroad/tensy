@@ -326,7 +326,7 @@ show the strain.
 
 ![A film in a terminal. A beam falls, swings back and comes to rest, with the largest strain where it is clamped](docs/pictures/beam.svg)
 
-Those are 256 triangles and 8,000 steps in 0.24 seconds, compiling included. The
+Those are 256 triangles and 8,000 steps in 0.25 seconds, compiling included. The
 [Poisson solver](examples/poisson.tensy) works the same way with conjugate
 gradients. You can differentiate through the whole solve, say to find the heat
 source behind the temperatures you measured.
@@ -342,14 +342,16 @@ sweep(p : Net, x[c n d], lr[r]) → [r] = for r. loss(descend(p, x, lr), x)
 ```
 
 ```text
-$ tensy run examples/sweep.tensy examples/spiral.tensy
+$ tensy run examples/sweep.tensy
 lr [r=8]
 0.001  0.0031623  0.01  0.031623  0.1  0.31623  1  3.1623
 after [r=8]
 0.67754  0.6674  0.65491  0.63881  0.5728  0.41325  0.088655  0.010078
 ```
 
-Eight networks take 0.17 seconds, compiling included. One takes 0.09.
+Eight networks take 0.16 seconds, compiling included. One takes 0.09. The network
+itself is in `spiral.tensy`. `tensy` finds it there, because it looks for missing
+functions in the same folder.
 
 ## Write the definition, get the fast version
 
@@ -425,6 +427,23 @@ lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank h
     attention(x, qkv + down *rank up, out)
 ```
 
+**Rotary embeddings** tell attention where each token is. They split the features
+into pairs and turn each pair by an angle that grows with the position `t`. So write
+the rotation matrix the way you would on paper. `[p p': …]` says that `p` counts its
+rows and `p'` its columns.
+
+```tensy
+rope(x[t d ...]) → [t d ...]
+    |p|   = 2
+    pairs = x{d → (k p)}
+    angle = for t k. t / 10000^(k / |k|)
+    turn  = [p p': [cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
+    (pairs *p turn){(k p') → d}
+```
+
+There is one such matrix for every `t` and `k`, because `angle` has both. Batch and
+heads pass through the `...`.
+
 **CLIP** matches images with texts. It needs a softmax over the texts and one
 over the images, so you name them.
 
@@ -473,6 +492,8 @@ along with the shape of any variable and the meaning of any index you hover over
 
 | PyTorch / JAX | Tensy |
 |---|---|
+| `jnp.array([[1, 2], [3, 4]])` | `[i j: [1, 2], [3, 4]]` |
+| `torch.stack([x, y])` | `[i: x, y]` |
 | `x.sum(-1)` | `sum{d} x` |
 | `softmax(z, -1)` | `softmax{s}(z)` |
 | `einsum("btd,bsd->bts", q, k)` | `q *d k` |

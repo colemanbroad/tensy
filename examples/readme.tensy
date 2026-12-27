@@ -6,7 +6,8 @@ index
     t h w : Position  # time, row and column
     c     : Channel   # channel of an image
     g     : Channel   # group of channels
-    k     : Channel   # channel in a group
+    k     : Channel   # channel in a group, or pair of features
+    p                 # first or second feature of a pair
     dim   : Channel   # feature of a token
     head  : Head      # attention head
     d     : Channel   # feature or coordinate
@@ -89,6 +90,14 @@ shortest(road[i j]) → [i j]
 # LoRA: a trainable low-rank update to frozen weights.
 lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank head d]) → [b t dim]
     attention(x, qkv + down *rank up, out)
+
+# Rotary position embeddings. Each pair of features turns by an angle that grows with t.
+rope(x[t d ...]) → [t d ...]
+    |p|   = 2
+    pairs = x{d → (k p)}
+    angle = for t k. t / 10000^(k / |k|)
+    turn  = [p p': [cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
+    (pairs *p turn){(k p') → d}
 
 # CLIP: image b belongs to text b.
 clip_loss(image[b d], text[b d], scale)

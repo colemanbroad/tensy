@@ -211,6 +211,8 @@ func (s *scope) value(e syntax.Expr) *Val {
 			out.Items = append(out.Items, s.eval(x))
 		}
 		return out
+	case *syntax.Array:
+		return s.array(e)
 	case *syntax.Field:
 		return s.field(e)
 	case *syntax.Gather:
@@ -524,6 +526,73 @@ func (s *scope) builtin(fn string, v *Val) *Val {
 	})
 }
 
+// array is [i d: [a, b], [c, e]]. The items combine like operands, and the new indices lead.
+func (s *scope) array(e *syntax.Array) *Val {
+	var items []*Val
+	for _, x := range e.Items {
+		v := s.eval(x)
+		if v.Node == nil && v.Rec == "" {
+			s.fail(x.At(), "an array cannot hold a tuple")
+		}
+		for _, n := range e.Over {
+			if v.has(n) {
+				s.fail(x.At(), "this already has an index '%s', so the array needs another name for its own", n)
+			}
+		}
+		items = append(items, v)
+	}
+	for i, n := range e.Over {
+		if s.groups[n] != nil {
+			s.fail(e.Pos, "'%s' can stand for several indices, so it cannot list items. Declare it without parentheses to use it", n)
+		}
+		if slices.Contains(e.Over[:i], n) {
+			s.fail(e.Pos, "index '%s' appears twice", n)
+		}
+		if old, ok := s.sizes[n]; ok && old != e.Dims[i] && !s.unify(old, e.Dims[i]) {
+			s.fail(e.Pos, "this gives index '%s' length %d, but it has length %d", n, e.Dims[i], old)
+		}
+	}
+	s.spread(e.Pos, items...)
+	return s.select_(s.stack(e, items))
+}
+
+// stack joins the items of an array, or each field of them.
+func (s *scope) stack(e *syntax.Array, items []*Val) *Val {
+	for i, v := range items {
+		if v.Rec != items[0].Rec {
+			s.fail(e.Items[i].At(), "this is %s, but the first item is %s", v, items[0])
+		}
+	}
+	if items[0].Rec != "" {
+		out := *items[0]
+		out.Items = make([]*Val, len(out.Items))
+		for i := range out.Items {
+			var field []*Val
+			for _, v := range items {
+				field = append(field, v.Items[i])
+			}
+			out.Items[i] = s.stack(e, field)
+		}
+		return &out
+	}
+	axes, dims := s.join(e.Pos, items...)
+	out, dt := &Val{Axes: slices.Concat(e.Over, axes)}, "i1"
+	for _, v := range items {
+		if graph.Float(v.Node.DT) {
+			dt = s.mode.Compute
+		} else if v.Node.DT == "i64" && dt == "i1" {
+			dt = "i64"
+		}
+		out.Index = s.along(e.Pos, out, v)
+	}
+	var parts []*graph.Node
+	for _, v := range items {
+		parts = append(parts, s.g.Reshape(s.g.Convert(s.arrange(v, axes, dims), dt), slices.Concat([]int64{1}, dims)))
+	}
+	out.Node = s.g.Reshape(s.g.Concat(parts, 0), slices.Concat(e.Dims, dims))
+	return out
+}
+
 // product is x *d y.
 func (s *scope) product(e *syntax.Contract) *Val {
 	over := s.expand(e.Over)
@@ -687,7 +756,11 @@ func (s *scope) assign(st *syntax.Assign) {
 	in.mode = saved
 	v := in.eval(st.Value)
 	if v.Node != nil || v.Rec != "" || len(v.Items) != len(st.Targets) {
-		s.fail(st.Pos, "%d names cannot unpack %s", len(st.Targets), v)
+		hint := ""
+		if axes := names(v.outer()); v.Node != nil && len(axes) > 0 {
+			hint = fmt.Sprintf(". Read its entries one by one, as in x[%s=0], x[%s=1]", axes[len(axes)-1], axes[len(axes)-1])
+		}
+		s.fail(st.Pos, "%d names cannot unpack %s%s", len(st.Targets), v, hint)
 	}
 	for i, t := range st.Targets {
 		s.mode = s.prec.At(append(s.path, t.ID), saved)

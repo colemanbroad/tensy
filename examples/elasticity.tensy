@@ -1,7 +1,7 @@
 # Compressible neo-Hookean energy under plane strain, and a rubber beam that bends under its weight.
 # Uses triangle_geometry from poisson.tensy on the reference mesh.
 # y holds the current positions. Every triangle must keep its orientation (det > 0).
-# Watch the beam with `tensy run elasticity.tensy poisson.tensy`.
+# Watch the beam with `tensy run elasticity.tensy`.
 
 index
     v       : Vertex
@@ -37,7 +37,7 @@ bend(x[v d], node : [e a]&v, weight) → [step v d']
     |step| = 8000
     y, u = scan step with y = x{d → d'}, u = 0 * x{d → d'}
         energy, force = elasticity(x, y, node, 1, 1)
-        pull          = for d'. weight if d' == 1 else 0
+        pull          = [d': 0, weight]
         u'            = 0 if x[d=0] == 0 else 0.9985 * u + 0.1 * (force - pull)
         y + u', u'
     y
@@ -46,13 +46,11 @@ bend(x[v d], node : [e a]&v, weight) → [step v d']
 beam()
     |v|  = 5 * 33
     |e|  = 2 * 4 * 32
-    |a|  = 3
-    x    = for v d. (v % 33 if d == 0 else v // 33) / 4
-    node = for e a.
+    x    = for v. [d: v % 33, v // 33] / 4
+    node = for e.
         square = e // 2
         first  = square + square // 32
-        offset = 0 if a == 0 else 1 if a == 1 else 33
-        first + (offset if e % 2 == 0 else 34 - offset)
+        first + ([a: 0, 1, 33] if e % 2 == 0 else [a: 34, 33, 1])
     x, node
 
 # The value of the triangle around each pixel. Nothing is drawn at -inf, outside of the mesh.
@@ -66,7 +64,7 @@ main() → [frame row col]
     |frame|          = 100
     |row|            = 42
     |col|            = 80
-    pixel            = for row col d. (col - 2) / 9.5 if d == 0 else (11 - row) / 9.5
+    pixel            = for row col. [d: col - 2, 11 - row] / 9.5
     x, node          = beam()
     area, basis_grad = triangle_geometry(x, node)
     path             = bend(x, node, 0.00007)

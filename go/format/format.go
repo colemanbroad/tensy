@@ -18,9 +18,11 @@ type row struct {
 	code    string
 	comment string
 	indent  int
-	split   int    // where = or : splits the code, or -1
-	op      string // = in bodies and : in types
-	bare    bool   // an index without a tag, which has no :
+	split   int      // where = or : splits the code, or -1
+	op      string   // = in bodies and : in types
+	bare    bool     // an index without a tag, which has no :
+	cells   []string // the items if the line is a row of an array, such as [1, 2],
+	after   string   // what follows such a row
 }
 
 func width(s string) int { return len([]rune(s)) }
@@ -38,9 +40,14 @@ func Source(src string, ascii bool) string {
 	}
 	var rows []*row
 	fields := false
+	inner := inArrays(tokens)
 	for i, text := range lines {
 		r := parse([]rune(strings.TrimRight(text, " ")), byLine[i+1], ascii, &fields)
-		if blank := r.code == "" && r.comment == ""; !blank || len(rows) > 0 && *rows[len(rows)-1] != *r {
+		if inner[i+1] {
+			r.cells, r.after = cells(r.code)
+		}
+		blank := func(r *row) bool { return r.code == "" && r.comment == "" }
+		if !blank(r) || len(rows) > 0 && !blank(rows[len(rows)-1]) {
 			rows = append(rows, r)
 		}
 	}
@@ -50,6 +57,10 @@ func Source(src string, ascii bool) string {
 			j++
 		}
 		align(rows[i:j])
+		for len(rows[i].cells) > 0 && j < len(rows) && len(rows[j].cells) == len(rows[i].cells) && rows[j].indent == rows[i].indent {
+			j++
+		}
+		columns(rows[i:j])
 		i = j
 	}
 	var out strings.Builder
@@ -114,6 +125,83 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 		r.split = -1
 	}
 	return r
+}
+
+// inArrays finds the lines that start inside an array such as [i d: …].
+func inArrays(tokens []syntax.Token) map[int]bool {
+	out := map[int]bool{}
+	var open []bool // for each bracket, whether it belongs to an array
+	line := 0
+	for i, t := range tokens {
+		if t.Line != line && len(open) > 0 && open[len(open)-1] {
+			out[t.Line] = true
+		}
+		line = t.Line
+		if t.Kind != "op" {
+			continue
+		}
+		switch t.Text {
+		case "(", "{":
+			open = append(open, false)
+		case "[":
+			j := i + 1
+			for tokens[j].Kind == "name" {
+				j++
+			}
+			row := len(open) > 0 && open[len(open)-1] && (tokens[i-1].Text == ":" || tokens[i-1].Text == "," || tokens[i-1].Text == "[")
+			open = append(open, row || j > i+1 && tokens[j].Text == ":")
+		case ")", "]", "}":
+			open = open[:max(0, len(open)-1)]
+		}
+	}
+	return out
+}
+
+// cells splits a line such as [1, f(x, y)], into its items and what follows the row.
+func cells(code string) (items []string, after string) {
+	text := strings.TrimSpace(code)
+	depth, from := 0, 1
+	for i, c := range text {
+		switch {
+		case strings.ContainsRune("([{", c):
+			depth++
+		case strings.ContainsRune(")]}", c):
+			depth--
+		}
+		if c == ',' && depth == 1 || depth == 0 {
+			if item := strings.TrimSpace(text[min(from, i):i]); item != "" {
+				items = append(items, item)
+			}
+			from = i + 1
+		}
+		if depth == 0 {
+			break
+		}
+	}
+	nested := slices.ContainsFunc(items, func(s string) bool { return s[0] == '[' })
+	if nested || !strings.HasPrefix(text, "[") || strings.Trim(text[from:], "], ") != "" {
+		return nil, ""
+	}
+	return items, strings.ReplaceAll(text[from:], " ", "")
+}
+
+// columns lines up the items of neighbouring rows of an array.
+func columns(rows []*row) {
+	if len(rows) < 2 || len(rows[0].cells) == 0 {
+		return
+	}
+	for k := range rows[0].cells {
+		wide := 0
+		for _, r := range rows {
+			wide = max(wide, width(r.cells[k]))
+		}
+		for _, r := range rows {
+			r.cells[k] = strings.Repeat(" ", wide-width(r.cells[k])) + r.cells[k]
+		}
+	}
+	for _, r := range rows {
+		r.code = strings.Repeat(" ", r.indent) + "[" + strings.Join(r.cells, ", ") + "]" + r.after
+	}
 }
 
 // align puts the = or : of neighbouring lines, and their comments, in one column.

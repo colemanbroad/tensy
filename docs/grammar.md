@@ -100,6 +100,33 @@ as `→ [m]` must list exactly those, and sets their order for the caller.
 Without one, they follow the order in which the function first names them,
 leaving out lengths such as `|i|`.
 
+## Listing entries
+
+`[d: a, b]` is a tensor with the entries `a` and `b` along `d`. With more names, the
+brackets go one level deeper for each, and the first name is the outermost.
+
+```tensy
+corners() = [i d: [0, 0], [3, 0], [0, 4]]
+
+quarter_turn(v[n d]) = [d: -v[d=1], v[d=0]]
+
+edge_score(patch[h w]) = patch *{h w} [h w:
+    [ 0, -1,  0],
+    [-1,  5, -1],
+    [ 0, -1,  0],
+]
+```
+
+The number of items sets the length. So `quarter_turn` accepts only a `v` with
+`|d| = 2`, and calling it with vectors in space is an error.
+
+An item can be any expression, including a tensor or a record. Items combine like
+the operands of `+`, so one of them must have every index of the others:
+`[i: -x, 0, x]` has the indices of `x` and a new one, `i`. None may have `i`
+already.
+
+To take a tensor apart, select its entries, as in `x, y = p[d=0], p[d=1]`.
+
 ## Selecting and rearranging
 
 | Write | Result |
@@ -373,7 +400,10 @@ an output in memory. Pass the file with `--schedule`, which `tensy run` takes to
 ## Running
 
 `tensy run` calls `main` with inputs from the command line and prints the
-result. The functions of `stdlib.tensy` are always there.
+result. The functions of `stdlib.tensy` are always there. If another function or a type
+is missing, `tensy` looks for it in the files next to yours. So
+`tensy run examples/sweep.tensy` finds its network in `spiral.tensy`. If several of them
+define it, name the file you mean. `main` always comes from a file that you name.
 
 ```tensy
 main(x[i d])
@@ -428,7 +458,10 @@ product   = unary (("*" | "/" | "//" | "%" | contract) unary)*
 contract  = "*" NAME | "*{" NAME+ "}"          # a space before, none after the star
 unary     = "-" unary | REDUCTION "{" NAME+ "}" product | postfix ["^" unary]
 postfix   = primary ("." NAME | "[" (NAME "=" expr)+ "]" | "{" names+ "→" names+ "}")*
-primary   = NUMBER | NAME | "|" NAME "|" | "(" values ")" | call | loop
+primary   = NUMBER | NAME | "|" NAME "|" | "(" values ")" | array | call | loop
+array     = "[" NAME+ ":" items "]"
+items     = item ("," item)* [","]
+item      = expr | "[" items "]"               # as many levels of brackets as there are names
 call      = NAME ["{" names* ["→" names*] "}"] "(" [arg ("," arg)*] ")"
           | ("grad" | "value_and_grad") "{" NAME "}" "(" NAME ")" "(" [arg ("," arg)*] ")"
 arg       = [NAME "="] expr                    # names are for the fields of a record

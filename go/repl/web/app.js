@@ -36,11 +36,8 @@ wave_field(freq) → [y x]
       inputPreset: '',
       cmap: 'viridis',
       scale: 'auto',
-      code: `# The corners of a 3-4-5 triangle: (0, 0), (3, 0) and (0, 4).
-triangle() → [i d]
-    |i| = 3
-    |d| = 2
-    for i d. 3 * (i == 1 and d == 0) + 4 * (i == 2 and d == 1)
+      code: `# The corners of a 3-4-5 triangle.
+triangle() = [i d: [0, 0], [3, 0], [0, 4]]
 
 # The distance between every pair of points.
 distances(x[i d])

@@ -168,3 +168,32 @@ g(x) = x
       (reduction (index) (for_expression (index) (block (identifier))))))
   (comment)
   (function_definition (identifier) (parameter_list (parameter (identifier))) (identifier)))
+
+==================
+Arrays
+==================
+
+turn(e[d]) = [d: -e[d=1], e[d=0]]
+
+f(a)
+    k = [i d:
+        [1, a],
+        [a, 0],
+    ]
+    k{i → j} *d [d: for i. a, 2]
+
+---
+
+(source_file
+  (function_definition (identifier) (parameter_list (parameter (identifier) (type (shape (index)))))
+    (array (index)
+      (unary_expression (selection (identifier) (select (index) (number))))
+      (selection (identifier) (select (index) (number)))))
+  (function_definition (identifier) (parameter_list (parameter (identifier)))
+    (block
+      (assignment (target (identifier))
+        (array (index) (index)
+          (row (number) (identifier))
+          (row (identifier) (number))))
+      (contraction (rename (identifier) (index_list (index) (index))) (contract_operator)
+        (array (index) (for_expression (index) (identifier)) (number))))))

@@ -5,7 +5,7 @@
 <circle cx="62" cy="20" r="6" fill="#28c840"/>
 <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#d5d9e3" style="white-space:pre">
 <g transform="translate(16 48)">
-<text x="0" y="12" textLength="480">$ tensy run examples/elasticity.tensy examples/poisson.tensy</text>
+<text x="0" y="12" textLength="296">$ tensy run examples/elasticity.tensy</text>
 </g>
 <g transform="translate(16 64)">
 <g shape-rendering="crispEdges" transform="scale(8)">

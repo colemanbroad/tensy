@@ -36,11 +36,10 @@ train(p : Net, x[c n d]) → [step]Net
 spirals() → [c n d]
     |c| = 2
     |n| = 100
-    |d| = 2
-    for c n d.
+    for c n.
         r = (n + 5) / 105
         a = 3 * pi * r + pi * c
-        r * (cos(a) if d == 0 else sin(a))
+        r * [d: cos(a), sin(a)]
 
 # Repeatable numbers between -1 and 1 that look random.
 noise(seed[...])
@@ -65,13 +64,12 @@ start() → Net
 regions(p : [frame]Net, x[c n d]) → [frame row col rgb]
     |row|    = 72
     |col|    = 72
-    |rgb|    = 3
-    grid     = for row col d. 2 * col / |col| - 1 if d == 0 else 1 - 2 * row / |row|
+    grid     = for row col. [d: 2 * col / |col| - 1, 1 - 2 * row / |row|]
     second   = 1 / (1 + exp(-for frame row col. net(grid, p)))
-    sure     = for frame row col c. second if c == 1 else 1 - second
+    sure     = [c: 1 - second, second]
     distance = min{n} for row col c n. sum{d} (grid - x)^2
     light    = 1 if distance < 0.0003 else 0.5 * sure
-    color    = for c rgb. 0.5 if rgb == 1 else rgb == 2 * c
+    color    = [c rgb: [1, 0.5, 0], [0, 0.5, 1]]
     max{c} for frame row col rgb c. color * light
 
 main()
