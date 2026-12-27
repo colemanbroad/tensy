@@ -139,6 +139,47 @@ func TestProducts(t *testing.T) {
 	}
 }
 
+// Blocks of x and y put end to end. They must compile to one concatenation, and
+// agree with the program that adds an input 0 to P, which hides it.
+func TestJoins(t *testing.T) {
+	for _, c := range []struct {
+		body    string
+		gathers int
+	}{
+		{body: "x[i=P] if P < |i| else y[j=P - |i|]"},
+		{body: "x[i=P] if not |i| ≤ P else y[j=P - |i|]"},
+		{body: "y[j=P - |i|] if P ≥ |i| else x[i=P]"},
+		{body: "y[j=P] if P < |j| else x[i=P - |j|]"},
+		{body: "x[i=|i| - 1 - P] if P < |i| else y[j=P - |i|]"},
+		{body: "x[i=tok][i=P] if P < |i| else y[j=P - |i|]", gathers: 1},
+		{body: "x[i=P] if P < |i| + 1 else y[j=P - |i|]", gathers: 2},       // repeats the end of x
+		{body: "x[i=P] if P < |i| else y[j=P - |i| + 1]", gathers: 2},       // repeats the end of y
+		{body: "x[i=P] if 1 ≤ P < |i| else y[j=P - |i|]", gathers: 2},       // starts with y
+		{body: "x[i=P] if P < |i| or b == 0 else y[j=P - |i|]", gathers: 2}, // depends on b
+	} {
+		for _, n := range []int64{1, 3} {
+			program := func(at, grad string) *Program {
+				src := "f(x[i b], y[j b], w[p b], tok : [i]int, z : int)\n    r = for p b. " + strings.ReplaceAll(c.body, "P", at) + "\n    sum{p b} w * r^2\n"
+				return compiled(t, load(t, "", src), "f", compile.Options{Float: "f64", Grad: grad, Dims: map[string]int64{"i": n, "j": 4 - n, "p": 4, "b": 2}})
+			}
+			if p := program("p", ""); strings.Count(p.MLIR, `stablehlo.gather"`) != c.gathers || strings.Contains(p.MLIR, "stablehlo.concatenate") != (c.gathers < 2) {
+				t.Errorf("%s with |i| = %d is not joined as it should be\n%s", c.body, n, p.MLIR)
+			}
+			for _, grad := range []string{"x", "y"} {
+				p, hidden := program("p", grad), program("(p + z)", grad)
+				in := random(p, nil, map[string][]float64{"tok": []float64{0, 2, 0}[:n], "z": {0}})
+				got, want := run(t, p, in), run(t, hidden, in)
+				if !near(got[0], want[0]) || !near(got[1], want[1]) {
+					t.Errorf("%s with |i| = %d, gradient for %s\n  gives %v\n  want  %v", c.body, n, grad, got, want)
+				}
+				if strings.Contains(hidden.MLIR, "stablehlo.concatenate") {
+					t.Errorf("%s: the reference is joined too", c.body)
+				}
+			}
+		}
+	}
+}
+
 // Sums and maxima per node v of edges e, whose node is on one side of V. They
 // must compile to one scatter, and agree with the program that multiplies v by
 // an input 1, which hides it. Some edges point outside the nodes.

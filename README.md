@@ -583,19 +583,19 @@ its own convolutions.
 
 | Milliseconds, lower is better | Run, JAX | Run, Tensy | Compile, JAX | Compile, Tensy |
 |---|---:|---:|---:|---:|
-| GPT-2, 4 layers | 1.76 | **1.68** | 160 | **141** |
-| 1D U-Net | 1.55 | **1.11** | **226** | 234 |
-| 1D UNETR | 1.64 | **1.54** | 402 | **360** |
+| GPT-2, 4 layers | 1.79 | **1.69** | 160 | **134** |
+| 1D U-Net | 1.59 | **1.00** | 226 | 223 |
+| 1D UNETR | 1.64 | **1.43** | 399 | **328** |
 
 The U-Net gains the most, because its gradients are products of matrices here. A CPU
 does those faster than the convolutions that JAX asks for, although they need more
-working memory, 3.0 MiB instead of 2.2. If you tune JAX by hand in the same way, it
-wins again, with 1.02 ms for the U-Net and 1.48 ms for UNETR. In Tensy you write what
+working memory, 2.9 MiB instead of 2.2. If you tune JAX by hand in the same way, it
+catches up, with 1.02 ms for the U-Net and 1.47 ms for UNETR. In Tensy you write what
 a convolution means and leave that choice to the compiler.
 
 These are small models in `float32` on an Apple M5 Max CPU. We haven't
-measured GPUs yet. `just compare` repeats the measurements, and checks every
-gradient against JAX in `float64`. The largest relative difference is 4e-14.
+measured GPUs yet. Each time is the median of three runs of `just compare`, which also
+checks every gradient against JAX in `float64`. The largest relative difference is 4e-14.
 
 ## Where to next
 

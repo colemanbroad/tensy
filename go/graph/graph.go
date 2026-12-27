@@ -425,7 +425,39 @@ func (g *Graph) Select(c, a, b *Node) *Node {
 			return g.Bin(op, a, b)
 		}
 	}
+	if out := g.join(c, a, b); out != nil {
+		return out
+	}
 	return g.intern(&Node{Op: "select", In: []*Node{c, a, b}, Dims: a.Dims, DT: a.DT})
+}
+
+// join puts x and y end to end for x[i=p] if p < n else y[i=p - n], which
+// spares two gathers. It returns nil unless both sides read blocks in range.
+func (g *Graph) join(c, a, b *Node) *Node {
+	if c.Op == "broadcast" && len(c.Ax) == 1 && c.Ax[0] == 0 {
+		c = c.In[0]
+	}
+	if a.Op != "gather" || b.Op != "gather" || len(a.In) != 2 || len(b.In) != 2 || a.Ax[0]+b.Ax[0] > 0 || len(c.Dims) != 1 {
+		return nil
+	}
+	all := c.Dims[0]
+	from, to, ok := c.bounds([][]int64{{1}}, []int{0})
+	at := to[0] + 1
+	if from[0] > 0 {
+		a, b, at = b, a, from[0]
+	}
+	if !ok || from[0] > 0 && to[0] < all-1 || at <= 0 || at >= all {
+		return nil
+	}
+	read := func(n *Node, lo, hi int64) *Node {
+		x, idx := g.Transpose(n.In[0], n.Ax[2:]), g.SliceAxis(n.In[1], 0, lo, hi)
+		return g.block(x, idx, n.Dims)
+	}
+	first, second := read(a, 0, at), read(b, at, all)
+	if first == nil || second == nil {
+		return nil
+	}
+	return g.Concat([]*Node{first, second}, 0)
 }
 
 func (g *Graph) Convert(x *Node, dt string) *Node {
