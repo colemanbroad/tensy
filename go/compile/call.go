@@ -469,15 +469,17 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 		}
 		if e.Scan {
 			for _, x := range after {
-				s.g.Keep(x, true, 0)
+				s.g.Keep(x, 0, 1, max(n, 1))
 			}
 		}
 		for _, p := range s.found[before:] {
-			step, one := p.pick(e.Over, n)
-			for _, x := range p.v.nodes() {
-				s.g.Keep(x, !one, step)
+			p.steps = pick{by: 1, count: n}
+			if _, ok := p.rest[e.Over]; ok {
+				p.steps = p.take(e.Over, n)
 			}
-			p.one = one
+			for _, x := range p.v.nodes() {
+				s.g.Keep(x, p.steps.from, p.steps.by, max(p.steps.count, 1))
+			}
 		}
 		return after
 	})
@@ -493,26 +495,23 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 	body.Remat = choice.Value == "recompute" || choice.Value == "" && s.opts.Remat
 	s.loops = append(s.loops, looped{strings.Join(s.path, "/"), choice.Line, body})
 	extra := done[count:] // what the steps kept
-	stack := func(x *Val) *Val {
-		buf := extra[0]
-		extra = extra[1:]
-		if n == 0 {
-			buf = s.g.SliceAxis(buf, 0, 0, 0)
-		}
-		return &Val{Node: buf, Axes: slices.Concat([]string{e.Over}, x.Axes), Index: x.Index}
+	stack := func(v *Val, steps int64) *Val {
+		return v.each(func(x *Val) *Val {
+			buf := s.g.SliceAxis(extra[0], 0, 0, steps)
+			extra = extra[1:]
+			return &Val{Node: buf, Axes: slices.Concat([]string{e.Over}, x.Axes), Index: x.Index}
+		})
 	}
 	var stacked []*Val
 	if e.Scan {
 		for _, v := range state {
-			stacked = append(stacked, v.each(stack))
+			stacked = append(stacked, stack(v, n))
 		}
 	}
 	for _, p := range s.found[before:] {
-		if p.one {
-			p.v = p.v.with(extra)
-			extra = extra[len(p.v.nodes()):]
-		} else {
-			p.v = p.v.each(stack)
+		p.v = stack(p.v, p.steps.count)
+		if p.steps.one {
+			p.v = p.v.each(func(x *Val) *Val { return &Val{Node: s.g.At(x.Node, 0, s.g.Int(0)), Axes: x.Axes[1:], Index: x.Index} })
 		}
 	}
 	switch {

@@ -265,7 +265,8 @@ func ends(n, most int64) (out []int64) {
 
 // String writes one matrix per position of the axes before the last two. Where both have at
 // least 16 entries, conditions become a picture, and with colors so do numbers. A last axis of
-// length 3 is then red, green and blue. Otherwise a long axis shows its ends.
+// length 3 is then red, green and blue. Otherwise a long axis shows its ends, below a curve if
+// it is the only one.
 func (a Array) String(axes []string, screen Screen) string {
 	most, gap := int64(10), "  "
 	condition := a.DType == "i1"
@@ -298,6 +299,9 @@ func (a Array) String(axes []string, screen Screen) string {
 	}
 	size := rows * cols * parts
 	var out strings.Builder
+	if len(a.Dims) == 1 && cols > most && !condition && screen.Colors > 0 && lo < hi {
+		out.WriteString(screen.curve(a.Data, lo, hi))
+	}
 	for page := int64(0); page*size < int64(len(a.Data)); page++ {
 		if page == 10 {
 			out.WriteString("…\n")

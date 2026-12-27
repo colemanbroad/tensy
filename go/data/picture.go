@@ -147,3 +147,37 @@ func (s Screen) scale(lo, hi float64) string {
 	bar := picture{rows: 1, cols: 24}.blocks(s, func(r, c int64) color { return heat(float64(c), 0, 23) })
 	return fmt.Sprintf("%.3g %s %.3g\n", lo, strings.TrimSuffix(bar, "\n"), hi)
 }
+
+// curve draws a list from left to right, between its smallest and its largest number.
+// The scale is logarithmic if they are positive and more than a factor of 1000 apart.
+func (s Screen) curve(list []float64, lo, hi float64) string {
+	labels := [8]string{0: fmt.Sprintf("%.3g", hi), 7: fmt.Sprintf("%.3g", lo)}
+	height := func(x float64) float64 { return x }
+	if lo > 0 && hi > 1000*lo {
+		height, labels[4] = math.Log, "log"
+	}
+	side := max(len(labels[0]), len(labels[4]), len(labels[7]))
+	p := picture{rows: 4 * int64(len(labels)), cols: 2 * int64(max(8, min(72, s.Width-side-1))), parts: 1}
+	p.data = make([]float64, p.rows*p.cols)
+	var x0, y0 float64
+	for i, v := range list {
+		x := float64(i) / float64(len(list)-1) * float64(p.cols-1)
+		y := (height(hi) - height(v)) / (height(hi) - height(lo)) * float64(p.rows-1)
+		if finite(v) {
+			if i == 0 || !finite(list[i-1]) {
+				x0, y0 = x, y
+			}
+			n := math.Ceil(max(x-x0, math.Abs(y-y0), 1))
+			for k := range int(n) + 1 { // a line from the last point
+				t := float64(k) / n
+				p.data[int64(y0+t*(y-y0)+0.5)*p.cols+int64(x0+t*(x-x0)+0.5)] = 1
+			}
+		}
+		x0, y0 = x, y
+	}
+	var out strings.Builder
+	for i, line := range strings.Split(strings.TrimSuffix(p.dots(), "\n"), "\n") {
+		fmt.Fprintf(&out, "%*s \x1b[38;%sm%s\x1b[0m\n", side, labels[i], s.code(heat(float64(9-i), 0, 9)), line)
+	}
+	return out.String()
+}

@@ -970,19 +970,17 @@ func (g *Graph) Loop(n int64, init []*Node, body func(i *Node, state []*Node) []
 	return g.loop(b, init)
 }
 
-// Keep makes the loop around it return x as well, for all steps or for a single one.
-func (g *Graph) Keep(x *Node, all bool, step int64) {
-	b, dims := g.cur, x.Dims
-	if all {
-		dims = append([]int64{b.N}, dims...)
+// Keep makes the loop around it return x as well, for count of its steps: from, from+by, and so on.
+// Every step writes to the entry of the next one that counts, which is the last to write there.
+// Steps after the last one that counts write to an entry behind all others, which the caller cuts off.
+func (g *Graph) Keep(x *Node, from, by, count int64) {
+	b, n := g.cur, count
+	if from+(count-1)*by < b.N-1 {
+		n++
 	}
-	p := g.param(b, dims, x.DT)
+	p := g.param(b, append([]int64{n}, x.Dims...), x.DT)
 	b.Params = append(b.Params, p)
-	if all {
-		b.kept = append(b.kept, g.Put(p, x, 0, b.Count))
-	} else {
-		b.kept = append(b.kept, g.Select(g.Broadcast(g.Cmp("EQ", b.Count, g.Int(step)), x.Dims, nil), x, p))
-	}
+	b.kept = append(b.kept, g.Put(p, x, 0, g.Bin("divide", g.Bin("add", b.Count, g.Int(by-1-from)), g.Int(by))))
 }
 
 func (g *Graph) loop(b *Block, init []*Node) []*Node {

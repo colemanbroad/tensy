@@ -195,12 +195,13 @@ func TestOptions(t *testing.T) {
 	}
 }
 
-// A probe inside a loop returns the value at every step, or at the one it asks for.
+// A probe inside a loop returns the value at every step, or at those it asks for.
 func TestLoopProbes(t *testing.T) {
 	src := "f(x[i])\n    |s| = 3\n    y = fold s with a = x\n        b = a * 2\n        b + s\n    sum{i} y\n" +
 		"g(x[i])\n    |r| = 2\n    |t| = 2\n    p, q = fold r with p = x, q = 0\n        d = grad{x}(f)(p)\n        c = scan t with u = p\n            v = u + 10 * t\n            v\n        c[t=1], q + d\n    (sum{i} p) + sum{i} q\n" +
 		"h(x[i])\n    |s| = 3\n    fold s with a = 0\n        b = for i. a + x * s\n        b\n" +
-		"twin(x[i])\n    d = x * 2\n    d\nk(x[i])\n    twin = for i.\n        d = x * 3\n        d\n    twin + twin(x)\n"
+		"twin(x[i])\n    d = x * 2\n    d\nk(x[i])\n    twin = for i.\n        d = x * 3\n        d\n    twin + twin(x)\n" +
+		"long(x[i])\n    |s| = 10\n    y = fold s with a = x\n        b = a + 1\n        b\n    sum{i} y\n"
 	files := load(t, "", src)
 	in := map[string][]float64{"x": {1, -1}}
 	for _, c := range []struct {
@@ -212,7 +213,15 @@ func TestLoopProbes(t *testing.T) {
 		{"f", "f/y/a", "f/y/a", []string{"s", "i"}, []float64{1, -1, 2, -2, 5, -3}},
 		{"f", "f/y/b[s=1]", "f/y/b[s=1]", []string{"i"}, []float64{4, -4}},
 		{"f", "f/y/b[s=-1,i=0]", "f/y/b[i=0,s=-1]", nil, []float64{10}},
+		{"f", "f/y/b[s=::2]", "f/y/b[s=::2]", []string{"s", "i"}, []float64{2, -2, 10, -6}},
+		{"f", "f/y/b[s=1:]", "f/y/b[s=1:]", []string{"s", "i"}, []float64{4, -4, 10, -6}},
+		{"f", "f/y/b[s=:-1,i=1:]", "f/y/b[i=1:,s=:-1]", []string{"s", "i"}, []float64{-2, -4}},
 		{"f", "f/y", "f/y", []string{"i"}, []float64{12, -4}},
+		{"long", "long/y/b[s=2::3]", "long/y/b[s=2::3]", []string{"s", "i"}, []float64{4, 2, 7, 5, 10, 8}},
+		{"long", "long/y/b[s=::4]", "long/y/b[s=::4]", []string{"s", "i"}, []float64{2, 0, 6, 4, 10, 8}},
+		{"long", "long/y/b[s=-2::5]", "long/y/b[s=-2::5]", []string{"s", "i"}, []float64{10, 8}},
+		{"g", "g/p/c/v[r=-1,t=1:]", "g/p/c/v[r=-1,t=1:]", []string{"t", "i"}, []float64{21, 19}},
+		{"g", "g/p/d/f/y/b[s=::2]", "g/p/d/f/y/b[s=::2]", []string{"r", "s", "i"}, []float64{2, -2, 10, -6, 22, 18, 90, 74}},
 		{"g", "g/p/d", "g/p/d", []string{"r", "i"}, []float64{8, 8, 8, 8}},
 		{"g", "g/p/d/f/y/b[s=0]", "g/p/d/f/y/b[s=0]", []string{"r", "i"}, []float64{2, -2, 22, 18}},
 		{"g", "g/p/c/v", "g/p/c/v", []string{"r", "t", "i"}, []float64{1, -1, 11, 9, 11, 9, 21, 19}},
@@ -243,9 +252,11 @@ func TestLoopProbes(t *testing.T) {
 		}
 	}
 	for probe, want := range map[string]string{
-		"f/y/b[s=3]": "s=3 is outside 0 to 2",
-		"f/y/b[z=0]": "there is no index 'z'",
-		"k/twin/d":   "'k/twin/d' stands for two values, here and at line 27. Rename one",
+		"f/y/b[s=3]":   "s=3 is outside 0 to 2",
+		"f/y/b[s=7:]":  "s=7: is outside 0 to 2",
+		"f/y/b[s=::0]": `write a position as i=0 or a slice as i=::10, not "s=::0"`,
+		"f/y/b[z=0]":   "there is no index 'z'",
+		"k/twin/d":     "'k/twin/d' stands for two values, here and at line 27. Rename one",
 	} {
 		_, err := compile.Compile(files, probe[:1], compile.Options{Dims: map[string]int64{"i": 2}, Probes: []string{probe}})
 		if err == nil || !strings.Contains(err.Error(), want) {

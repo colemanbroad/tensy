@@ -437,9 +437,17 @@ func (m *Module) decisions(c *Compiler) {
 type probe struct {
 	raw     string
 	path    []string
-	at      map[string]int64
+	at      map[string]pick
 	matched bool
 	picked  map[string]bool // the indices of `at` that some value has
+}
+
+// pick selects entries of an index, either one as in i=-1 or a slice as in i=::10.
+// They are from, from+by, and so on.
+type pick struct {
+	text            string // after i=
+	one             bool
+	from, by, count int64
 }
 
 // found is a value that a probe returns.
@@ -447,28 +455,27 @@ type found struct {
 	*probe
 	name  string
 	whole *Val
-	v     *Val             // what is left after picking positions
-	rest  map[string]int64 // positions along the loops around the value
-	one   bool             // the innermost of those loops keeps a single step
+	v     *Val            // what is left after picking positions
+	rest  map[string]pick // for the loops around the value
+	steps pick            // for the innermost of them
 	pos   syntax.Pos
 	calls []syntax.Name // that led to it
 }
 
 func parseProbe(raw string) (*probe, error) {
-	p := &probe{raw: raw, at: map[string]int64{}, picked: map[string]bool{}}
+	p := &probe{raw: raw, at: map[string]pick{}, picked: map[string]bool{}}
 	path, picks, sliced := strings.Cut(strings.TrimSpace(raw), "[")
 	if sliced {
 		picks, ok := strings.CutSuffix(picks, "]")
 		if !ok {
 			return nil, fmt.Errorf("probe %q lacks a closing ]", raw)
 		}
-		for _, pick := range strings.FieldsFunc(picks, func(r rune) bool { return r == ',' || r == ' ' }) {
-			name, n, _ := strings.Cut(pick, "=")
-			at, err := strconv.ParseInt(n, 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("probe %q: write a position as i=0, not %q", raw, pick)
+		for _, part := range strings.FieldsFunc(picks, func(r rune) bool { return r == ',' || r == ' ' }) {
+			name, text, _ := strings.Cut(part, "=")
+			if _, ok := parsePick(text, 1); !ok {
+				return nil, fmt.Errorf("probe %q: write a position as i=0 or a slice as i=::10, not %q", raw, part)
 			}
-			p.at[name] = at
+			p.at[name] = pick{text: text}
 		}
 	}
 	for _, part := range strings.Split(path, "/") {
@@ -482,23 +489,40 @@ func parseProbe(raw string) (*probe, error) {
 	return p, nil
 }
 
-// position is the entry that a probe asks for along an index. Negative ones count from the end.
-func (p *found) position(axis string, size int64) int64 {
-	n := p.at[axis]
-	if n < -size || n >= size {
-		panic(&syntax.Error{Pos: p.pos, Msg: fmt.Sprintf("probe %s: %s=%d is outside 0 to %d", p.raw, axis, n, size-1)})
+// parsePick reads a position or a slice as Python does, for an index of this length.
+// Negative numbers count from the end.
+func parsePick(text string, size int64) (p pick, ok bool) {
+	parts := strings.Split(text, ":")
+	at := []int64{0, size, 1}
+	for i, part := range parts {
+		if part == "" && len(parts) > 1 {
+			continue
+		}
+		n, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || i > 2 || i == 2 && n < 1 {
+			return p, false
+		}
+		if n < 0 {
+			n += size
+		}
+		at[i] = n
+	}
+	if len(parts) == 1 {
+		return pick{text, true, at[0], 1, 1}, true
+	}
+	from, to := max(at[0], 0), min(at[1], size)
+	return pick{text, false, from, at[2], max(0, (to-from+at[2]-1)/at[2])}, true
+}
+
+// take finds the entries that a probe asks for along an index of this length.
+func (p *found) take(axis string, size int64) pick {
+	x, _ := parsePick(p.at[axis].text, size)
+	if x.one && (x.from < 0 || x.from >= size) || size > 0 && x.count == 0 {
+		panic(&syntax.Error{Pos: p.pos, Msg: fmt.Sprintf("probe %s: %s=%s is outside 0 to %d", p.raw, axis, x.text, size-1)})
 	}
 	delete(p.rest, axis)
 	p.picked[axis] = true
-	return (n + size) % size
-}
-
-// pick is the step that a probe asks for in a loop around its value.
-func (p *found) pick(axis string, size int64) (step int64, ok bool) {
-	if _, ok := p.rest[axis]; !ok {
-		return 0, false
-	}
-	return p.position(axis, size), true
+	return x
 }
 
 // probe keeps a value that a probe asks for. The loops around it add their steps later.
@@ -511,11 +535,11 @@ func (s *scope) probe(path []string, at syntax.Pos, v *Val) {
 			continue
 		}
 		p.matched = true
-		f := &found{p, "probe:" + strings.Join(path, "/"), v, v, maps.Clone(p.at), false, at, s.calls}
+		f := &found{p, "probe:" + strings.Join(path, "/"), v, v, maps.Clone(p.at), pick{}, at, s.calls}
 		var picks []string
 		axes := slices.Sorted(maps.Keys(p.at))
 		for _, axis := range axes {
-			picks = append(picks, fmt.Sprintf("%s=%d", axis, p.at[axis]))
+			picks = append(picks, axis+"="+p.at[axis].text)
 		}
 		if len(picks) > 0 {
 			f.name += "[" + strings.Join(picks, ",") + "]"
@@ -533,8 +557,13 @@ func (s *scope) probe(path []string, at syntax.Pos, v *Val) {
 				if i < 0 {
 					return x
 				}
-				at := s.g.Int(f.position(axis, x.Node.Dims[i]))
-				return &Val{Node: s.g.At(x.Node, i, at), Axes: slices.Delete(slices.Clone(x.Axes), i, i+1)}
+				at := f.take(axis, x.Node.Dims[i])
+				if at.one {
+					return &Val{Node: s.g.At(x.Node, i, s.g.Int(at.from)), Axes: slices.Delete(slices.Clone(x.Axes), i, i+1)}
+				}
+				from, to, by := make([]int64, len(x.Axes)), slices.Clone(x.Node.Dims), slices.Repeat([]int64{1}, len(x.Axes))
+				from[i], to[i], by[i] = at.from, at.from+at.count*at.by-at.by+1, at.by
+				return &Val{Node: s.g.Slice(x.Node, from, to, by), Axes: x.Axes, Index: x.Index}
 			})
 		}
 		s.found = append(s.found, f)

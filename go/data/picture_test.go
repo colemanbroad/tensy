@@ -46,10 +46,25 @@ func TestPictures(t *testing.T) {
 		{"few colors", ramp, "y x", few, "\x1b[38;5;53;48;5;"},
 		{"nothing to draw", hole, "y x", full, "\x1b[0;38;2;68;1;84m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\x1b[0m\n"},
 		{"red", red, "y x c", full, "\x1b[38;2;255;0;0;48;2;255;0;0m" + strings.Repeat("▀", 20) + "\x1b[0m\n"},
+		{"rising", fill("f32", func(i int64) float64 { return float64(i) }, 16), "t", full, "⣀⣀⠤⠤⠒⠒⠊⠉\x1b[0m\n"},
+		{"labels", fill("i64", func(i int64) float64 { return float64(i) - 5 }, 16), "t", full, "\x1b[0m\n-5  -4  -3  -2  -1  …  6  7  8  9  10"},
+		{"log", fill("f32", func(i int64) float64 { return math.Pow(10, -float64(i)) }, 16), "t", full, "\n  log \x1b[38;2;"},
+		{"a gap", fill("f32", func(i int64) float64 {
+			if i == 8 {
+				return math.NaN()
+			}
+			return float64(i / 8)
+		}, 17), "t", full, "⠀⠀⠀⠀"},
+		{"list in a file", fill("f32", func(i int64) float64 { return float64(i) }, 16), "t", none, "0  1  2  3  4  …  11  12  13  14  15"},
 		{"small", fill("f32", func(i int64) float64 { return 1 }, 2, 3), "y x", full, "1  1  1\n1  1  1"},
 	} {
 		if got := c.a.String(strings.Fields(c.axes), c.screen); !strings.Contains(got, c.want) {
 			t.Errorf("%s: got\n%q\nwithout\n%q", c.name, got, c.want)
+		}
+	}
+	for _, a := range []Array{fill("f32", func(i int64) float64 { return 3 }, 40), fill("f32", func(i int64) float64 { return math.NaN() }, 40), fill("f32", func(i int64) float64 { return float64(i) }, 10)} {
+		if got := a.String([]string{"t"}, full); strings.Contains(got, "\n") {
+			t.Errorf("a list without a curve became %q", got)
 		}
 	}
 	if got := red.String([]string{"y", "x", "c"}, Screen{10, 1 << 24}); strings.Count(got, "▀") != 40 {

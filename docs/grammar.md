@@ -342,10 +342,12 @@ first. The last line of a function adds no variable to the path.
 
 `--probe` also returns the values at some paths. The end of a path is enough,
 `*` stands for one name and `**` for any number. Values inside a loop over `t`
-have the index `t`, with one entry per step, and `[t=-1]` picks the last one.
+have the index `t`, with one entry per step. `[t=-1]` picks the last one, and
+slices work as in Python, so `[t=::10]` keeps every tenth step and `[t=-100:]`
+the last hundred. Steps that you leave out take no memory.
 
 ```sh
-tensy run --probe g/loss examples/spiral.tensy
+tensy run --probe 'g/loss[step=::10]' examples/spiral.tensy
 tensy run --probe 'trained/g[step=-1],map/net' -o log.npz examples/spiral.tensy
 ```
 
@@ -394,6 +396,8 @@ A terminal shows a result as a picture if each of its last two indices has 16
 positions or more. The colors run from dark blue for the smallest number to
 yellow for the largest, and infinite numbers stay empty. If a third index of
 length 3 follows, it is red, green and blue, from 0 to 1. Conditions become dots.
+A list of more than ten numbers gets a curve, with a logarithmic scale if they are
+positive and more than a factor of 1000 apart.
 In a file or a pipe, numbers stay numbers unless you set `CLICOLOR_FORCE=1`.
 
 ## Syntax

@@ -7,7 +7,14 @@ from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
-RUNS = {"spiral": "spiral", "motion": "motion", "beam": "elasticity poisson", "mandel": "mandel"}
+RUNS = {
+    "spiral": "examples/spiral.tensy",
+    "loss": "--probe 'g/loss[step=::10]' examples/spiral.tensy",
+    "motion": "examples/motion.tensy",
+    "beam": "examples/elasticity.tensy examples/poisson.tensy",
+    "mandel": "examples/mandel.tensy",
+}
+DOTS = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]  # x and y for each bit of a braille sign
 INK, BACK = "#d5d9e3", "#15171f"
 SIZE = 8  # width of a character, and of a pixel
 LINE = 2 * SIZE
@@ -18,12 +25,12 @@ def color(code, kind):
     found = re.search(rf"{kind};2;(\d+);(\d+);(\d+)", code)
     return "#%02x%02x%02x" % tuple(map(int, found.groups())) if found else None
 
-## Pixels as {color: [x y width]}, and the other characters as (x, line, text).
+## Pixels as {color: [x y width]}, dots as {color: [x y]}, and the other characters as (x, line, text).
 def parse(lines):
-    pixels, texts = defaultdict(list), []
+    pixels, dots, texts = defaultdict(list), defaultdict(list), []
     for row, line in enumerate(lines):
         at, code = 0, ""
-        for new, blocks, text in re.findall(r"\x1b\[([\d;]*)m|([▀▄]+)|([^\x1b▀▄]+)", line):
+        for new, blocks, braille, text in re.findall(r"\x1b\[([\d;]*)m|([▀▄]+)|([\u2800-\u28ff]+)|([^\x1b▀▄\u2800-\u28ff]+)", line):
             if blocks:
                 halves = [color(code, 38), color(code, 48)]
                 if blocks[0] == "▄":
@@ -31,16 +38,19 @@ def parse(lines):
                 for half, c in enumerate(halves):
                     if c:
                         pixels[c].append((at, 2 * row + half, len(blocks)))
+            elif braille:
+                dots[color(code, 38) or INK] += [(at + i + (x + 0.5) / 2, 2 * row + (y + 0.5) / 2)
+                                                 for i, sign in enumerate(braille) for bit, (x, y) in enumerate(DOTS) if ord(sign) >> bit & 1]
             elif text:
                 texts.append((at, row, text))
             else:
                 code = new
-            at += len(blocks + text)
-    return pixels, texts
+            at += len(blocks + braille + text)
+    return pixels, dots, texts
 
 def svg(command, lines):
-    pixels, texts = parse(lines)
-    wide = max(80, len(command) + 2) * SIZE + 2 * PAD
+    pixels, dots, texts = parse(lines)
+    wide = max(80, len(command) + 2, *(at + len(text) for at, _, text in texts)) * SIZE + 2 * PAD
     high = (len(lines) + 3) * LINE + 2 * PAD
     top = PAD + 3 * LINE
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {wide} {high}" width="{wide}" height="{high}">',
@@ -54,16 +64,23 @@ def svg(command, lines):
     out.append(f'</g><g shape-rendering="crispEdges" transform="translate({PAD} {top}) scale({SIZE})">')
     for c, runs in pixels.items():
         out.append(f'<path fill="{c}" d="' + "".join(f"M{x} {y}h{n}v1h-{n}z" for x, y, n in runs) + '"/>')
+    if dots:
+        out.append(f'</g><g stroke-width="0.32" stroke-linecap="round" transform="translate({PAD} {top}) scale({SIZE})">')
+    for c, spots in dots.items():
+        out.append(f'<path stroke="{c}" d="' + "".join(f"M{x:g} {y:g}h0" for x, y in spots) + '"/>')
     return "\n".join(out + ["</g></svg>", ""])
 
 def main():
     folder = ROOT / "docs/pictures"
     folder.mkdir(exist_ok=True)
     subprocess.run(["go", "-C", "go", "build", "-o", "tensy", "./cmd/tensy"], cwd=ROOT, check=True)
-    for name, files in RUNS.items():
-        command = " ".join(["tensy run", *(f"examples/{f}.tensy" for f in files.split())])
+    for name, args in RUNS.items():
+        command = "tensy run " + args
         shown = subprocess.run("CLICOLOR_FORCE=1 go/" + command, shell=True, cwd=ROOT, capture_output=True, text=True, check=True).stdout
-        (folder / f"{name}.svg").write_text(svg(command, shown.rstrip("\n").split("\n")))
+        lines = shown.rstrip("\n").split("\n")
+        if name == "loss":  # the results of main come first
+            lines = ["…", *lines[-10:]]
+        (folder / f"{name}.svg").write_text(svg(command, lines))
 
 if __name__ == "__main__":
     main()

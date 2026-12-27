@@ -64,15 +64,11 @@ Compiling, 1,000 training steps and the picture take **0.15 seconds** on an
 Apple M5 Max.
 
 **To watch the loss, ask for it by name.** `g/loss` is what `loss` returns in the
-line that computes `g`. The program has no logging code, and any variable of any
-function can be read this way.
+line that computes `g`, and `[step=::10]` keeps every tenth step, like a slice in
+Python. The program has no logging code, and any variable of any function can be read
+this way.
 
-```text
-$ tensy run --probe g/loss examples/spiral.tensy
-…
-main/p/train/trained/g/loss [step=1000]
-0.68698  0.67512  0.65602  0.66332  0.65568  …  1.7769e-05  1.7666e-05  1.7564e-05  1.7464e-05  1.7364e-05
-```
+![The loss of 100 steps as a falling curve in a terminal](docs/pictures/loss.svg)
 
 ## Write the energy, get the motion
 

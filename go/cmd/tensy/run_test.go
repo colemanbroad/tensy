@@ -60,6 +60,7 @@ func TestRun(t *testing.T) {
 		{example("motion"), "speed [d=2]\n10.76  14.39\nhit [d=2]\n10  "},
 		{example("sweep") + " " + example("spiral"), "after [r=8]\n0.677"},
 		{example("elasticity") + " " + example("poisson"), "-Inf  -Inf"},
+		{"--probe g/loss[step=::10] " + example("spiral"), "main/p/train/trained/g/loss[step=::10] [step=100]\n0.68698  0.6184  0.53477"},
 		{"--probe steps/half,main/y/steps/a[s=1] -o log.npz loop.tensy", "y 0.125\nmain/y/steps/a[s=1] 0.5\nmain/y/steps/half [s=3]\n0.5  0.25  0.125"},
 		{"--probe y/none loop.tensy", "warning: probe \"y/none\" matches nothing"},
 		{"long.tensy", "0  1  2  3  4  …  7  8  9  10  11\n"},
