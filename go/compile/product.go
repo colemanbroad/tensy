@@ -155,7 +155,20 @@ func (s *scope) sum(at syntax.Pos, vs []*Val, over []string, sizes []int64) *Val
 	for _, d := range down {
 		r = s.both(at, "divide", r, &Val{Node: s.g.Convert(d.Node, dt), Axes: d.Axes})
 	}
-	return r
+	return s.restore(r, over, vs...)
+}
+
+// restore repeats r along the axes that only broadcasts in vs had, since strip drops them.
+func (s *scope) restore(r *Val, over []string, vs ...*Val) *Val {
+	axes, dims := slices.Clone(r.Axes), slices.Clone(r.Node.Dims)
+	for _, v := range vs {
+		for i, a := range v.Axes {
+			if !slices.Contains(over, a) && !slices.Contains(axes, a) {
+				axes, dims = append(axes, a), append(dims, v.Node.Dims[i])
+			}
+		}
+	}
+	return &Val{Node: s.arrange(r, axes, dims), Axes: axes}
 }
 
 func guarded(v *Val) int {
@@ -336,7 +349,7 @@ func (s *scope) best(at syntax.Pos, op string, m, x *Val, over []string, dt stri
 			}
 		}
 		if r := s.scatter(at, op, []*Val{p, y}, over, dt); r != nil {
-			return r
+			return s.restore(r, over, m, x)
 		}
 	}
 	return nil

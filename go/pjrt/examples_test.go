@@ -1,9 +1,11 @@
 package pjrt
 
 import (
+	"maps"
 	"math"
 	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -205,6 +207,9 @@ var examples = []example{
 	{files: "moe", fn: "moe_capacity_loss", grad: "p", dims: "n=5 m=4 e=3 f=6", static: "k=2 cap=3"},
 	{files: "sequences", fn: "pool_loss", grad: "q", dims: "b=3 t=4 d=2", given: map[string][]float64{"lengths": {1, 4, 2}}},
 	{files: "sequences", fn: "rnn_loss", grad: "u", dims: "b=3 t=4 d=2 h=3 h'=3", given: map[string][]float64{"lengths": {1, 4, 2}}},
+	{files: "lejepa", fn: "lejepa", grad: "x", dims: "v=2 b=7 d=5 r=11", given: map[string][]float64{"mix": {0.15}}},
+	{files: "delta", fn: "delta_loss", grad: "key", dims: "b=2 h=3 t=5 k=4 v=6",
+		extra: "delta_loss(q[b h t k], key[b h t k], value[b h t v], decay[b h t k], erase[b h t k], write[b h t v]) = sum{b h t v} delta2(q, key, value, decay, erase, write)^2\n"},
 	{files: "sequences", fn: "mean_and_last", grad: "x", dims: "b=3 t=4 d=2", given: map[string][]float64{"lengths": {1, 4, 2}},
 		extra: "mean_and_last(x[b t d], lengths : [b]int) = sum{b d} masked_mean(x, lengths) * last_step(x, lengths)\n"},
 	{files: "diffusion", fn: "ddpm", grad: "w", dims: "b=3 t=6 d=4 k=5 f=3",
@@ -223,6 +228,13 @@ var examples = []example{
 	{files: "vit3d jem jem2 jem_train", fn: "trained", dims: jemDims, given: origins,
 		extra: "trained(w : JemW, d : JemIn)\n    a, s1 = jemtrain(jeminit(w), d, 0.01)\n    b, s2 = jemtrain(s1, d, 0.01)\n    a, b, s2.w.mt\n"},
 	{files: "spiral", fn: "loss", grad: "p", dims: "c=2 n=5 d=2 h=3 h'=4"},
+	{files: "spiral muon", fn: "updates", grad: "g", dims: "i=3 o=5", given: map[string][]float64{"v": repeat(5, 0.3)},
+		extra: "updates(g[i o], m[i o], v[o], target[i o])\n    x, m' = muon(g, m)\n    y, v' = normuon(x, v)\n    (sum{i o} target * y * x) + sum{o} v'\n"},
+	{files: "spiral muon", fn: "raced", dims: "c=2 n=5 d=2 h=3 h'=4 rule=3",
+		extra: "raced(p : Net, x[c n d], rate[rule]) = for rule. race(p, x, rule, 0.1 * rate^2)\n"},
+	{files: "spiral muon flow", fn: "flow_loss", grad: "p", dims: "c=2 n=4 d=2 k=5 k'=5 f=3"},
+	{files: "spiral muon flow csa", fn: "csa_loss", grad: "p", dims: "t=11 m=4 h=2 g=2 c=3 j=2 u=2", static: "k=2 back=3",
+		extra: "csa_loss(p : SparseW, x[t m], y[t m], k : int, back : int) = mse(csa(x, p, k, back), y)\n"},
 	{files: "motion", fn: "miss", grad: "v", dims: "d=2"},
 	{files: "motion", fn: "flight", grad: "x", dims: "i=3 d=2", given: map[string][]float64{"x": {-1, 0.2, 0, 0.1, 1, -0.3}, "v": {0.5, 0.4, -0.9, -0.8, 0.4, 0.4}},
 		extra: "flight(x[i d], v[i d]) = mean{t i d} simulate(x, v, 0.001)^2\n"},
@@ -252,6 +264,10 @@ var examples = []example{
 		extra: "norms(x[b n], g[n], y : [b]&n)\n    a = softmax{n}(x) * logsoftmax{n}(x) + l2norm{n}(x, 1e-6) + rmsnorm{n}(x, g, 1e-5)\n    (sum{b n} a * g) + (sum{b} (var{n}(x) + xent{n}(x, y))) + wmean{(b n)}(x, x^2)\n"},
 	{fn: "nested", grad: "x", dims: "i=3",
 		extra: "nested(x[i])\n    |r| = 2\n    |s| = 3\n    |t| = 2\n    y, z = fold r with y = x, z = 0\n        a = scan s with u = y\n            b = scan t with v = u\n                sin(v) + 0.1 * u * s\n            b[t=1] * u\n        a[s=1], z + (sum{s} a) * y\n    sum{i} y * z\n"},
+	{fn: "readout", grad: "w", dims: "t=4 i=3 h=5 o=2",
+		extra: "readout(w[h o], x[t i], u[i h], y[t o])\n    s, r = scan t with s = 0, r = 0\n        s' = tanh(x *i u + s)\n        s', s' *h w\n    sum{t o} (r - y)^2\n"},
+	{fn: "readouts", grad: "u", dims: "e=2 t=4 i=3 h=5 o=2",
+		extra: "readouts(u[i h], x[e t i], w[h o])\n    s, r = scan e with s = 0, r = 0\n        s', r' = scan t with s = s, r = 0\n            s\" = tanh(x *i u + s)\n            s\", s\" *h w\n        s'[t=|t| - 1], r' * r'[t=0]\n    sum{e t o} r^3\n"},
 	{fn: "pieces", grad: "x", dims: "n=5 m=3",
 		extra: "pieces(x[n m], w[n m])\n    s = smallest{n → k}(x, 2)\n    top = for k. x[n=s]\n    g = gram{n m → n n'}(x)\n    (sum{k m} top^2) + (sum{n n'} pairmask{n → n n'}(x[m=0]) * g) + (sum{n m} rank{n}(x) * x) + mse{(n m)}(matmul{m n'}(x, w{n → n'}) *n' x{n → n'}, x)\n"},
 }
@@ -262,6 +278,28 @@ func with(m map[string][]float64, k string, xs ...float64) map[string][]float64 
 		out[k] = v
 	}
 	return out
+}
+
+// Picking blocks gives what masking the others does, and no token changes the outputs before it.
+func TestSparseAttention(t *testing.T) {
+	files := load(t, "spiral muon flow csa", "")
+	o := compile.Options{Float: "f64", Dims: parseDims(t, "t=11 m=4 h=2 g=2 c=3 j=2 u=2"), Static: parseDims(t, "k=2 back=3")}
+	sparse := compiled(t, files, "csa", o)
+	in := random(sparse, nil, nil)
+	got := run(t, sparse, in)[0]
+	if want := run(t, compiled(t, files, "csa_dense", o), in)[0]; !near(got, want) {
+		t.Errorf("gives %v\nwant  %v", got, want)
+	}
+	for n := range 11 {
+		later := maps.Clone(in)
+		later["x"] = slices.Clone(in["x"])
+		for i := 4 * n; i < 44; i++ {
+			later["x"][i] += float64(i)
+		}
+		if after := run(t, sparse, later)[0]; !near(got[:4*n], after[:4*n]) || near(got[4*n:], after[4*n:]) {
+			t.Errorf("tokens from %d on change the outputs before them, or not their own", n)
+		}
+	}
 }
 
 // Every example runs, and its gradient predicts how the loss changes in a random direction.

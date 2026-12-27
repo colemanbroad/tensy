@@ -18,11 +18,12 @@ ROOT = Path(__file__).parent.parent
 RUNS = {
     "spiral": "examples/spiral.tensy",
     "loss": "--probe 'g/loss[step=::10]' examples/spiral.tensy",
+    "flow": "examples/flow.tensy",
     "motion": "examples/motion.tensy",
     "beam": "examples/elasticity.tensy",
     "mandel": "examples/mandel.tensy",
 }
-PAUSE = {"spiral": 2, "beam": 1, "mandel": 2}  # seconds before a film starts again
+PAUSE = {"spiral": 2, "flow": 2, "beam": 1, "mandel": 2}  # seconds before a film starts again
 DOTS = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]  # x and y for each bit of a braille sign
 INK, BACK = "#d5d9e3", "#15171f"
 SIZE = 8  # width of a character, and of a pixel
@@ -88,13 +89,10 @@ def parse(lines):
             at += len(blocks + braille + text)
     return pixels, dots, texts
 
+## Safari misplaces characters after two spaces, so each part between them gets its own place.
 def write(texts):
-    out = []
-    for at, row, text in texts:
-        if text.strip():
-            x, text = at + len(text) - len(text.lstrip()), text.strip()
-            out.append(f'<text x="{x * SIZE}" y="{row * LINE + 12}" textLength="{len(text) * SIZE}">{escape(text)}</text>')
-    return out
+    return [f'<text x="{(at + m.start()) * SIZE}" y="{row * LINE + 12}" textLength="{len(m[0]) * SIZE}">{escape(m[0])}</text>'
+            for at, row, text in texts for m in re.finditer(r"\S+( \S+)*", text)]
 
 ## Lines that stay.
 def still(lines):

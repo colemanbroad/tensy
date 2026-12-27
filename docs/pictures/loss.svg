@@ -20,7 +20,17 @@
 <text x="24" y="28" textLength="40">0.687</text>
 <text x="40" y="92" textLength="24">log</text>
 <text x="0" y="140" textLength="64">1.83e-05</text>
-<text x="0" y="156" textLength="832">0.68698  0.6184  0.53477  0.44433  0.35023  …  2.2924e-05  2.1655e-05  2.0465e-05  1.934e-05  1.8276e-05</text>
+<text x="0" y="156" textLength="56">0.68698</text>
+<text x="72" y="156" textLength="48">0.6184</text>
+<text x="136" y="156" textLength="56">0.53477</text>
+<text x="208" y="156" textLength="56">0.44433</text>
+<text x="280" y="156" textLength="56">0.35023</text>
+<text x="352" y="156" textLength="8">…</text>
+<text x="376" y="156" textLength="80">2.2924e-05</text>
+<text x="472" y="156" textLength="80">2.1655e-05</text>
+<text x="568" y="156" textLength="80">2.0465e-05</text>
+<text x="664" y="156" textLength="72">1.934e-05</text>
+<text x="752" y="156" textLength="80">1.8276e-05</text>
 <g shape-rendering="crispEdges" transform="scale(8)">
 </g><g stroke-width="0.32" stroke-linecap="round" transform="scale(8)">
 <path stroke="#fde725" d="M9.25 2.25h0M9.75 2.25h0M10.25 2.75h0M10.75 2.75h0M11.25 2.75h0M11.75 3.25h0M12.25 3.25h0M12.75 3.75h0"/>

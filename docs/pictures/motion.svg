@@ -149,9 +149,11 @@
 </g>
 <g transform="translate(16 384)">
 <text x="0" y="12" textLength="88">speed [d=2]</text>
-<text x="0" y="28" textLength="96">10.76  14.39</text>
+<text x="0" y="28" textLength="40">10.76</text>
+<text x="56" y="28" textLength="40">14.39</text>
 <text x="0" y="44" textLength="72">hit [d=2]</text>
-<text x="0" y="60" textLength="120">10  -1.1137e-05</text>
+<text x="0" y="60" textLength="16">10</text>
+<text x="32" y="60" textLength="88">-1.1137e-05</text>
 <g shape-rendering="crispEdges" transform="scale(8)">
 </g><g stroke-width="0.32" stroke-linecap="round" transform="scale(8)">
 </g>

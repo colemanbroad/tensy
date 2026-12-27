@@ -1,0 +1,30 @@
+# LeJEPA, following the authors' minimal implementation.
+# https://github.com/galilai-group/lejepa/blob/main/MINIMAL.md
+# The host supplies fresh standard normal directions on each call.
+
+index
+    b : Batch    # example
+    n            # sample for the distribution test
+    v            # augmented view
+    d : Channel  # projected feature
+    r            # random direction
+    k            # quadrature point
+
+# Compare the characteristic function of each 1D projection with a Gaussian.
+# Integrate both halves of the curve by doubling the weights on [0, 3].
+sigreg(x[n d ...], dirs[d r])
+    |k|    = 17
+    dt     = 3 / (|k| - 1)
+    t      = for k. k * dt
+    phi    = exp(-0.5 * t^2)
+    weight = for k. dt * phi if k == 0 or k == |k| - 1 else 2 * dt * phi
+    proj   = x *d l2norm{d}(dirs, 1e-8)
+    phase  = for k. proj * t
+    err    = ((mean{n} cos(phase)) - phi)^2 + (mean{n} sin(phase))^2
+    |n| * mean{r} (err *k weight)
+
+# Encourage agreement across views. Regularize across samples within each view.
+lejepa(x[v b d], dirs[d r], mix : float)
+    agree = mean{v b d} (x - mean{v} x)^2
+    reg   = mean{v} sigreg{b d r}(x, dirs)
+    (1 - mix) * agree + mix * reg

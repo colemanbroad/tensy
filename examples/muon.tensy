@@ -1,0 +1,77 @@
+# Muon and NorMuon turn the update of a weight matrix into a nearly orthogonal one.
+# https://github.com/KellerJordan/Muon and https://github.com/zichongli5/NorMuon
+# Here they race against Adam on the network of spiral.tensy, and need half as many
+# steps. NorMuon gains nothing over Muon on a network this small.
+# Run it with `tensy run muon.tensy`.
+
+index
+    i j  : Channel  # input of a layer
+    o    : Channel  # neuron of a layer
+    h    : Channel  # hidden unit
+    s               # iteration
+    c    : Class    # spiral
+    n               # point of a spiral
+    d               # horizontal or vertical coordinate
+    r               # learning rate
+    rule            # Adam, Muon or NorMuon
+    step            # step of the training
+
+# Brings the singular values of g close to 1 and keeps its singular vectors.
+# Products such as x xᵀ x do to each singular value what x^3 does to a number.
+orthogonal(g[i o ...]) → [i o ...]
+    |s| = 5
+    fold s with x = g / (sqrt(sum{i o} g^2) + 1e-7)
+        gram = x *o x{i → j}
+        x3   = gram *j x{i → j}
+        x5   = gram *j x3{i → j}
+        3.4445 * x - 4.775 * x3 + 2.0315 * x5
+
+# Direction of the next step for the gradient g, and the new momentum.
+muon(g[i o ...], m[i o ...])
+    m'   = 0.95 * m + 0.05 * g
+    tall = sqrt(|o| / |i| if |o| > |i| else 1)
+    tall * orthogonal(0.95 * m' + 0.05 * g), m'
+
+# NorMuon gives all neurons steps of about the same size. x is what muon returned,
+# and v the mean square of each neuron's steps so far.
+normuon(x[i o ...], v[o ...])
+    v' = 0.95 * v + 0.05 * mean{i} x^2
+    y  = x / (sqrt(v') + 1e-10)
+    y * sqrt((sum{i o} x^2) / sum{i o} y^2), v'
+
+# Returns the direction of the next step and both moments.
+adam(g, m, v)
+    m' = 0.9 * m + 0.1 * g
+    v' = 0.99 * v + 0.01 * g^2
+    m' / (sqrt(v') + 1e-8), m', v'
+
+# The loss before every step. Adam trains the whole network, except that Muon (rule 1)
+# or NorMuon (rule 2) moves its largest matrix. lr is the learning rate of that matrix.
+race(p : Net, x[c n d], rule, lr) → [step]
+    |step| = 1000
+    before, q, m, v, k, u = scan step with before = 0, q = p, m = 0, v = 0, k = 0 * p.wb, u = 0 * p.bb
+        now, g    = value_and_grad{p}(loss)(q, x)
+        a, m', v' = adam(g, m, v)
+        b, k'     = muon{h h'}(g.wb, k)
+        e, u'     = normuon{h h'}(b, u)
+        turn      = a.wb if rule == 0 else b if rule == 1 else e
+        next      = Net(
+            wa = q.wa - 0.01 * a.wa,
+            ba = q.ba - 0.01 * a.ba,
+            wb = q.wb - lr * turn,
+            bb = q.bb - 0.01 * a.bb,
+            wc = q.wc - 0.01 * a.wc
+        )
+        now, next, m', v', k', u'
+    before
+
+main()
+    |rule| = 3
+    |r|    = 6
+    lr     = for r. 10^(r / 2 - 2.5)
+    curves = for rule r. race(start(), spirals(), rule, lr)
+    # Steps with a loss above 0.01 for Adam, Muon and NorMuon, one row per learning rate.
+    steps     = for r rule. sum{step} (curves > 0.01)
+    adam_loss = curves[rule=0 r=1]
+    muon_loss = curves[rule=1 r=4]
+    lr, steps, adam_loss, muon_loss

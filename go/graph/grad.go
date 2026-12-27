@@ -449,13 +449,19 @@ func (t *tape) while(w *Node, d []*Node) {
 
 	back := &Block{depth: b.depth + 1, up: b, N: b.N}
 	carry := make([]*Node, n) // the incoming gradient of each state value
+	parts := make([]*Node, n) // stands for one step of the gradient of a buffer, which may depend on w
 	var outs, seeds, wrt []*Node
 	for i, r := range results {
 		switch {
 		case !need[i]:
 		case stacked[i]:
+			seed := g.At(d[i], r.Ax[0], b.Count)
+			if _, constant := seed.Value(); !constant {
+				seed = g.param(back, seed.Dims, seed.DT)
+				parts[i] = seed
+			}
 			outs = append(outs, r.In[1])
-			seeds = append(seeds, g.At(d[i], r.Ax[0], b.Count))
+			seeds = append(seeds, seed)
 		default:
 			carry[i] = g.param(back, r.Dims, r.DT)
 			outs = append(outs, r)
@@ -477,6 +483,11 @@ func (t *tape) while(w *Node, d []*Node) {
 	loop.Remat, b.Back = b.Remat, true
 	c := &copier{g: g, w: w, to: loop, memo: map[*Node]*Node{}, within: map[*Node]bool{}}
 	c.memo[b.Count] = g.Bin("subtract", g.Int(b.N-1), loop.Count)
+	for i, seed := range parts {
+		if seed != nil {
+			c.memo[seed] = g.At(d[i], results[i].Ax[0], c.memo[b.Count])
+		}
+	}
 	var init []*Node
 	at := 0
 	for i := range params {

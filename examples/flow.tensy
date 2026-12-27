@@ -1,0 +1,132 @@
+# Flow matching: a network learns to carry a cloud of noise onto two spirals.
+# It predicts clean points, as in JiT (Li and He), https://arxiv.org/abs/2511.13720
+# Uses silu of stdlib.tensy and adam of muon.tensy.
+# Watch it with `tensy run flow.tensy`.
+
+index
+    c       : Class     # spiral
+    n                   # point
+    d                   # horizontal or vertical coordinate
+    k       : Channel   # hidden unit
+    f                   # frequency of the time
+    step                # step of the training
+    s                   # step from noise to data
+    row col : Position  # pixel of the film
+    rgb                 # red, green and blue
+
+type Flow
+    wx : [d k]float  # place
+    wt : [f k]float  # time
+    wc : [c k]float  # spiral
+    w1 : [k k']float
+    b1 : [k']float
+    w2 : [k k']float
+    b2 : [k']float
+    wo : [k' d]float
+
+# ---- random numbers ----
+
+# Numbers from 0 up to 1 that look random, one for every integer below 10^10.
+# Squares modulo a prime mix them, and 24 bits fit a float exactly.
+uniform(seed)
+    p = 2^31 - 1
+    a = (48271 * seed + 11) % p
+    b = (a * a + seed) % p
+    (b * b + a) % p // 2^7 / 2^24
+
+# Points of the plane around 0. A random angle and radius give both coordinates.
+cloud(seed) → [d ...]
+    radius = sqrt(-2 * log(1 - uniform(2 * seed)))
+    angle  = 2 * pi * uniform(2 * seed + 1)
+    0.5 * radius * [d: cos(angle), sin(angle)]
+
+# ---- model ----
+
+# The point of spiral c at a fraction u of its length.
+spiral(u[c ...]) → [c d ...]
+    r = 0.05 + 0.95 * u
+    a = for c. 3 * pi * r + pi * c
+    r * [d: cos(a), sin(a)]
+
+# Predicts the clean point that a noisy one at time t comes from. Time 0 is noise and 1 is data.
+clean(z[c d ...], t, p : Flow) → [c d ...]
+    wave = for f. cos(pi * f * t)
+    h    = sin(z *d p.wx + wave *f p.wt + p.wc)
+    h1   = h{k → k'} + silu(h *k p.w1 + p.b1)
+    h2   = h1 + silu(h1{k' → k} *k p.w2 + p.b2)
+    h2 *k' p.wo
+
+# Where to move from z, if the clean point is x and the time left is 1 - t.
+velocity(x, z, t)
+    left = 1 - t
+    (x - z) / (left if left > 0.05 else 0.05)
+
+flow_loss(p : Flow, x[c n d], noise[c n d], t[n])
+    z = t * x + (1 - t) * noise
+    mean{c n d} (velocity(x, z, t) - velocity(clean(z, t, p), z, t))^2
+
+fit(p : Flow) → [step]Flow
+    |step| = 4000
+    |n|    = 128
+    |c|    = 2
+    trained, m, v = scan step with p = p, m = 0, v = 0
+        seed      = for c n. n + |n| * (c + |c| * step)
+        x         = spiral(uniform(3 * seed))
+        t         = uniform(for n. 3 * |c| * |n| * step + 3 * n + 1)
+        g         = grad{p}(flow_loss)(p, x, cloud(seed + 10^9), t)
+        a, m', v' = adam(g, m, v)
+        p - 0.003 * (1 - step / |step|) * a, m', v'
+    trained
+
+# Weights to start from.
+start_flow() → Flow
+    |d|  = 2
+    |f|  = 8
+    |c|  = 2
+    |k|  = 128
+    |k'| = 128
+    w    = for k k'. sum{d} cloud(k + |k| * k' + 1000)
+    Flow(
+        wx = for d k. 12 * cloud(k)[d=d],
+        wt = for f k. cloud(k + |k| * (f + 1))[d=0],
+        wc = for c k. cloud(k + |k| * (c + 20))[d=0],
+        w1 = w / 12,
+        b1 = for k'. 0.0,
+        w2 = w{k k' → k' k} / 12,
+        b2 = for k'. 0.0,
+        wo = for k' d. 0.0
+    )
+
+# Follows the velocity from noise to data, and returns the points at every step.
+# Heun's method averages the velocities at both ends of a step.
+flow(z[c n d], p : Flow) → [s c n d]
+    |s| = 100
+    dt  = 1 / |s|
+    scan s with z = z
+        t  = s * dt
+        v  = velocity(clean(z, t, p), z, t)
+        z' = z + dt * v
+        v' = velocity(clean(z', t + dt, p), z', t + dt)
+        z' if s == |s| - 1 else z + dt * (v + v') / 2
+
+# Draws the points of both spirals as spots of orange and blue.
+spots(x[s c n d]) → [s row col rgb]
+    |row|  = 72
+    |col|  = 72
+    pixel  = 1.3 * for row col. [d: 2 * col / (|col| - 1) - 1, 1 - 2 * row / (|row| - 1)]
+    square = min{n} for s row col c n. sum{d} (pixel - x)^2
+    color  = [c rgb: [1, 0.5, 0], [0, 0.5, 1]]
+    max{c} for s row col rgb c. color * exp(-900 * square)
+
+main()
+    |c|  = 2
+    |n|  = 500
+    nets = fit(start_flow())
+    path = flow(cloud(for c n. n + |n| * c + 2 * 10^9), nets[step=3999])
+    # How far the points end from the nearest of 1000 on their spiral.
+    |i|  = 1000
+    arm  = spiral(for c i. i / |i|)
+    end  = path[s=99]
+    miss = mean{n} sqrt(min{i} for c n i. sum{d} (end - arm)^2)
+    film = spots(path)
+    miss, film

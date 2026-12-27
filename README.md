@@ -118,6 +118,51 @@ them. And a rule for a path that doesn't exist is an error, so renaming a functi
 can't silently switch off its settings. The details are in
 [paths and schedules](docs/grammar.md#paths) and [precision](docs/precision.md).
 
+## Turn noise into data
+
+Image generators like Stable Diffusion 3 start with pure noise and move it, step by
+step, until it is a picture. That is called flow matching. To learn it, mix each data
+point `x` with noise, and train a network to guess `x` from the mix.
+
+```tensy
+# Where to move from z, if the clean point is x and the time left is 1 - t.
+velocity(x, z, t)
+    left = 1 - t
+    (x - z) / (left if left > 0.05 else 0.05)
+
+flow_loss(p : Flow, x[c n d], noise[c n d], t[n])
+    z = t * x + (1 - t) * noise
+    mean{c n d} (velocity(x, z, t) - velocity(clean(z, t, p), z, t))^2
+```
+
+`clean` is the network. It knows which of two spirals `c` a point should end on. Every
+point `n` gets its own time, from 0 for noise to 1 for data. `t` has the axis `n`, so it
+lines up with the points. In PyTorch you'd write `t[None, :, None]`.
+
+Now start with fresh noise and follow the velocity.
+
+```tensy
+flow(z[c n d], p : Flow) → [s c n d]
+    |s| = 100
+    dt  = 1 / |s|
+    scan s with z = z
+        t  = s * dt
+        v  = velocity(clean(z, t, p), z, t)
+        z' = z + dt * v
+        v' = velocity(clean(z', t + dt, p), z', t + dt)
+        z' if s == |s| - 1 else z + dt * (v + v') / 2
+```
+
+Here `t` is one number for all points, and `clean` and `velocity` take that just as
+well. Each step averages the velocities at its two ends, which is Heun's method. `scan`
+keeps the points after every step, so you can watch them find their places.
+
+![A film in a terminal. A cloud of orange and blue points shrinks, starts to turn and becomes two thin spirals](docs/pictures/flow.svg)
+
+[The whole file](examples/flow.tensy) takes 1.9 seconds, compiling included. It trains
+for 4,000 steps, moves 1,000 points and draws the film. On average, the points end within
+0.015 of their spiral, which has a radius of 1.
+
 ## Write the energy, get the motion
 
 Three equal masses pull on each other. You write their energy, `grad` turns it
@@ -608,5 +653,8 @@ package to `pip install` yet. It's ready for you to play with and argue about.
   [U-Net](examples/unet.tensy), [mixture of experts](examples/moe.tensy),
   [diffusion](examples/diffusion.tensy), [a VAE](examples/vae.tensy) or
   [DQN](examples/dqn.tensy).
+- **Read something newer**, like [Muon](examples/muon.tensy), which trains the spiral
+  network in half of Adam's steps, [DeepSeek's sparse attention](examples/csa.tensy),
+  [Gated DeltaNet-2](examples/delta.tensy) or [LeJEPA](examples/lejepa.tensy).
 - **[Tell us what confused you](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md)**,
   or what you wanted to write and couldn't.
