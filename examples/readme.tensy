@@ -4,7 +4,6 @@
 index
     b     : Batch     # example in the batch
     t h w : Position  # time, row and column
-    s     : Position  # time that a query looks at
     c     : Channel   # channel of an image
     g     : Channel   # group of channels
     k     : Channel   # channel in a group
@@ -39,16 +38,20 @@ group_norm(x[b c h w])
 attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     z    = x *dim qkv
     q    = z[j=0]
-    k    = z[j=1]{t → s}
-    v    = z[j=2]{t → s}
-    mask = for t s. s ≤ t
-    a    = softmax{s}(q *d k / sqrt(|d|) if mask else -inf)
-    a *s v *{head d} out
+    k    = z[j=1]{t → t'}
+    v    = z[j=2]{t → t'}
+    mask = for t t'. t' ≤ t
+    a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)
+    a *t' v *{head d} out
 
-# Attend over time, then over space. Other indices pass through attn.
+# Attend over time, then over space. attn averages over the indices that only the keys and values have.
 video_block(x[b t h w d]) → [b t h w d]
-    y = x + attn(x, x{t → s}, x{t → s})
-    y + attn(y, y{h w → h' w'}, y{h w → h' w'})
+    # Every frame t looks at all frames t', one pixel at a time.
+    frames = x{t → t'}
+    y      = x + attn(x, frames, frames)
+    # Every pixel h w looks at all pixels h' w', one frame at a time.
+    pixels = y{h w → h' w'}
+    y + attn(y, pixels, pixels)
 
 # Clip each example's gradient to length 1 before averaging, as in private training.
 sq_err(w[d], x[d], y) = (x *d w - y)^2

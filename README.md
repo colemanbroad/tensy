@@ -137,20 +137,24 @@ Here it is in Tensy, weights included.
 attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     z    = x *dim qkv
     q    = z[j=0]
-    k    = z[j=1]{t → s}
-    v    = z[j=2]{t → s}
-    mask = for t s. s ≤ t
-    a    = softmax{s}(q *d k / sqrt(|d|) if mask else -inf)
-    a *s v *{head d} out
+    k    = z[j=1]{t → t'}
+    v    = z[j=2]{t → t'}
+    mask = for t t'. t' ≤ t
+    a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)
+    a *t' v *{head d} out
 ```
 
-Each query `t` scores every key `s`, and the mask hides the future. `|d|` is
-the length of `d`. Nothing gets transposed, because no axis has a position to be
-in. The batch `b` appears only in the signature. The heads come along on
-their own until the last line sums them away.
+`{t → t'}` gives the times of the keys and values a second name. So each time `t`
+can score every time `t'`, and the mask hides the future. `|d|` is the length of
+`d`. Nothing gets transposed, because no axis has a position to be in. The batch
+`b` appears only in the signature. The heads come along on their own until the last
+line sums them away.
 
-The [standard library](examples/stdlib.tensy) has a version that works along any
-axis. Here a video model attends over time, then over every pixel of a frame.
+**You choose what to attend over by renaming it.** The
+[standard library](examples/stdlib.tensy) has a general `attn(q, k, v)`, which
+compares queries with keys along their features `d`. Any other name that both share
+stays lined up. Where the keys have a name that the queries don't, each query looks
+at all of it. This video model uses that twice.
 
 ```tensy
 index
@@ -159,13 +163,22 @@ index
     d     : Channel   # feature
 
 video_block(x[b t h w d]) → [b t h w d]
-    y = x + attn(x, x{t → s}, x{t → s})
-    y + attn(y, y{h w → h' w'}, y{h w → h' w'})
+    # Every frame t looks at all frames t', one pixel at a time.
+    frames = x{t → t'}
+    y      = x + attn(x, frames, frames)
+    # Every pixel h w looks at all pixels h' w', one frame at a time.
+    pixels = y{h w → h' w'}
+    y + attn(y, pixels, pixels)
 ```
 
+`frames` is the same video, except that its time axis is called `t'`. That is the
+only name `x` doesn't have, so the first `attn` runs over time and `b`, `h` and `w`
+stay lined up. In `pixels` the new names are `h'` and `w'`, so the second one runs
+over the whole picture and `t` stays lined up.
+
 In PyTorch you'd reshape the other axes into the batch, attend, reshape back, and
-do it again for the next axis. Here the braces say which axes to attend over, and
-the rest pass through.
+do it again for the next axis. And if you can afford to let every pixel look at
+every pixel of every frame, that's one step with `x{t h w → t' h' w'}`.
 
 The `index` block says what the letters mean. Your editor shows it when you hover
 over a letter, or over a function or array that uses it. The compiler uses it too.
