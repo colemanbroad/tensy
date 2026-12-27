@@ -99,7 +99,7 @@ net: storage bf16; compute bf16; accumulate f32
 ```
 
 Run `tensy run --precision half.prec examples/spiral.tensy`, and the network still
-gets every point right. Its loss ends at 2.0e-5 instead of 1.8e-5. You can choose
+gets every point right. Its loss ends at 1.9e-5 instead of 1.7e-5. You can choose
 `bf16`, `f32` or `f64` for each path. Integer formats such as `int8` aren't there yet.
 
 **Scheduling.** Training [GPT-2](examples/gpt2.tensy) stores what every layer computed
@@ -111,7 +111,7 @@ gpt2/x: recompute
 ```
 
 With 8 layers, the loss and its gradients then need 22 MiB of working memory instead
-of 102, and take 9% longer. The gradients are the same to the last bit.
+of 102, and take 28% longer. The gradients are the same to the last bit.
 
 None of this touches the model, so you can keep several of these files and compare
 them. And a rule for a path that doesn't exist is an error, so renaming a function
@@ -578,14 +578,20 @@ To call a function many times without starting a process, `tensy hlo` writes
 
 ## Is it fast?
 
-XLA does the heavy lifting. Here is the loss with all its gradients, next to the
-fastest JAX version we wrote by hand.
+XLA does the heavy lifting. Here is the loss with all its gradients, next to JAX with
+its own convolutions.
 
 | Milliseconds, lower is better | Run, JAX | Run, Tensy | Compile, JAX | Compile, Tensy |
 |---|---:|---:|---:|---:|
-| GPT-2, 4 layers | **1.87** | 1.91 | 157 | **124** |
-| 1D U-Net | **1.63** | 1.73 | 216 | **185** |
-| 1D UNETR | **1.69** | 1.72 | 373 | **326** |
+| GPT-2, 4 layers | 1.76 | **1.68** | 160 | **141** |
+| 1D U-Net | 1.55 | **1.11** | **226** | 234 |
+| 1D UNETR | 1.64 | **1.54** | 402 | **360** |
+
+The U-Net gains the most, because its gradients are products of matrices here. A CPU
+does those faster than the convolutions that JAX asks for, although they need more
+working memory, 3.0 MiB instead of 2.2. If you tune JAX by hand in the same way, it
+wins again, with 1.02 ms for the U-Net and 1.48 ms for UNETR. In Tensy you write what
+a convolution means and leave that choice to the compiler.
 
 These are small models in `float32` on an Apple M5 Max CPU. We haven't
 measured GPUs yet. `just compare` repeats the measurements, and checks every

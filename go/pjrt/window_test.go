@@ -101,6 +101,44 @@ func TestConvolutions(t *testing.T) {
 	}
 }
 
+// Convolutions with short kernels and many channels, which a CPU does faster as
+// products of matrices, at least in the backward pass. They must agree with the
+// same program after adding zeros from an input to T, which hides them.
+func TestProducts(t *testing.T) {
+	const line = "(for p u. x[p=T] if 0 ≤ T < |p| else 0) *{u c} w[v=0]"
+	const image = "(for p q u v. x[p=T q=q + v - 1] if 0 ≤ T < |p| and 0 ≤ q + v - 1 < |q| else 0) *{u v c} w"
+	for _, c := range []struct {
+		body        string
+		c, d, convs int64 // convs counts those in the loss and one gradient
+	}{
+		{line, 48, 16, 0},
+		{line, 16, 16, 1},
+		{line, 16, 3, 2},
+		{image, 48, 16, 1},
+		{image, 3, 16, 2},
+	} {
+		for _, at := range []string{"p + u - 1", "p + 2 * u - 3", "p - u + 1", "p + u", "p + u - 2"} {
+			for _, grad := range []string{"x", "w"} {
+				program := func(at string) *Program {
+					src := "|u| = 3\n|v| = 3\nf(x[p q c], w[u v c d], y[p q d], z : [u]int)\n    r = " + strings.ReplaceAll(c.body, "T", "("+at+")") + "\n    sum{p q d} y * r^2\n"
+					return compiled(t, load(t, "", src), "f", compile.Options{Float: "f64", Grad: grad, Dims: map[string]int64{"p": 6, "q": 4, "c": c.c, "d": c.d}})
+				}
+				p, hidden := program(at), program(at+" + z")
+				in := random(p, nil, map[string][]float64{"z": {0, 0, 0}})
+				got, want := run(t, p, in), run(t, hidden, in)
+				for i := range got {
+					if !near(got[i], want[i]) {
+						t.Errorf("%s with T = %s, %d → %d channels: output %d of the gradient for %s is wrong", c.body, at, c.c, c.d, i, grad)
+					}
+				}
+				if n := strings.Count(p.MLIR, "stablehlo.convolution"); int64(n) != c.convs {
+					t.Errorf("%s with T = %s, %d → %d channels has %d convolutions, not %d", c.body, at, c.c, c.d, n, c.convs)
+				}
+			}
+		}
+	}
+}
+
 // Sums and maxima per node v of edges e, whose node is on one side of V. They
 // must compile to one scatter, and agree with the program that multiplies v by
 // an input 1, which hides it. Some edges point outside the nodes.

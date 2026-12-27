@@ -568,15 +568,19 @@ func (g *Graph) SliceAxis(x *Node, axis int, lo, hi int64) *Node {
 	return g.Slice(x, from, to, step)
 }
 
-// Pad adds lo and hi entries around each axis and gap entries between items.
+// Pad adds lo and hi entries around each axis and gap entries between items. Negative numbers take entries away.
 func (g *Graph) Pad(x *Node, v float64, lo, hi, gap []int64) *Node {
 	if x.Op == "transpose" {
 		back := inverse(x.Ax)
 		return g.Transpose(g.Pad(x.In[0], v, permute(lo, back), permute(hi, back), permute(gap, back)), x.Ax)
 	}
 	if x.Op == "pad" && slices.Max(append(gap, 0)) == 0 {
-		if w, _ := x.In[1].Value(); w == v {
-			_, by := x.padding(nil)
+		_, by := x.padding(nil)
+		cut := false // entries that x lacks do not come back
+		for i := range lo {
+			cut = cut || by[0][i] < 0 && lo[i] > 0 || by[1][i] < 0 && hi[i] > 0
+		}
+		if w, _ := x.In[1].Value(); w == v && !cut {
 			for i := range lo {
 				by[0][i] += lo[i]
 				by[1][i] += hi[i]
@@ -590,7 +594,7 @@ func (g *Graph) Pad(x *Node, v float64, lo, hi, gap []int64) *Node {
 		dims[i] = lo[i] + hi[i] + d + max(0, d-1)*gap[i]
 		n = append(n, lo[i], hi[i], gap[i])
 	}
-	if slices.Equal(dims, x.Dims) {
+	if slices.Equal(n, make([]int64, len(n))) { // lo = -1 and hi = 1 keep the length but move the entries
 		return x
 	}
 	return g.intern(&Node{Op: "pad", In: []*Node{x, g.Const(v, x.DT)}, Dims: dims, DT: x.DT, N: n})
@@ -754,7 +758,36 @@ func (g *Graph) Convolve(a, b *Node, c Conv) *Node {
 		dims = append(dims, n/c.Stride[i]+1)
 	}
 	dims = append(dims, b.Dims[k+1])
+	if k == 1 && c.short(b) && b.Dims[1] >= many*b.Dims[0] {
+		return g.product(a, b, c)
+	}
 	return g.intern(&Node{Op: "conv", In: []*Node{a, b}, Dims: dims, DT: a.DT, Conv: &c})
+}
+
+// many channels make a product of matrices faster than a convolution on a CPU. GPUs may differ.
+const many = 16
+
+// short reports whether product can replace a convolution. It copies a once per entry of the kernel.
+func (c Conv) short(b *Node) bool {
+	k := len(c.Stride)
+	return size(b.Dims[:k]) <= 9 && slices.Max(slices.Concat(c.Stride, c.DilA)) == 1 && slices.Min(slices.Concat(c.Lo, c.Hi)) >= 0
+}
+
+// product is a convolution as one product of matrices, with the entries under the kernel side by side.
+func (g *Graph) product(a, b *Node, c Conv) *Node {
+	k := len(c.Stride)
+	var under []*Node
+	for entry := range size(b.Dims[:k]) {
+		lo, hi := make([]int64, k+2), make([]int64, k+2)
+		for i := k - 1; i >= 0; i-- {
+			at := entry % b.Dims[i] * c.DilB[i]
+			lo[i+1], hi[i+1] = c.Lo[i]-at, c.Hi[i]+at+1-spread(b.Dims[i], c.DilB[i])
+			entry /= b.Dims[i]
+		}
+		under = append(under, g.Pad(a, 0, lo, hi, make([]int64, k+2)))
+	}
+	w := g.Reshape(b, []int64{size(b.Dims[:k+1]), b.Dims[k+1]})
+	return g.Dot(g.Concat(under, k+1), w, nil, nil, []int{k + 1}, []int{0}, a.DT)
 }
 
 // ---- indexing ----

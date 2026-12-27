@@ -86,8 +86,8 @@ def compare(example, loss, args, natives):
 
 def main():
     compare("gpt2", "gptloss", gpt2(), {"JAX": native_jax.gpt2_loss})
-    compare("unet", "unet_loss", unet(), {"JAX einsum": squared(native_jax.unet_einsum), "JAX conv": squared(native_jax.unet_lax)})
-    compare("unetr", "unetr_loss", unetr(), {"JAX einsum": squared(native_jax.unetr_einsum), "JAX conv": squared(native_jax.unetr_lax)})
+    compare("unet", "unet_loss", unet(), {"JAX einsum": squared(native_jax.unet_einsum), "JAX conv": squared(native_jax.unet_lax), "JAX tuned": squared(native_jax.unet_tuned)})
+    compare("unetr", "unetr_loss", unetr(), {"JAX einsum": squared(native_jax.unetr_einsum), "JAX conv": squared(native_jax.unetr_lax), "JAX tuned": squared(native_jax.unetr_tuned)})
 
 if __name__ == "__main__":
     main()

@@ -150,6 +150,15 @@ func TestPrograms(t *testing.T) {
 	}
 }
 
+// The weights come second in a product, so that the result keeps the order of the data.
+func TestProductOrder(t *testing.T) {
+	src := "f(x[a b c], w[c d], k) → [a b d] = (k * x * (1 + x)) *c w\n"
+	p := compiled(t, load(t, "", src), "f", compile.Options{Float: "f32", Dims: map[string]int64{"a": 2, "b": 3, "c": 4, "d": 5}})
+	if strings.Contains(p.MLIR, "stablehlo.transpose") {
+		t.Errorf("the result is transposed\n%s", p.MLIR)
+	}
+}
+
 // Probes, precision and layouts leave the results alone.
 func TestOptions(t *testing.T) {
 	files := load(t, "", "f(x[b i], w[i o])\n    h = x *i w\n    y = act(h)\n    fold i with s = 0\n        s + sum{b o} y^2\nact(h[...])\n    z = tanh(h)\n    z + 1\ng(x[b i]) = x * 2\n")

@@ -189,6 +189,13 @@ func (t *tape) rule(n, d *Node) {
 			lo[i], step[i] = n.N[3*i], n.N[3*i+2]+1
 			hi[i] = n.Dims[i] - n.N[3*i+1]
 		}
+		if slices.Min(n.N) < 0 && slices.Max(step) == 1 {
+			for i := range k {
+				lo[i], hi[i] = -lo[i], hi[i]-n.Dims[i]
+			}
+			t.give(in(0), g.Pad(d, 0, lo, hi, make([]int64, k)))
+			return
+		}
 		t.give(in(0), g.Slice(d, lo, hi, step))
 	case "concatenate":
 		at := int64(0)
@@ -274,6 +281,13 @@ func (t *tape) dot(n, d *Node) {
 func (t *tape) conv(n, d *Node) {
 	g, c := t.g, n.Conv
 	a, b, k := n.In[0], n.In[1], len(n.Conv.Stride)
+	if c.short(b) && min(b.Dims[k], b.Dims[k+1]) >= many {
+		x, w := g.Alias(a), g.Alias(b)
+		for i, p := range g.VJP([]*Node{g.product(x, w, *c)}, []*Node{d}, []*Node{x, w}) {
+			t.give(n.In[i], p)
+		}
+		return
+	}
 	space := seq(0, k)
 	pads := func(i int) (wideA, wideB, wideOut int64) {
 		return spread(a.Dims[i+1], c.DilA[i]), spread(b.Dims[i], c.DilB[i]), spread(n.Dims[i+1], c.Stride[i])

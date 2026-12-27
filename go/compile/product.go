@@ -199,6 +199,10 @@ func (s *scope) contract(at syntax.Pos, fs []*Val, over []string, dt string) *Va
 		}
 	}
 	if len(fs) == 2 {
+		// The axes of the first factor lead the result. If they are those of the weights, the data has to be transposed.
+		if len(fs[0].Axes) < len(fs[1].Axes) && !subset(fs[0].Axes, fs[1].Axes) {
+			slices.Reverse(fs)
+		}
 		return s.dot(at, fs[0], fs[1], over, dt)
 	}
 	return s.reduce("add", fs[0], over, dt)

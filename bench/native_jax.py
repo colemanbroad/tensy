@@ -7,6 +7,8 @@ hand-written JAX:
     array ops as Tensy (isolates pure translation overhead: vmap, transposes)
   - `unet_lax` / `unetr_lax` — JAX using `lax.conv_general_dilated` and
     `lax.reduce_window` (measures kernel-level headroom for conv/pool lowering)
+  - `unet_tuned` / `unetr_tuned` — JAX tuned for a CPU, with convolutions as
+    matrix products and pooling as a reshape
 """
 
 from __future__ import annotations
@@ -126,6 +128,14 @@ def _conv_lax(x, w):
     )
 
 
+## The same as _conv_lax, as one matrix product with the entries under the kernel side by side.
+def _conv_product(x, w):
+    u, p = w.shape[0], x.shape[1]
+    r = (u - 1) // 2
+    pad = jnp.pad(x, ((0, 0), (r, u - 1 - r), (0, 0)))
+    return jnp.concatenate([pad[:, i : i + p] for i in range(u)], axis=-1) @ w.reshape(-1, w.shape[2])
+
+
 def _maxpool_einsum(x):
     o = jnp.arange(x.shape[1] // 2)
     return jnp.max(x[:, 2 * o[:, None] + jnp.arange(2)[None, :], :], axis=2)
@@ -133,6 +143,11 @@ def _maxpool_einsum(x):
 
 def _maxpool_lax(x):
     return lax.reduce_window(x, -jnp.inf, lax.max, (1, 2, 1), (1, 2, 1), "VALID")
+
+
+## The same as _maxpool_lax.
+def _maxpool_reshape(x):
+    return jnp.max(x.reshape(x.shape[0], -1, 2, x.shape[2]), axis=2)
 
 
 def _upconv_einsum(x, w, bs=None):
@@ -175,6 +190,7 @@ def _make_unet(conv_fn, pool_fn, up_fn):
 
 unet_einsum = _make_unet(_conv_einsum, _maxpool_einsum, _upconv_einsum)
 unet_lax = _make_unet(_conv_lax, _maxpool_lax, _upconv_lax)
+unet_tuned = _make_unet(_conv_product, _maxpool_reshape, _upconv_lax)
 
 
 # ==================================================================== UNETR 1D
@@ -252,3 +268,4 @@ def _make_unetr(conv_fn, up_fn, patch_lax: bool):
 
 unetr_einsum = _make_unetr(_conv_einsum, _upconv_einsum, patch_lax=False)
 unetr_lax = _make_unetr(_conv_lax, _upconv_lax, patch_lax=True)
+unetr_tuned = _make_unetr(_conv_product, _upconv_lax, patch_lax=True)

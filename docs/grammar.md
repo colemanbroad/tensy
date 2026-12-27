@@ -398,7 +398,7 @@ out.wp:  layout dim pos
 `recompute` repeats the steps of a loop in the backward pass instead of storing
 their values. It covers every loop at or below its path, and the innermost rule
 wins. For the GPT-2 example with 8 layers, `gpt2/x: recompute` lowers the
-workspace from 102 to 22 MiB and takes 9% longer. `layout` orders the indices of
+workspace from 102 to 22 MiB and takes 28% longer. `layout` orders the indices of
 an output in memory. Pass the file with `--schedule`, which `tensy run` takes too.
 `tensy hlo --dump-schedule` prints the choices for a program.
 
