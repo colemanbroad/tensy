@@ -390,6 +390,12 @@ as in `|k| = n`. `w=weights.npz` fills the fields of a record `w`, and an
 `.npz` file without a name holds several inputs. `-o out.npz` before the files
 saves every result under its name, for NumPy or for the next run.
 
+A terminal shows a result as a picture if each of its last two indices has 16
+positions or more. The colors run from dark blue for the smallest number to
+yellow for the largest, and infinite numbers stay empty. If a third index of
+length 3 follows, it is red, green and blue, from 0 to 1. Conditions become dots.
+In a file or a pipe, numbers stay numbers unless you set `CLICOLOR_FORCE=1`.
+
 ## Syntax
 
 ```ebnf

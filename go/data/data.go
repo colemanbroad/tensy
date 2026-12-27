@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -262,28 +263,42 @@ func ends(n, most int64) (out []int64) {
 	return out
 }
 
-// String writes one matrix per position of the axes before the last two, with
-// conditions as a picture. A long axis shows its ends.
-func (a Array) String(axes []string) string {
+// String writes one matrix per position of the axes before the last two. Where both have at
+// least 16 entries, conditions become a picture, and with colors so do numbers. A last axis of
+// length 3 is then red, green and blue. Otherwise a long axis shows its ends.
+func (a Array) String(axes []string, screen Screen) string {
 	most, gap := int64(10), "  "
-	if a.DType == "i1" && len(a.Dims) > 0 {
+	condition := a.DType == "i1"
+	if condition && len(a.Dims) > 0 {
 		most, gap = 120, ""
 	}
 	cell := func(x float64) string {
 		switch {
 		case gap == "":
 			return map[bool]string{false: "·", true: "█"}[x != 0]
-		case a.DType == "i1":
+		case condition:
 			return strconv.FormatBool(x != 0)
 		case a.DType == "i64":
 			return strconv.FormatInt(int64(x), 10)
 		}
 		return strconv.FormatFloat(x, 'g', 5, 64)
 	}
-	dims := slices.Concat([]int64{1, 1}, a.Dims)
-	rows, cols, outer := dims[len(dims)-2], dims[len(dims)-1], a.Dims[:max(0, len(a.Dims)-2)]
+	parts, inner := int64(1), a.Dims
+	if n := len(inner); n > 2 && inner[n-1] == 3 && inner[n-2] >= 16 && inner[n-3] >= 16 && screen.Colors > 0 && !condition {
+		parts, inner = 3, inner[:n-1]
+	}
+	dims := slices.Concat([]int64{1, 1}, inner)
+	rows, cols, outer := dims[len(dims)-2], dims[len(dims)-1], inner[:max(0, len(inner)-2)]
+	drawn := rows >= 16 && cols >= 16 && (condition || screen.Colors > 0)
+	lo, hi := math.Inf(1), math.Inf(-1)
+	for _, x := range a.Data {
+		if finite(x) {
+			lo, hi = min(lo, x), max(hi, x)
+		}
+	}
+	size := rows * cols * parts
 	var out strings.Builder
-	for page := int64(0); page*rows*cols < int64(len(a.Data)); page++ {
+	for page := int64(0); page*size < int64(len(a.Data)); page++ {
 		if page == 10 {
 			out.WriteString("…\n")
 			break
@@ -295,7 +310,20 @@ func (a Array) String(axes []string) string {
 		if at != "" {
 			fmt.Fprintf(&out, "[%s]\n", at[1:])
 		}
-		data := a.Data[page*rows*cols:]
+		data := a.Data[page*size:]
+		if drawn {
+			switch p := (picture{rows, cols, parts, data}); {
+			case condition:
+				out.WriteString(p.fit(2 * int64(screen.Width)).dots())
+			case parts == 3:
+				p = p.fit(int64(screen.Width))
+				out.WriteString(p.blocks(screen, p.rgb))
+			default:
+				p = p.fit(int64(screen.Width))
+				out.WriteString(p.blocks(screen, func(r, c int64) color { return heat(p.at(r, c, 0), lo, hi) }) + screen.scale(lo, hi))
+			}
+			continue
+		}
 		across, width := ends(cols, most), map[int64]int{}
 		var lines [][]string
 		for _, r := range ends(rows, most) {

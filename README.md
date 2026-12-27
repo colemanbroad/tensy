@@ -55,33 +55,12 @@ the network, and `g`, `m` and `v` have the same fields. You write the update onc
 with no `tree_map` in sight.
 
 The rest of [the file](examples/spiral.tensy) makes two spirals of points and
-asks the network which one each spot belongs to.
+asks the network which one each spot belongs to. The bright dots are the points it
+learned from.
 
-```text
-$ tensy run examples/spiral.tensy
-accuracy 1
-map [row=18 col=36]
-····································
-····································
-····································
-··············███████···············
-··········█████████████·············
-·······███████████████████··········
-·····██████████····████████·········
-·····████████·······████████········
-····███████··········███████········
-█████████······████··███████········
-████████········██████████·······███
-████████·········████████·······████
-█████████··········████·········████
-███████████···················██████
-█████████████··············█████████
-██████████████████·····█████████████
-████████████████████████████████████
-████████████████████████████████████
-```
+![Two interleaved spirals of points in a terminal, with the regions that the network assigns to each](docs/pictures/spiral.svg)
 
-Compiling, 1,000 training steps and the picture take **0.12 seconds** on an
+Compiling, 1,000 training steps and the picture take **0.15 seconds** on an
 Apple M5 Max.
 
 **To watch the loss, ask for it by name.** `g/loss` is what `loss` returns in the
@@ -114,26 +93,10 @@ simulate(x[i d], v[i d], dt) → [t i d]
     path
 ```
 
-From just the right start, all three chase each other around a figure eight.
+From just the right start, all three chase each other around a figure eight. Each
+leaves a trail that fades.
 
-```text
-$ tensy run examples/motion.tensy
-orbit [row=13 col=56]
-························································
-·····█████████████····················█████████████·····
-···███···········████··············████··········████···
-··██················████········████················██··
-·██····················███····███····················██·
-██·······················██████·······················██
-██·························██·························██
-██·······················██████·······················██
-·██····················███····███····················██·
-··██················████········████················██··
-···███···········████··············████··········████···
-·····█████████████····················█████████████·····
-························································
-…
-```
+![Three comets, red, green and blue, on a figure eight in a terminal](docs/pictures/motion.svg)
 
 **Now run it backwards.** `throw` is another small simulation. It says where a
 ball is after two seconds of flight with air drag. How do you throw it to hit a
@@ -150,7 +113,7 @@ aim(target[d]) → [d]
 
 For a target on the ground 10 meters away, `aim` finds `[10.76, 14.39]`. That
 throw lands within a tenth of a millimeter. Compiling, the orbit and the aiming
-take 0.08 seconds together.
+take 0.09 seconds together.
 
 ## Attention without the reshaping
 
@@ -279,48 +242,33 @@ contribution of every triangle to one big sparse matrix. Here you write the
 energy of the triangles, and that's all.
 
 ```tensy
-neo_hookean(y[v d'], node : [e a]&v, basis_grad[e a d], area[e], mu, lam)
+neo_hookean(y[v d'], node : [e a]&v, basis_grad[e a d], mu, lam) → [e]
     f     = y[v=node] *a basis_grad
     det   = f[d'=0 d=0] * f[d'=1 d=1] - f[d'=0 d=1] * f[d'=1 d=0]
     norm2 = sum{d' d} f^2
-    area *e (mu / 2 * (norm2 - 2) - mu * log(det) + lam / 2 * log(det)^2)
+    mu / 2 * (norm2 - 2) - mu * log(det) + lam / 2 * log(det)^2
+
+stored(y[v d'], node : [e a]&v, basis_grad[e a d], area[e], mu, lam)
+    area *e neo_hookean(y, node, basis_grad, mu, lam)
 
 elasticity(x[v d], y[v d'], node : [e a]&v, mu, lam)
     area, basis_grad = triangle_geometry(x, node)
-    energy, g        = value_and_grad{y}(neo_hookean)(y, node, basis_grad, area, mu, lam)
+    energy, g        = value_and_grad{y}(stored)(y, node, basis_grad, area, mu, lam)
     energy, -g
 ```
 
 A mesh is a graph too. `node` lists the three corners `a` of every triangle `e`,
 and `y[v=node]` looks up where they are. `f` says how each triangle is
-stretched, and the last line of `neo_hookean` adds up the energy of rubber. The
-gradient goes back through the lookup and adds up the forces wherever triangles
-share a corner. That was the assembly.
+stretched, `neo_hookean` turns that into the energy of rubber, and `stored` adds
+it up. The gradient goes back through the lookup and adds up the forces wherever
+triangles share a corner. That was the assembly.
 
 Clamp one end of a rubber beam, let the forces move the other vertices until
-they rest, and it sags under its own weight.
+they rest, and it sags under its own weight. The colors show the strain.
 
-```text
-$ tensy run examples/elasticity.tensy examples/poisson.tensy
-··█·····························································
-··██████████████················································
-··█████████████████████·········································
-··██████████████████████████····································
-··███████████████████████████████·······························
-················██████████████████████··························
-······················████████████████████······················
-···························███████████████████··················
-·······························███████████████████··············
-····································█████████████████···········
-········································█████████████████·······
-············································█████████████████···
-················································███████████████·
-···················································███████████··
-·······················································██████···
-···························································█····
-```
+![A bent beam in a terminal, colored by strain, which is largest where it is clamped](docs/pictures/beam.svg)
 
-Those are 256 triangles and 8,000 steps in 0.13 seconds, compiling included. The
+Those are 256 triangles and 8,000 steps in 0.14 seconds, compiling included. The
 [Poisson solver](examples/poisson.tensy) works the same way with conjugate
 gradients. You can differentiate through the whole solve, say to find the heat
 source behind the temperatures you measured.
@@ -361,6 +309,27 @@ The compiler recognizes the pattern and hands XLA a single convolution. So you
 can change the definition without looking for the right argument. Read `x` at
 `h' + 2 * kh` and `w' + 2 * kw`, adjust the lengths, and the convolution is
 dilated.
+
+## Write it for one point
+
+The Mandelbrot set asks how long each point of the plane stays near zero when you
+square it and add it again and again. So write that loop for one point, and put
+`for y x.` in front.
+
+```tensy
+mandelbrot(cr[x], ci[y]) → [y x]int
+    |t| = 100
+    for y x.
+        zr, zi = scan t with zr = 0, zi = 0
+            gone = zr * zr + zi * zi > 4
+            zr if gone else zr * zr - zi * zi + cr, zi if gone else 2 * zr * zi + ci
+        sum{t} (zr * zr + zi * zi ≤ 4)
+```
+
+![The Mandelbrot set in a terminal](docs/pictures/mandel.svg)
+
+All of these pictures are plain text. `tensy run` draws any large enough result
+this way, in every terminal with colors and even over `ssh`.
 
 ## Shortest paths, which `einsum` can't do
 

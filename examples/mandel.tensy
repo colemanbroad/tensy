@@ -1,4 +1,5 @@
 # Counts how many steps each point of the complex plane stays within radius 2.
+# Draw it with `tensy run mandel.tensy`.
 
 index
     y x : Position  # row and column
@@ -12,3 +13,10 @@ mandelbrot(cr[x], ci[y]) → [y x]int
             gone = zr * zr + zi * zi > 4
             zr if gone else zr * zr - zi * zi + cr, zi if gone else 2 * zr * zi + ci
         sum{t} (zr * zr + zi * zi ≤ 4)
+
+main()
+    |y| = 54
+    |x| = 80
+    ci  = for y. (y - 26.5) / 22
+    cr  = for x. x / 27 - 2.2
+    mandelbrot(cr, ci)

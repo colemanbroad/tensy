@@ -2,10 +2,12 @@
 # Run it with `tensy run spiral.tensy`.
 
 index
-    c : Class    # spiral
-    n            # point of a spiral
-    d            # horizontal or vertical coordinate
-    h : Channel  # hidden unit
+    c       : Class     # spiral
+    n                   # point of a spiral
+    d                   # horizontal or vertical coordinate
+    h       : Channel   # hidden unit
+    row col : Position  # pixel of the drawing
+    rgb                 # red, green and blue
 
 type Net
     wa : [d h]float
@@ -58,11 +60,18 @@ start() → Net
     )
 
 main()
-    |row|    = 18
-    |col|    = 36
+    |row|    = 72
+    |col|    = 72
+    |rgb|    = 3
     x        = spirals()
     p        = train(start(), x)
     accuracy = mean{c n} for c. (net(x, p) > 0) == (c == 1)
     grid     = for row col d. 2 * col / |col| - 1 if d == 0 else 1 - 2 * row / |row|
-    map      = net(grid, p) > 0
+    # Orange or blue where the network is sure, and brighter at the points it has seen.
+    second   = 1 / (1 + exp(-net(grid, p)))
+    sure     = for row col c. second if c == 1 else 1 - second
+    distance = min{n} for row col c n. sum{d} (grid - x)^2
+    light    = 1 if distance < 0.0003 else 0.5 * sure
+    color    = for c rgb. 0.5 if rgb == 1 else rgb == 2 * c
+    map      = max{c} for row col rgb c. color * light
     accuracy, map

@@ -4,9 +4,12 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"golang.org/x/term"
 
 	"tensy/compile"
 	"tensy/data"
@@ -116,10 +119,11 @@ func run(args []string) {
 	}
 	var names []string
 	var arrays []data.Array
+	out := screen()
 	for i, l := range m.Outputs {
 		a := data.Array{Dims: l.Dims, Data: results[i], DType: l.DType}
 		names, arrays = append(names, title(main, l.Path)), append(arrays, a)
-		switch text := a.String(l.Axes); {
+		switch text := a.String(l.Axes, out); {
 		case len(m.Outputs) == 1:
 			fmt.Println(text)
 		case len(l.Dims) == 0:
@@ -137,6 +141,22 @@ func run(args []string) {
 			fatal(err)
 		}
 	}
+}
+
+// screen finds out what the terminal can show. A file or pipe gets numbers, unless CLICOLOR_FORCE is set.
+func screen() data.Screen {
+	width, _, err := term.GetSize(int(os.Stdout.Fd()))
+	switch b1, b2 := err == nil, os.Getenv("CLICOLOR_FORCE") != ""; {
+	case !b1 && !b2:
+		return data.Screen{Width: 120}
+	case b2 && !b1:
+		return data.Screen{Width: 120, Colors: 1 << 24}
+	case os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb":
+		return data.Screen{Width: width}
+	case os.Getenv("COLORTERM") == "":
+		return data.Screen{Width: width, Colors: 256}
+	}
+	return data.Screen{Width: width, Colors: 1 << 24}
 }
 
 func whole(name string, a data.Array) {

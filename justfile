@@ -65,6 +65,11 @@ shapes *files="examples/*.tensy":
 fmt:
     go -C go run ./cmd/tensy fmt --check --lint $(realpath examples/*.tensy)
 
+# Draw the README's pictures again
+[group('tools')]
+pictures:
+    python3 docs/pictures.py
+
 # ---- Editor & grammar ----
 
 # Regenerate the tree-sitter parser
