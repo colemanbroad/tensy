@@ -27,7 +27,7 @@ import (
 
 const usage = `tensy runs named-index tensor programs with XLA
 
-  tensy run     [-o OUT.npz] [--probe PATHS] FILE... [x=DATA...]    run the function main
+  tensy run     [-o OUT.npz] [--probe PATHS] [--schedule FILE] [--precision FILE] FILE... [x=DATA...]    run main
   tensy check   FILE...
   tensy shapes  FILE...
   tensy fmt     [-w | --check] [--lint] [--ascii] FILE...
@@ -116,17 +116,43 @@ func numbers(list string) map[string]int64 {
 	return out
 }
 
+// outside holds the flags that refer to a program by its paths: what to log, how to run it and how to round.
+type outside struct{ probe, schedule, precision *string }
+
+func newOutside(f *flag.FlagSet) outside {
+	return outside{f.String("probe", "", ""), f.String("schedule", "", ""), f.String("precision", "", "")}
+}
+
+func (x outside) add(o *compile.Options) {
+	o.Probes = probes(*x.probe)
+	parse := func(path string, use func(src string) error) {
+		if path == "" {
+			return
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			fatal(err)
+		}
+		if err := use(string(src)); err != nil {
+			fatal(fmt.Errorf("%s: %w", path, err))
+		}
+	}
+	parse(*x.schedule, func(src string) (err error) { o.Schedule, err = schedule.Parse(src); return })
+	parse(*x.precision, func(src string) (err error) { o.Precision, err = precision.Parse(src); return })
+}
+
 // job is one compilation described by flags.
 type job struct {
 	*flag.FlagSet
-	fn, grad, dims, shapes, static, probe, schedule, precision *string
-	f64, remat                                                 *bool
+	outside
+	fn, grad, dims, shapes, static *string
+	f64, remat                     *bool
 }
 
 func newJob(name string) *job {
 	f := flag.NewFlagSet(name, flag.ExitOnError)
-	return &job{f, f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""),
-		f.String("probe", "", ""), f.String("schedule", "", ""), f.String("precision", "", ""), f.Bool("f64", false, ""), f.Bool("remat", false, "")}
+	return &job{f, newOutside(f), f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""),
+		f.Bool("f64", false, ""), f.Bool("remat", false, "")}
 }
 
 func (j *job) options() compile.Options {
@@ -143,25 +169,7 @@ func (j *job) options() compile.Options {
 	if *j.f64 {
 		o.Float = "f64"
 	}
-	o.Probes = probes(*j.probe)
-	if *j.schedule != "" {
-		src, err := os.ReadFile(*j.schedule)
-		if err != nil {
-			fatal(err)
-		}
-		if o.Schedule, err = schedule.Parse(string(src)); err != nil {
-			fatal(err)
-		}
-	}
-	if *j.precision != "" {
-		src, err := os.ReadFile(*j.precision)
-		if err != nil {
-			fatal(err)
-		}
-		if o.Precision, err = precision.Parse(string(src)); err != nil {
-			fatal(fmt.Errorf("%s: %w", *j.precision, err))
-		}
-	}
+	j.outside.add(&o)
 	return o
 }
 

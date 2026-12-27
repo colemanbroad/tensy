@@ -63,12 +63,57 @@ learned from.
 Compiling, 1,000 training steps and the picture take **0.15 seconds** on an
 Apple M5 Max.
 
-**To watch the loss, ask for it by name.** `g/loss` is what `loss` returns in the
-line that computes `g`, and `[step=::10]` keeps every tenth step, like a slice in
-Python. The program has no logging code, and any variable of any function can be read
-this way.
+## Math, logging, scheduling and quantization are separate concerns
+
+A training script often does four jobs at once. The model fills up with `.item()`
+calls, `checkpoint(...)` wrappers and `autocast` blocks, so changing how it runs means
+editing what it computes. A Tensy program is only the math. The rest stays outside and
+points into the program by name.
+
+| Concern | You decide | Where | Changes the result? |
+|---|---|---|---|
+| **Math** | what to compute | the `.tensy` file | yes |
+| **Logging** | which values to look at | `--probe` | no |
+| **Scheduling** | what to store and what to compute again | `--schedule` | no |
+| **Quantization** | how many bits each value gets | `--precision` | yes, by rounding |
+
+All three point at a value by its path, the functions and variables that lead to it.
+The loss of the network above is `main/p/train/trained/g/loss`, and the end of a
+path is enough, so `g/loss` will do. The names in your math are the names in your
+logs.
+
+**Logging.** `g/loss` is what `loss` returns in the line that computes `g`, and
+`[step=::10]` keeps every tenth step, like a slice in Python. You can read any
+variable of any function this way.
 
 ![The loss of 100 steps as a falling curve in a terminal](docs/pictures/loss.svg)
+
+**Quantization.** Save this line as `half.prec`. It rounds everything in the network to
+16 bits, but still adds up in 32.
+
+```text
+net: storage bf16; compute bf16; accumulate f32
+```
+
+Run `tensy run --precision half.prec examples/spiral.tensy`, and the network still
+gets every point right. Its loss ends at 2.0e-5 instead of 1.8e-5. You can choose
+`bf16`, `f32` or `f64` for each path. Integer formats such as `int8` aren't there yet.
+
+**Scheduling.** Training [GPT-2](examples/gpt2.tensy) stores what every layer computed
+for the backward pass. With this line in the file you pass to `--schedule`, it computes
+the layers again instead.
+
+```text
+gpt2/x: recompute
+```
+
+With 8 layers, the loss and its gradients then need 22 MiB of working memory instead
+of 102, and take 9% longer. The gradients are the same to the last bit.
+
+None of this touches the model, so you can keep several of these files and compare
+them. And a rule for a path that doesn't exist is an error, so renaming a function
+can't silently switch off its settings. The details are in
+[paths and schedules](docs/grammar.md#paths) and [precision](docs/precision.md).
 
 ## Write the energy, get the motion
 

@@ -64,7 +64,7 @@ func fields(files []*syntax.File, path string, t *syntax.Type) (out []string) {
 // run compiles main for the shapes of its inputs, executes it and prints what it returns.
 func run(args []string) {
 	f := flag.NewFlagSet("run", flag.ExitOnError)
-	save, probe := f.String("o", "", ""), f.String("probe", "", "")
+	save, x := f.String("o", "", ""), newOutside(f)
 	f.Parse(args)
 	paths, named, in := inputs(f.Args())
 	files, _ := checked(paths)
@@ -79,7 +79,8 @@ func run(args []string) {
 	if main == nil {
 		fatal(fmt.Errorf("%s has no function main to run", strings.Join(paths, ", ")))
 	}
-	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}, Probes: probes(*probe)}
+	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}}
+	x.add(&o)
 	for _, p := range main.Params {
 		for _, path := range fields(files, p.ID, p.Type) {
 			a, ok := in[path]

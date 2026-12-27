@@ -27,7 +27,7 @@ The dot takes BF16 operands and produces an FP32 result. Binding that result
 to `h` rounds it to BF16. The final sum reads those rounded values into
 FP32. Widening them cannot recover the discarded bits.
 
-`tensy bind` accepts the same flag. In the REPL, paste the rules into
+`tensy run` and `tensy bind` accept the same flag. In the REPL, paste the rules into
 **Policies → Precision**.
 
 ## Inspecting a compiled run in the editor
