@@ -377,7 +377,7 @@ func (t *table) indices(f *syntax.File) {
 			if _, taken := t.sites[n.Pos]; taken || slices.Contains(reserved, n.ID) {
 				continue
 			}
-			if s := t.globals[t.report.Homes.Key(n)]; s != nil {
+			if s := t.globals[t.report.Homes.Key(n)]; s != nil && s.Kind == "type" { // the walker found the functions
 				t.mention(n.Pos, site{s, ""})
 				continue
 			}

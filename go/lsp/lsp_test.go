@@ -327,6 +327,25 @@ func TestLibrary(t *testing.T) {
 	}
 }
 
+// An index can have the name of a function, here one of the standard library, and stays an index everywhere.
+func TestIndexNamedLikeFunction(t *testing.T) {
+	text := "low(x[t d], down[d rank], up[rank d]) = x *d down *rank up\n\nrank(x[i]) = sum{i} x\n\norder(x[rank]) = rank{rank}(x)\n"
+	c := start(t, map[string]string{"a.tensy": text})
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Error(got)
+	}
+	for mark, want := range map[string]string{"down[d ra‸nk": "index rank", "*ra‸nk up": "index rank", "x[ra‸nk]": "index rank", "{ra‸nk}": "index rank", "= ra‸nk{": "rank(x[i]) → float"} {
+		if got := c.ask("hover", "a.tensy", text, mark); !strings.Contains(got, want) {
+			t.Errorf("%s gave %s", mark, got)
+		}
+	}
+	for mark, want := range map[string]int{"*ra‸nk up": 3, "{ra‸nk}": 2, "= ra‸nk{": 2} {
+		if got := c.ask("rename", "a.tensy", text, mark, object{"newName": "place"}); strings.Count(got, "newText") != want {
+			t.Errorf("renaming at %s should change %d places, not %s", mark, want, got)
+		}
+	}
+}
+
 // Each file of a folder can have a main with names of its own.
 func TestMains(t *testing.T) {
 	text := "main(x[i k])\n    y = sum{k} x\n    y\n"
