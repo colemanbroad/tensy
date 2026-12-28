@@ -499,3 +499,21 @@ func TestDocuments(t *testing.T) {
 		t.Errorf("found only %d documents", checked)
 	}
 }
+
+// A record's fields are reported where the type declares them, so hovering any mention shows their lengths.
+func TestInspectFields(t *testing.T) {
+	src := "type W\n    k : [i o]float\n    b : [o]float\nf(x[i], w : W) = x *i w.k + w.b\n"
+	o := Options{Dims: map[string]int64{"i": 3, "o": 5}, Inspection: &Inspection{}}
+	if _, err := Compile([]*syntax.File{syntax.Parse("t.tensy", src)}, "f", o); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, b := range o.Inspection.Bindings {
+		got[fmt.Sprintf("%s %d:%d", b.Name, b.Line, b.Col)] = fmt.Sprint(b.Context, b.Axes, b.Dims)
+	}
+	for at, want := range map[string]string{"k 2:4": "f/w.k[i o] [3 5]", "b 3:4": "f/w.b[o] [5]"} {
+		if got[at] != want {
+			t.Errorf("%s: got %q, want %q (all %v)", at, got[at], want, got)
+		}
+	}
+}

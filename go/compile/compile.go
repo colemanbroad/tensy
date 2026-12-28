@@ -593,4 +593,28 @@ func (s *scope) record(n syntax.Name, v *Val, storage bool) {
 		b.DType, b.Axes, b.Dims = v.Node.DT, names(v.Axes), v.Node.Dims
 	}
 	s.opts.Inspection.Bindings = append(s.opts.Inspection.Bindings, b)
+	s.fields(v, b, b.Context+"/"+b.Name)
+}
+
+// fields tells the editor about each field of a record, named by its path such as main/p.wd and placed where the type declares the field,
+// so that every mention of the field shows the lengths it had.
+func (s *scope) fields(v *Val, parent Binding, at string) {
+	r := s.records[v.Rec]
+	if r == nil {
+		return
+	}
+	for i, f := range r.Fields {
+		if i >= len(v.Items) || v.Items[i] == nil {
+			continue
+		}
+		x, b := v.Items[i], parent
+		b.Source, b.Name, b.Line, b.Col = f.File, f.ID, f.Line, f.Col
+		b.Context = at + "." + f.ID
+		b.DType, b.Axes, b.Dims = "", nil, nil
+		if x.Node != nil {
+			b.DType, b.Axes, b.Dims = x.Node.DT, names(x.Axes), x.Node.Dims
+		}
+		s.opts.Inspection.Bindings = append(s.opts.Inspection.Bindings, b)
+		s.fields(x, b, b.Context)
+	}
 }
