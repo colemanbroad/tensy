@@ -33,6 +33,7 @@ mix(x[a c ...], w[c d]) = x *c w
 `
 	for src, want := range map[string]string{
 		"f(x[b p]) = 2 * x":                                   "",
+		"f(x[b p]) = x{p[1:] → q}":                            "",
 		"f(x[b p]) = for b: norm{p}(x)":                       "",
 		"f(x[b p]) = norm{p}(x)":                              "",
 		"f(x[b p]) = norm{(b p)}(x)":                          "mean{i} in norm",

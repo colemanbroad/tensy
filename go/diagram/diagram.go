@@ -158,7 +158,11 @@ func (b *builder) expr(e syntax.Expr, hint string) string {
 	case *syntax.Rename:
 		var from, to []string
 		for _, it := range e.Items {
-			from, to = append(from, group(it.Old)), append(to, group(it.New))
+			old := group(it.Old)
+			if it.Slice {
+				old += "[…]"
+			}
+			from, to = append(from, old), append(to, group(it.New))
 		}
 		return add("{"+strings.Join(from, " ")+" → "+strings.Join(to, " ")+"}", "op", nil, one(e.X))
 	case *syntax.For:

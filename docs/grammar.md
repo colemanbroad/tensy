@@ -171,10 +171,23 @@ To take a tensor apart, select its entries, as in `x, y = p[d=0], p[d=1]`.
 | `x{(h w) → e}` | `h` and `w` joined into one index, with `w` moving fastest |
 | `x{e → (h w)}` | the reverse. All but one of the lengths must be known |
 | `x{i j → j i}` | several renames at once, paired by their order. This one swaps two names |
+| `x{t[5:10] → s}` | the entries 5 to 9 along `t`, along a new index `s` |
 
 Positions outside the range read the nearest entry. Mask them if you want
 another value there. It is an error if all the positions are known to be
 outside, or if the index is empty.
+
+A slice has fewer entries than `t`, so it needs a new name. Leave out an end to start
+at the first entry or stop after the last one, and count from the back with `|t|`:
+
+```tensy
+next_token(z[t word], text : [t]&word) = xent(z{t[:|t| - 1] → s}, text{t[1:] → s})
+```
+
+Both slices have `|t| - 1` entries, which the compiler checks. The ends are
+integers known when compiling, from 0 to `|t|`. A start that depends on data works
+with a selection such as `for s < 3: x[t=start + s]`. A step does too, as in
+`for s < |t| // 2: x[t=2 * s]`.
 
 ```tensy
 diagonal(m[i j]) = for i: m[j=i]

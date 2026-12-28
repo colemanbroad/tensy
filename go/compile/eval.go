@@ -725,16 +725,10 @@ func (s *scope) statement(st syntax.Stmt) {
 		}
 		if n < 0 && s.sample != nil {
 			s.never(st.Pos, n, "the length of '%s' is always negative", st.Index.ID)
-			n = s.sample.length(fmt.Sprint(n)) // made-up lengths can come in the wrong order
 		} else if n < 0 {
 			s.fail(st.Pos, "the length of '%s' would be %d", st.Index.ID, n)
 		}
-		if t := s.sample; t != nil && t.tracer != nil && v.from != nil {
-			if v.from.branches() {
-				n = t.length("-" + v.from.String()) // otherwise it looks like one of the branches
-			}
-			t.learn(n, v.from)
-		}
+		n = s.sample.follow(n, v.from)
 		if old, ok := s.sizes[st.Index.ID]; ok && old != n && !s.unify(old, n) {
 			s.clash(st.Pos, st.Index.ID, old, n)
 		}
@@ -1092,16 +1086,30 @@ func (s *scope) take(x *Val, targets []string, at []*Val) *Val {
 	return &Val{Node: s.g.Gather(src.Node, idx, len(batch)), Axes: slices.Concat(batch, free, rest), Index: x.Index}
 }
 
-// swap is x{old → new}, including joined x{(f g) → e} and split x{e → (f g)} indices.
+// swap is x{old → new}, including joined x{(f g) → e} and split x{e → (f g)} indices and slices x{p[5:10] → q}.
 func (s *scope) swap(e *syntax.Rename) *Val {
 	var from, to [][]string
+	var ends [][2]*Val
 	var gone []string
 	for _, it := range e.Items {
 		from, to = append(from, s.expand(it.Old)), append(to, s.expand(it.New))
 		s.ordered(it.Pos, from[len(from)-1])
 		s.ordered(it.Pos, to[len(to)-1])
-		gone = append(gone, from[len(from)-1]...)
-		if len(it.Old) == 1 && len(it.New) == 1 {
+		for _, a := range from[len(from)-1] {
+			if slices.Contains(gone, a) {
+				s.fail(it.Pos, "this takes index '%s' twice. Use x{%[1]s → a} and x{%[1]s → b} for two arrays", plain(a))
+			}
+			gone = append(gone, a)
+		}
+		ends = append(ends, [2]*Val{s.end(it.From), s.end(it.To)})
+		if it.Slice {
+			s.used(it.Pos, "{"+it.Old[0]+"[…] → "+it.New[0]+"}", slices.Concat(from[len(from)-1], to[len(to)-1])...)
+			for _, x := range [][]string{it.Old, it.New} {
+				if len(s.expand(x)) != 1 {
+					s.fail(it.Pos, "a slice needs one index, but '%s' stands for a group", x[0])
+				}
+			}
+		} else if len(it.Old) == 1 && len(it.New) == 1 {
 			for i, a := range from[len(from)-1] {
 				if new := to[len(to)-1]; i < len(new) {
 					s.rename(it.Pos, a, new[i])
@@ -1131,11 +1139,15 @@ func (s *scope) swap(e *syntax.Rename) *Val {
 	return s.select_(v.each(func(x *Val) *Val {
 		out := &Val{Node: x.Node, Axes: slices.Clone(x.Axes), Index: x.Index}
 		for i := range from {
-			if len(from[i]) == 1 && from[i][0] == x.Index && len(to[i]) == 1 {
+			// Positions along p stay positions along p in a slice.
+			if len(from[i]) == 1 && from[i][0] == x.Index && len(to[i]) == 1 && !e.Items[i].Slice {
 				out.Index = to[i][0]
 			}
 		}
 		for i := range from {
+			if e.Items[i].Slice {
+				s.slice(e.Items[i].Pos, out, from[i][0], ends[i][0], ends[i][1])
+			}
 			s.regroup(e.Items[i].Pos, out, from[i], to[i], i)
 		}
 		for i, a := range out.Axes {
@@ -1148,6 +1160,58 @@ func (s *scope) swap(e *syntax.Rename) *Val {
 		}
 		return out
 	}))
+}
+
+// end reads one end of a slice, or nil if it is left out.
+func (s *scope) end(e syntax.Expr) *Val {
+	if e == nil {
+		return nil
+	}
+	v := s.eval(e)
+	if v.Node == nil || v.Node.Op != "const" || v.Node.DT != "i64" {
+		s.fail(e.At(), "the ends of a slice must be integers known when compiling. Its start can depend on data in `for q < 3: x[p=start + q]`")
+	}
+	return v
+}
+
+// slice keeps the entries of an index from one position up to another.
+func (s *scope) slice(at syntax.Pos, x *Val, axis string, lo, hi *Val) {
+	i := slices.Index(x.Axes, axis)
+	if i < 0 {
+		return
+	}
+	n := x.Node.Dims[i]
+	all := s.sample.formula(n)
+	if lo == nil {
+		lo = &Val{Node: s.g.Int(0), from: number(0)}
+	}
+	if hi == nil {
+		hi = &Val{Node: s.g.Int(n), from: all}
+	} else if hi.from != nil && all != nil && !strings.Contains(hi.from.String(), all.String()) {
+		s.sample.law(build("≥", all, hi.from), true)
+	}
+	from, to, p := lo.Node.I, hi.Node.I, plain(axis)
+	for _, c := range []struct {
+		by   int64
+		text string
+	}{
+		{-from, "this slice starts at -%d. Count from the end with |" + p + "| - %[1]d"},
+		{-to, "this slice ends at -%d. Count from the end with |" + p + "| - %[1]d"},
+		{from - to, "this slice ends %d before it starts"},
+		{to - n, "this slice ends %d past the end of '" + p + "'"},
+	} {
+		if c.by > 0 && s.sample == nil {
+			s.fail(at, c.text, c.by)
+		} else if c.by > 0 {
+			s.never(at, c.by, c.text, c.by)
+		}
+	}
+	size := s.sample.follow(to-from, build("-", hi.from, lo.from))
+	if from < 0 || to > n || size != to-from { // made-up lengths
+		x.Node = s.resize(x.Node, i, size)
+	} else {
+		x.Node = s.g.SliceAxis(x.Node, i, from, to)
+	}
 }
 
 // regroup replaces the axes `from` by `to`, marked with \x00 so that swaps do not chain.

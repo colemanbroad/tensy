@@ -50,7 +50,7 @@ mae(w : MaeW, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok,
         vit3d.block(x, w.blocks[l'=l'])
 
     # Predict and score only the hidden patches, in the same order.
-    tail   = for masked: decoded[tok'=|seen| + masked]
+    tail   = decoded{tok'[|seen|:] → masked}
     pred   = layernorm(tail, w.gain, w.shift, 1e-5) *dim' w.head + w.out
     grid   = clean{vz vy vx → (gz pz) (gy py) (gx px)}
     target = grid{(gz gy gx) (ch pz py px) → tok v}

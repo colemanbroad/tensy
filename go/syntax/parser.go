@@ -539,13 +539,20 @@ func (p *parser) postfix() Expr {
 				if n := p.peek(); n.Text == "}" || n.Text == "=" {
 					p.fail(n, "a rename looks like x{old → new}, and a call like f{i}(x)")
 				}
-				r.Items = append(r.Items, Swap{Pos: p.peek().Pos, Old: p.group()})
+				it := Swap{Pos: p.peek().Pos, Old: p.group()}
+				if it.Slice = p.accept("["); it.Slice {
+					p.slice(&it)
+				}
+				r.Items = append(r.Items, it)
 			}
 			p.next()
 			n := 0
 			for ; !p.accept("}"); n++ {
+				at := p.peek()
 				if to := p.group(); n < len(r.Items) {
-					r.Items[n].New = to
+					if r.Items[n].New = to; r.Items[n].Slice && len(to) > 1 {
+						p.fail(at, "a slice gets one new name, as in x{p[5:10] → q}")
+					}
 				}
 			}
 			if n != len(r.Items) || n == 0 {
@@ -556,6 +563,20 @@ func (p *parser) postfix() Expr {
 			return x
 		}
 	}
+}
+
+// slice reads the ends of p[5:10], p[5:] or p[:10].
+func (p *parser) slice(it *Swap) {
+	if !p.is(":") {
+		it.From = p.expr()
+	}
+	if !p.accept(":") || len(it.Old) > 1 {
+		p.fail(p.peek(), "a slice looks like x{p[5:10] → q}, and one entry like x[p=5]")
+	}
+	if !p.is("]") {
+		it.To = p.expr()
+	}
+	p.expect("]")
 }
 
 // group reads i or (h w).

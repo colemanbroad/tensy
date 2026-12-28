@@ -558,9 +558,11 @@ the length is a multiple of 16.
 | `x - mu[None, :, None, None]` | `x - mu` |
 | `x[:, None] - x[None, :]` | `for i j: x - y`, where `y = x{i → j}` |
 | `emb[tokens]` | `emb[vocab=tokens]` |
+| `x[:, 5:10]` | `x{t[5:10] → s}` |
+| `cross_entropy(z[:, :-1].mT, y[:, 1:])` | `mean{b s} xent(z{t[:\|t\| - 1] → s}, y{t[1:] → s})` |
 | `x.view(B, T, H, C // H)` | `x{c → (h d)}` |
 | `F.one_hot(y, n)` | `for c: y == c` |
-| `lax.scan(step, x0, layers)` | `fold l with x = x0` |
+| `lax.scan(step, x0, layers)` | `fold l with x = x0:` |
 | `tree_map(lambda p, g: p - lr * g, params, grads)` | `params - lr * grads` |
 | `jax.grad(loss)(params, x)` | `grad{params}(loss)(params, x)` |
 | `vmap(grad(loss), (None, 0))(params, x)` | `for b: grad{params}(loss)(params, x)` |

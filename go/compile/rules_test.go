@@ -43,6 +43,11 @@ pairs(x[p ...]) → [q j ...]
 		"f(x[p]) = double{q → s}(double(x))":                                   "f(x[p]) → [s]float where |s| = 4 * |p|",
 		"f(x[p]) = pool{q → s}(double(x))":                                     "f(x[p]) → [s]float where |s| = |p|",
 		"f(x[p]) = pairs(x)":                                                   "f(x[p]) → [q j]float where |p| = 2 * |q| and |j| = 2",
+		"f(x[p]) = x{p[2:5] → q}":                                              "f(x[p]) → [q]float where |q| = 3 and |p| ≥ 5",
+		"f(x[p]) = x{p[1:] → q} - x{p[:|p| - 1] → q}":                          "f(x[p]) → [q]float where |q| = |p| - 1",
+		"f(x[p], y[q]) = x{p[:|q|] → q} + y":                                   "f(x[p], y[q]) → [q]float where |p| ≥ |q|",
+		"f(x[t], y[s], z[m]) = x{t[|s|:] → m} * z + sum{s} y":                  "f(x[t], y[s], z[m]) → [m]float where |m| = |t| - |s|",
+		"f(x[t], n : int) = pool(x{t[n:] → p})":                                "f(x[t], n : int) → [q]float where |q| = (|t| - n) // 2",
 		"f(x[p], w[r]) = x{p → (q r)}":                                         "f(x[p], w[r]) → [r q]float where |p| = |q| * |r|",
 		"f(x[p])\n    |j| = 3\n    x{p → (q j)}":                               "f(x[p]) → [q j]float where |p| = 3 * |q| and |j| = 3",
 		// lengths that must divide, although no index of the result shows it

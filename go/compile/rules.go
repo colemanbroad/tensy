@@ -297,6 +297,23 @@ func (t *sampler) learn(n int64, f *formula) {
 	}
 }
 
+// follow is a length that follows from others. Made-up lengths can come in the wrong order, which would make it negative.
+func (t *sampler) follow(n int64, f *formula) int64 {
+	if t == nil {
+		return n
+	}
+	if n < 0 {
+		n = t.length(fmt.Sprint(n))
+	}
+	if t.tracer != nil && f != nil {
+		if f.branches() {
+			n = t.length("-" + f.String()) // otherwise it looks like one of the branches
+		}
+		t.learn(n, f)
+	}
+	return n
+}
+
 // law notes what has to hold.
 func (t *sampler) law(f *formula, stated bool) {
 	if t == nil || t.tracer == nil || f == nil || f.isNumber() {
@@ -385,11 +402,19 @@ func rules(files []*syntax.File, f *syntax.Func, rounds ...*sampler) (out []*for
 		}
 		return n
 	}
-	agree := func(f *formula, want func(*sampler) int64) bool {
+	// agree tells whether a formula has the wanted value in both earlier rounds.
+	agree := func(f *formula, want func(*sampler) (int64, bool)) bool {
 		return !slices.ContainsFunc(rounds, func(t *sampler) bool {
-			n, ok := f.value(t.numbers())
-			return !ok || n != want(t)
+			a, ok1 := f.value(t.numbers())
+			b, ok2 := want(t)
+			return !ok1 || !ok2 || actual(t, a) != actual(t, b)
 		})
+	}
+	holds := func(f *formula) bool {
+		if f.op == "=" {
+			return agree(f.parts[0], func(t *sampler) (int64, bool) { return f.parts[1].value(t.numbers()) })
+		}
+		return agree(f, func(*sampler) (int64, bool) { return 1, true })
 	}
 	for _, axis := range t.order {
 		name := named("|" + axis + "|")
@@ -400,14 +425,14 @@ func rules(files []*syntax.File, f *syntax.Func, rounds ...*sampler) (out []*for
 			continue
 		}
 		if at := slices.IndexFunc(all, func(f *formula) bool {
-			return agree(f, func(t *sampler) int64 { return actual(t, t.result[axis]) })
+			return agree(f, func(t *sampler) (int64, bool) { return t.result[axis], true })
 		}); at >= 0 {
 			out = append(out, build("=", name, all[at]))
 		}
 	}
 	own = len(out)
 	for _, f := range divisors(t.laws) {
-		b1 := t.stated[f.String()] || agree(f, func(*sampler) int64 { return 1 })
+		b1 := t.stated[f.String()] || holds(f)
 		if b1 && !contains(out, f) {
 			out = append(out, f)
 		}

@@ -152,7 +152,7 @@ module.exports = grammar({
       field('arguments', $.arguments),
     ),
 
-    index_list: $ => seq(token.immediate('{'), repeat($._name_or_group), optional(seq(arrow, repeat($._name_or_group))), '}'),
+    index_list: $ => seq(token.immediate('{'), repeat(choice($._name_or_group, $.slice)), optional(seq(arrow, repeat($._name_or_group))), '}'),
 
     // grad{w}(loss)(w, x)
     gradient: $ => prec(PREC.POSTFIX, seq(
@@ -170,7 +170,10 @@ module.exports = grammar({
     selection: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), '[', repeat1(seq($.select, optional(','))), ']')),
     select: $ => seq($._index, '=', field('position', $._expression)),
 
-    // x{old → new}, x{(f g) → e} and x{e → (f g)}
+    // p[5:10] in x{p[5:10] → q}
+    slice: $ => seq($._index, '[', optional(field('from', $._expression)), ':', optional(field('to', $._expression)), ']'),
+
+    // x{old → new}, x{(f g) → e}, x{e → (f g)} and x{p[5:10] → q}
     rename: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), field('indices', $.index_list))),
 
     member: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), '.', field('name', $.identifier))),

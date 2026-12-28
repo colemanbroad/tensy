@@ -361,6 +361,23 @@ func TestIndexNamedLikeFunction(t *testing.T) {
 	}
 }
 
+// The ends of a slice are expressions, and its indices are names like all others.
+func TestSlices(t *testing.T) {
+	text := "cut(x[p], start : int) = x{p[start:|p| - 1] → q}\n"
+	c := start(t, nil)
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Error(got)
+	}
+	for mark, want := range map[string]int{"[sta‸rt": 2, "|‸p|": 3, "→ ‸q": 1} {
+		if got := c.ask("rename", "a.tensy", text, mark, object{"newName": "r"}); strings.Count(got, "newText") != want {
+			t.Errorf("renaming at %s should change %d places, not %s", mark, want, got)
+		}
+	}
+	if got := c.ask("hover", "a.tensy", text, "→ ‸q"); !strings.Contains(got, "`{p[…] → q}`") {
+		t.Error(got)
+	}
+}
+
 // Each file of a folder can have a main with names of its own.
 func TestMains(t *testing.T) {
 	text := "main(x[i k])\n    y = sum{k} x\n    y\n"

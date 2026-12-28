@@ -124,7 +124,7 @@ type (
 		Index string
 		X     Expr
 	}
-	// Rename is x{old → new}, x{(f g) → e} or x{e → (f g)}.
+	// Rename is x{old → new}, x{(f g) → e}, x{e → (f g)} or x{p[5:10] → q}.
 	Rename struct {
 		Pos
 		X     Expr
@@ -133,6 +133,8 @@ type (
 	Swap struct {
 		Pos
 		Old, New []string
+		Slice    bool
+		From, To Expr // of a slice, or nil
 	}
 	Field struct {
 		Pos

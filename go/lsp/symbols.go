@@ -267,6 +267,13 @@ func (w walker) expr(e syntax.Expr) {
 		}
 	case *syntax.Rename:
 		w.expr(e.X)
+		for _, it := range e.Items {
+			for _, end := range []syntax.Expr{it.From, it.To} {
+				if end != nil {
+					w.expr(end)
+				}
+			}
+		}
 	case *syntax.Field:
 		w.expr(e.X)
 		typ := w.report.Exprs[e.X]
