@@ -673,7 +673,8 @@ and less accurate. In Tensy you [turn that on by path](docs/precision.md#f32-on-
 ## Where to next
 
 Tensy is a research project. The syntax still changes, and there are no
-prebuilt downloads yet. It's ready for you to play with and argue about.
+prebuilt downloads yet. It's ready for you to play with and argue about, under the
+[MIT license](LICENSE).
 
 - **[Take the short tour](docs/tour.md)** to go from triangles to attention.
 - **[Read the whole language](docs/grammar.md)**. It fits on a few screens.
