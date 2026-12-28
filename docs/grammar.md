@@ -291,18 +291,19 @@ positions and `c` for channels.
 type FeatureMap
     data : [p c]float
 
-unetr_up(x : [b]FeatureMap, skip : [b]FeatureMap, w : UnetrUpW) → [b]FeatureMap
+unetr_up(x : FeatureMap, skip : FeatureMap, w : UnetrUpW) → FeatureMap
     fine = upconv(x.data, w.wt)
     both = concat{→ join}(fine, skip.data{p c → p' c"})
-    FeatureMap(data=resp{b p' join → b p c}(both, w.k))
+    FeatureMap(data=resp{p' join → p c}(both, w.k))
 ```
 
 The call `y3 = unetr_up(y4, skip3, w.u4)` tells you which skip the decoder
-uses. The two maps share the batch index `b`. Each has its own `p` and `c`,
-so `y4` can have 32 positions while `skip3` has 64.
+uses. Each map has its own `p` and `c`, so `y4` can have 32 positions while
+`skip3` has 64. No function mentions a batch, since the network treats each
+example on its own. The loss runs it with `for b. unetr(x, w)`.
 
 Keep the renames where the tensors meet. Here `upconv` doubles the resolution,
-giving `fine` the indices `[b p' c']`. Naming the skip's positions `p'` requires
+giving `fine` the indices `[p' c']`. Naming the skip's positions `p'` requires
 the two maps to have the same number of positions. Naming its channels `c"`
 keeps them separate from `c'` until `concat` joins them. The next stage gets
 a fresh map with the familiar names `p` and `c`.
