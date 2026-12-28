@@ -1,11 +1,11 @@
 # One JEM2 update. st counts completed updates.
 # Uses stdlib.tensy, vit3d.tensy, jem.tensy and jem2.tensy.
 type JemState
-    w m v : JemW
-    tw    : TeachW
+    w m v : jem.JemW
+    tw    : jem.TeachW
     st    : int
 
-jeminit(w : JemW)
+jeminit(w : jem.JemW)
     JemState(w=w, m=0 * w, v=0 * w, tw=w.core, st=0)
 
 beta1 = 0.9
@@ -17,11 +17,11 @@ adamw_update(p, m, v, step, rate, decay)
     vh = v / (1 - beta2^step)
     p - rate * (mh / (sqrt(vh) + 1e-8) + decay * p)
 
-jemtrain(s : JemState, d : JemIn, rate)
-    loss, g = value_and_grad{w}(jem2)(s.w, s.tw, d, s.st)
+jemtrain(s : JemState, d : jem.JemIn, rate)
+    loss, g = value_and_grad{w}(jem2.jem2)(s.w, s.tw, d, s.st)
     step    = s.st + 1
     m       = ema(s.m, g, beta1)
     v       = ema(s.v, g^2, beta2)
     w       = adamw_update(s.w, m, v, step, rate, 0.04)
-    tw      = jem_ema(s.tw, w.core)
+    tw      = jem.jem_ema(s.tw, w.core)
     loss, JemState(w=w, m=m, v=v, tw=tw, st=step)

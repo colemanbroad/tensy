@@ -61,7 +61,7 @@ type SHeadW
 
 # Encoder, register tokens, and one head per target layer.
 type TeachW
-    enc : EncW
+    enc : vit3d.EncW
     rg  : [reg dim]float  # learned register tokens
     hd  : [tgt]HeadW
 
@@ -106,19 +106,19 @@ shead(x[dim ...], p : SHeadW) = affine(headmlp(x, p.mlp), p.w3, p.b3)
 layerat(ix : int, x[l ...]) = x[l=ix - 1] if 0 < ix ≤ |l| else 0
 
 # Patch tokens of the teacher view, before position embedding.
-tembed(d : JemIn, tw : TeachW) = patchembed(d.vt, tw.enc.wp, tw.enc.bp)
+tembed(d : JemIn, tw : TeachW) = vit3d.patchembed(d.vt, tw.enc.wp, tw.enc.bp)
 
 # Residual stream of the teacher after each block.
 tstream(d : JemIn, tw : TeachW)
     te  = tembed(d, tw)
-    pos = for gz gy gx: sincos{→ dim}(gz, gy, gx)
-    residreg{(gz gy gx) dim reg}(te + pos, tw.enc, tw.rg)
+    pos = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
+    vit3d.residreg{(gz gy gx) dim reg}(te + pos, tw.enc, tw.rg)
 
 # The same for the student, with masked tokens replaced by w.mt.
 sstream(d : JemIn, w : JemW)
-    se  = patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
-    pos = for gz gy gx: sincos{→ dim}(gz, gy, gx)
-    residreg{(gz gy gx) dim reg}((w.mt if d.ms else se) + pos, w.core.enc, w.core.rg)
+    se  = vit3d.patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
+    pos = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
+    vit3d.residreg{(gz gy gx) dim reg}((w.mt if d.ms else se) + pos, w.core.enc, w.core.rg)
 
 # Where each student token sits in the teacher view, per axis.
 dz(d : JemIn) = for gz: gz + d.so.z - d.t_o.z

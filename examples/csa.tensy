@@ -81,7 +81,7 @@ main()
     same  = for m c: 1.0 if m == c else 0
     plain = Pack(kv=for j: j * same, gate=for j: 0 * same, bias=for j u c: 0.0)
     p     = SparseW(pack=plain, find=plain, kv=same, q=for h: same, fq=for g: same, fw=for m g: 1.0, out=for h: same{m c → c m})
-    topic = for t: floor(3 * uniform(t // 8 + 11))
+    topic = for t: floor(3 * flow.uniform(t // 8 + 11))
     x     = for t m: 1.0 if topic == m else 0
     error = max{t m} abs(csa(x, p, 4, 4) - csa_dense(x, p, 4, 4))
 

@@ -78,3 +78,10 @@ swap(x, y) = GptW(ga=y, we=inf)
 #            ^ type
 #                 ^ variable.other.member
 #                          ^ constant.builtin
+
+step(p : spiral.Net) = spiral.Net(wa=muon.adam(p.wa))
+#        ^ namespace
+#               ^ type
+#                             ^ type
+#                                    ^ namespace
+#                                         ^ function.call

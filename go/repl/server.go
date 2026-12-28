@@ -109,7 +109,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) parse(code string) ([]*syntax.File, *compile.Report) {
-	files := syntax.WithLibrary([]*syntax.File{syntax.Parse(page, code)})
+	files := syntax.Complete([]*syntax.File{syntax.Parse(page, code)}, examples.Files.ReadFile)
 	return files, compile.Check(files)
 }
 

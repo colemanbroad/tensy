@@ -65,7 +65,7 @@ main()
     |t|   = 48
     |v|   = |t|
     |k|   = 3
-    topic = for t: floor(3 * uniform(t // 3 + 90))
+    topic = for t: floor(3 * flow.uniform(t // 3 + 90))
     key   = for t k: 1.0 if topic == k else 0
     value = for t v: 1.0 if t == v else 0
     erase = for t: [k: 0, 0.25, 1]

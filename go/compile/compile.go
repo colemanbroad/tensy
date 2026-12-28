@@ -20,7 +20,7 @@ type Compiler struct {
 	g         *graph.Graph
 	homes     syntax.Homes
 	funcs     map[string]*syntax.Func
-	records   map[string]*syntax.Record
+	records   map[string]*syntax.Record // by Key, as funcs
 	files     map[string]*syntax.File
 	constants map[string]*scope
 	prec      *precision.Resolver
@@ -99,7 +99,7 @@ func newCompiler(files []*syntax.File) *Compiler {
 			c.funcs[c.homes.Key(fn.Name)] = fn
 		}
 		for _, r := range f.Records {
-			c.records[r.ID] = r
+			c.records[c.homes.Key(r.Name)] = r
 		}
 	}
 	return c
@@ -317,7 +317,7 @@ func (v *Val) paths(at string, visit func(string, *Val)) {
 		return
 	}
 	for i, x := range v.Items {
-		if v.Rec != "" {
+		if v.Rec != nil {
 			x.paths(at+"."+v.Keys[i], visit)
 		} else {
 			x.paths(fmt.Sprintf("%s_%d", at, i), visit)
@@ -360,8 +360,8 @@ func (s *scope) leaf(path, home string, t *syntax.Type, axes []string, dims []in
 	if t.Rest && s.sample != nil {
 		axes, dims = append(axes, "…extra"), append(dims, s.sample.length("…extra"))
 	}
-	if r := s.records[t.Elem]; r != nil {
-		out := &Val{Rec: r.ID}
+	if r := s.typeOf(t); r != nil {
+		out := &Val{Rec: r}
 		for _, f := range r.Fields {
 			out.Keys = append(out.Keys, f.ID)
 			out.Items = append(out.Items, s.leaf(path+"."+f.ID, path, f.Type, axes, dims, depth+1))
@@ -633,7 +633,7 @@ func (f *found) twice(old *found, path string) *syntax.Error {
 // record tells the editor about a binding.
 func (s *scope) record(n syntax.Name, v *Val, storage bool) {
 	if s.report != nil && len(s.calls) <= 1 {
-		s.report.Types[n.Pos] = v.String()
+		s.report.Types[n.Pos] = v.in(n.File)
 	}
 	if s.opts.Inspection == nil || s.fn == nil {
 		return
@@ -649,11 +649,10 @@ func (s *scope) record(n syntax.Name, v *Val, storage bool) {
 // fields tells the editor about each field of a record, named by its path such as main/p.wd and placed where the type declares the field,
 // so that every mention of the field shows the lengths it had.
 func (s *scope) fields(v *Val, parent Binding, at string) {
-	r := s.records[v.Rec]
-	if r == nil {
+	if v.Rec == nil {
 		return
 	}
-	for i, f := range r.Fields {
+	for i, f := range v.Rec.Fields {
 		if i >= len(v.Items) || v.Items[i] == nil {
 			continue
 		}

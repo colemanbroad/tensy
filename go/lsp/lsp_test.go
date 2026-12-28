@@ -56,6 +56,9 @@ func TestRenameEverything(t *testing.T) {
 	slices.SortFunc(at, func(a, b syntax.Pos) int { return b.Col - a.Col }) // right to left
 	for _, p := range at {
 		s := tab.sites[p].Symbol
+		if s.Kind == "file" {
+			continue
+		}
 		if fresh[s] == "" {
 			name(s)
 		}
@@ -209,15 +212,15 @@ square(x[i]) = sum{i} x^2
 const app = `|j| = 3
 eps = 0.5
 
-loss(x : [n i]float, w : Layer, t : [n]&o)
-    y = dense(x, w)
+loss(x : [n i]float, w : lib.Layer, t : [n]&o)
+    y = lib.dense(x, w)
     v = y + eps
     z = for n: v[o=t]
     acc = fold i with s = 0:
         s + sum{n} z *n x
     acc + sum{j} for j: j * eps
 
-size(w : Layer) = square(w.b)
+size(w : lib.Layer) = lib.square(w.b)
 `
 
 func TestEditor(t *testing.T) {
@@ -231,7 +234,12 @@ func TestEditor(t *testing.T) {
 	}{
 		{"hover", "de‸nse(x, w)", []string{"dense(x : [i ...]float, w : Layer) → [o ...]float", "# here: [", "Apply one layer."}},
 		{"hover", "sq‸uare(w.b)", []string{"# here: square{o} → float"}},
-		{"hover", "w : La‸yer", []string{"type Layer", "k : [i o]float", "Weights of one layer."}},
+		{"hover", "w : lib.La‸yer", []string{"type Layer", "k : [i o]float", "Weights of one layer."}},
+		{"hover", "li‸b.dense", []string{"# lib.tensy", "Weights of one layer."}},
+		{"hover", "l‸ib.Layer, t", []string{"# lib.tensy"}},
+		{"definition", "li‸b.dense", []string{"lib.tensy", `"line":0`}},
+		{"definition", "w : lib.La‸yer", []string{"lib.tensy", `"line":1`}},
+		{"rename", "li‸b.dense", []string{"rename the file lib.tensy itself"}},
 		{"hover", "‸v[o=t]", []string{"v : [o]float", "local of `loss`"}},
 		{"hover", "v[‸o=t]", []string{"index o", "First used on line 4."}},
 		{"hover", "sum{‸n} z", []string{"Index of `x : [n i]float`"}},
@@ -272,7 +280,14 @@ func TestFieldsAndRename(t *testing.T) {
 	if got := c.ask("rename", "lib.tensy", lib, "den‸se(", object{"newName": "linear"}); strings.Count(got, "newText") != 2 || !strings.Contains(got, "app.tensy") {
 		t.Error(got)
 	}
-	for to, want := range map[string]string{"loss": "already used at", "sum": "cannot be a name", "2x": "cannot be a name", "eps": "already used at"} {
+	// Its name can be that of a function in another file.
+	if got := c.ask("rename", "lib.tensy", lib, "den‸se(", object{"newName": "loss"}); strings.Count(got, "newText") != 2 {
+		t.Error(got)
+	}
+	if got := c.ask("rename", "lib.tensy", lib, "type La‸yer", object{"newName": "Weights"}); strings.Count(got, "newText") != 4 {
+		t.Errorf("Layer has four mentions, not %s", got)
+	}
+	for to, want := range map[string]string{"square": "already used at", "sum": "cannot be a name", "2x": "cannot be a name"} {
 		if got := c.ask("rename", "lib.tensy", lib, "den‸se(", object{"newName": to}); !strings.Contains(got, want) {
 			t.Errorf("renaming to %s gave %s", to, got)
 		}
@@ -449,8 +464,10 @@ func TestComplete(t *testing.T) {
 		{"    q = x *", "x *‸", []string{`"n"`, `"i"`, `"j"`}, []string{`"dense"`}},
 		{"    q = sum{", "sum{‸", []string{`"n"`}, []string{`"y"`}},
 		{"    q = x[n=", "x[n=‸", []string{`"y"`, `"eps"`}, nil},
-		{"    q = de", "q = de‸", []string{`"dense"`, `"y"`, `"eps"`, `"sum"`, `"exp"`, `"for"`, `"Layer"`}, nil},
-		{"g(x : ", "g(x : ‸", []string{`"float"`, `"Layer"`}, []string{`"dense"`}},
+		{"    q = de", "q = de‸", []string{`"size"`, `"y"`, `"eps"`, `"sum"`, `"exp"`, `"for"`, `"lib"`, `"softmax"`}, []string{`"dense"`, `"Layer"`}},
+		{"    q = lib.", "q = lib.‸", []string{`"dense"`, `"square"`, `"Layer"`, "→ [o ...]float"}, []string{`"y"`}},
+		{"g(x : ", "g(x : ‸", []string{`"float"`, `"lib"`}, []string{`"dense"`, `"Layer"`}},
+		{"g(x : lib.", "g(x : lib.‸", []string{`"Layer"`}, []string{`"float"`}},
 		{"    q = 1  # w.", "# w.‸", []string{"[]"}, nil},
 	} {
 		text := strings.Replace(app, "    v = y + eps", x.line, 1)

@@ -10,8 +10,8 @@ module.exports = grammar({
   word: $ => $.identifier,
   externals: $ => [$._newline, $._indent, $._dedent, $._skip_nl],
   extras: $ => [/[ \t\f]/, $.comment, $._skip_nl],
-  // f{i}(x) or x{i → j}
-  conflicts: $ => [[$.target, $._expression], [$.call, $._expression]],
+  // f{i}(x) or x{i → j}, and muon.adam(g) or w.b
+  conflicts: $ => [[$.target, $._expression], [$.call, $._expression], [$.qualified, $._expression]],
 
   rules: {
     source_file: $ => repeat(choice($.type_definition, $.index_definition, $.function_definition, $.length_statement, $.assignment)),
@@ -52,7 +52,7 @@ module.exports = grammar({
 
     // [b (h w) ...]&vo
     type: $ => choice(seq($.shape, optional($._element)), $._element),
-    _element: $ => choice(field('element', $.identifier), $.position_type),
+    _element: $ => choice(field('element', choice($.identifier, $.qualified)), $.position_type),
     position_type: $ => seq('&', field('index', $.identifier)),
     shape: $ => seq('[', repeat(choice($._index, $.group, $.ellipsis)), ']'),
 
@@ -147,7 +147,7 @@ module.exports = grammar({
 
     // dense{i → o}(x, w)
     call: $ => seq(
-      field('function', $.identifier),
+      field('function', choice($.identifier, $.qualified)),
       optional(field('indices', $.index_list)),
       field('arguments', $.arguments),
     ),
@@ -158,7 +158,7 @@ module.exports = grammar({
     gradient: $ => prec(PREC.POSTFIX, seq(
       field('operator', choice('grad', 'value_and_grad')),
       token.immediate('{'), field('parameter', $.identifier), '}',
-      token.immediate('('), field('function', $.identifier), ')',
+      token.immediate('('), field('function', choice($.identifier, $.qualified)), ')',
       field('arguments', $.arguments),
     )),
 
@@ -186,6 +186,9 @@ module.exports = grammar({
     _items: $ => seq(commaSep1(choice($._expression, $.row)), optional(',')),
 
     // ---- names ----
+
+    // muon.adam is adam of muon.tensy.
+    qualified: $ => seq(field('module', $.identifier), '.', field('name', $.identifier)),
 
     _index: $ => alias($.identifier, $.index),
     group: $ => seq('(', repeat1($._index), ')'),

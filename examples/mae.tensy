@@ -19,10 +19,10 @@ index
 # Encoder width dim and decoder width dim' can differ. Each hidden
 # patch has v = ch * pz * py * px prediction targets.
 type MaeW
-    enc        : EncW
+    enc        : vit3d.EncW
     proj       : [dim dim']float
     bias mask  : [dim']float
-    blocks     : [l']BlockW
+    blocks     : [l']vit3d.BlockW
     gain shift : [dim']float
     head       : [dim' v]float
     out        : [v]float
@@ -34,20 +34,20 @@ mae_target(patch[v ...])
 
 mae(w : MaeW, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok, hidden : [b masked]&tok)
     # Only visible tokens enter the encoder.
-    patches = patchembed(view, w.enc.wp, w.enc.bp)
-    pos     = for gz gy gx: sincos{→ dim}(gz, gy, gx)
+    patches = vit3d.patchembed(view, w.enc.wp, w.enc.bp)
+    pos     = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
     tokens  = (patches + pos){(gz gy gx) → tok}
     assert |seen| + |masked| == |tok|
-    encoded = fold l with x = tokens[tok=visible]: block(x, w.enc.bl[l=l])
+    encoded = fold l with x = tokens[tok=visible]: vit3d.block(x, w.enc.bl[l=l])
     latent = layernorm(encoded, w.enc.gn, w.enc.bn, 1e-5)
 
     # Keep the shuffled order. Each token carries its original 3D position.
     projected = latent *dim w.proj + w.bias
-    decpos    = (for gz gy gx: sincos{→ dim'}(gz, gy, gx)){(gz gy gx) → tok}
+    decpos    = (for gz gy gx: vit3d.sincos{→ dim'}(gz, gy, gx)){(gz gy gx) → tok}
     known     = projected + decpos[tok=visible]
     missing   = w.mask + decpos[tok=hidden]
     decoded = fold l' with x = concat{→ tok'}(known, missing):
-        block(x, w.blocks[l'=l'])
+        vit3d.block(x, w.blocks[l'=l'])
 
     # Predict and score only the hidden patches, in the same order.
     tail   = for masked: decoded[tok'=|seen| + masked]

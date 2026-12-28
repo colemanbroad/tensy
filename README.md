@@ -380,7 +380,10 @@ plain gradient descent. Put `for r:` in front, and it trains one network for eac
 rate, side by side.
 
 ```tensy
-sweep(p : Net, x[c n d], lr[r]) → [r] = for r: loss(descend(p, x, lr), x)
+descend(p : spiral.Net, x[c n d], lr) → spiral.Net
+    fold step < 300 with p = p: p - lr * grad{p}(spiral.loss)(p, x)
+
+sweep(p : spiral.Net, x[c n d], lr[r]) → [r] = for r: spiral.loss(descend(p, x, lr), x)
 ```
 
 ```text
@@ -392,8 +395,8 @@ after [r=8]
 ```
 
 Eight networks take 0.17 seconds, compiling included. One takes 0.09. The network
-itself is in `spiral.tensy`. `tensy` finds it there, because it looks for missing
-functions in the same folder.
+itself is in another file, `spiral.tensy`. Put the name of that file in front of its
+functions and types. There is nothing to import.
 
 ## Write the definition, get the fast version
 

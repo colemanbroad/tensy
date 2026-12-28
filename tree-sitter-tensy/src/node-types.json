@@ -844,6 +844,10 @@
           {
             "type": "identifier",
             "named": true
+          },
+          {
+            "type": "qualified",
+            "named": true
           }
         ]
       },
@@ -1444,6 +1448,10 @@
         "types": [
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "qualified",
             "named": true
           }
         ]
@@ -2539,6 +2547,32 @@
     }
   },
   {
+    "type": "qualified",
+    "named": true,
+    "fields": {
+      "module": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "reduction",
     "named": true,
     "fields": {
@@ -3235,6 +3269,10 @@
         "types": [
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "qualified",
             "named": true
           }
         ]

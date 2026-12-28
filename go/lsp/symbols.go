@@ -12,10 +12,15 @@ import (
 
 // Symbol is one named thing and every place that mentions it.
 type Symbol struct {
-	Name, Kind string // function, type, field, parameter, local, constant, index or tag
+	Name, Kind string // function, type, field, parameter, local, constant, index, tag or file
 	Owner      string // the Key of the function or type around it, else the file
 	Def        syntax.Pos
 	Refs       []syntax.Pos // includes Def
+}
+
+// near tells whether a file uses a symbol of the standard library, which needs no file in front.
+func (s *Symbol) near(file string) bool {
+	return syntax.IsLibrary(s.Def.File) && slices.ContainsFunc(s.Refs, func(p syntax.Pos) bool { return p.File == file })
 }
 
 // key is the Key of a function or type.
@@ -38,6 +43,7 @@ type table struct {
 	reads   []use
 	links   map[*Symbol][]*Symbol         // indices that match by name
 	letters map[string]map[string]*Symbol // what the index blocks of each file declare
+	modules map[string]*Symbol            // the files
 }
 
 // use says that a function uses something of this type from another function, type or file.
@@ -45,7 +51,7 @@ type use struct{ owner, from, typ string }
 
 func newTable(files []*syntax.File) *table {
 	t := &table{files, compile.Check(files), map[syntax.Pos]site{}, map[string]*Symbol{}, map[string]*Symbol{},
-		map[string]map[string]*Symbol{}, nil, map[*Symbol][]*Symbol{}, map[string]map[string]*Symbol{}}
+		map[string]map[string]*Symbol{}, nil, map[*Symbol][]*Symbol{}, map[string]map[string]*Symbol{}, map[string]*Symbol{}}
 	key := t.report.Homes.Key
 	declare := func(kind, member string, n syntax.Name, params []syntax.Param) {
 		t.globals[key(n)] = t.define(n, kind, n.File, "")
@@ -59,6 +65,7 @@ func newTable(files []*syntax.File) *table {
 	}
 	tags := map[string]*Symbol{}
 	for _, f := range files {
+		t.modules[f.Path] = &Symbol{Name: syntax.Module(f.Path), Kind: "file", Def: syntax.Pos{File: f.Path, Line: 1}}
 		t.letters[f.Path] = map[string]*Symbol{}
 		for _, x := range f.Indices {
 			t.letters[f.Path][x.ID] = t.define(x.Name, "index", f.Path, x.Tag.ID)
@@ -266,7 +273,7 @@ func (w walker) expr(e syntax.Expr) {
 		if n, ok := e.X.(*syntax.Name); ok && typ == "" { // after an error
 			typ = w.vars[n.ID].Type
 		}
-		if s := w.field(typ, e.Name); s != nil {
+		if s := w.field(e.File, typ, e.Name); s != nil {
 			w.mention(e.Pos, site{s, w.report.Exprs[e]})
 			w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 		}
@@ -312,10 +319,10 @@ func (w walker) expr(e syntax.Expr) {
 // record is the element type of [b p]GptW.
 func record(typ string) string { return typ[strings.LastIndex(typ, "]")+1:] }
 
-// field finds a field from the type of its record. Without one, the name must be unique.
-func (t *table) field(typ, name string) *Symbol {
+// field finds a field from the type of its record in a file. Without one, the name must be unique.
+func (t *table) field(file, typ, name string) *Symbol {
 	if typ != "" {
-		return t.members[record(typ)+"."+name]
+		return t.members[t.report.Homes.Key(syntax.Name{Pos: syntax.Pos{File: file}, ID: record(typ)})+"."+name]
 	}
 	var found *Symbol
 	for _, s := range t.members {
@@ -366,6 +373,18 @@ func (t *table) indices(f *syntax.File) {
 			}
 		}
 		if skip || i > 0 && toks[i-1].Text == "." && toks[i-1].End == tok.Col { // an unknown field
+			continue
+		}
+		// muon.adam or spiral.Net, unless muon is a variable here
+		if _, taken := t.sites[tok.Pos]; !taken && tok.Kind == "name" && toks[i+1].Text == "." && toks[i+2].Kind == "name" {
+			last := syntax.Name{Pos: toks[i+2].Pos, ID: tok.Text + "." + toks[i+2].Text}
+			if s := t.globals[t.report.Homes.Key(last)]; s != nil {
+				t.mention(tok.Pos, site{t.modules[s.Def.File], ""})
+				if s.Kind == "type" { // the walker found the functions
+					t.sites[last.Pos] = site{s, ""}
+					s.Refs = append(s.Refs, last.Pos)
+				}
+			}
 			continue
 		}
 		for _, n := range spread(tok) {

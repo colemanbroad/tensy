@@ -12,30 +12,30 @@ index
     tgt      : Layer     # layer with a global loss
     str      : Layer     # layer with a struct loss
 
-target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]HeadW)
-    for tgt: jemhead(layerat(layers, stream), heads)
+target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]jem.HeadW)
+    for tgt: jem.jemhead(jem.layerat(layers, stream), heads)
 
-jem2(w : JemW, tw : TeachW, d : JemIn, st : int)
-    t_patch  = tembed(d, tw)
-    pos      = for gz gy gx: sincos{→ dim}(gz, gy, gx)
-    s_patch  = patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
-    t_stream = residreg{(gz gy gx) dim reg}(t_patch + pos, tw.enc, tw.rg)
-    s_stream = residreg{(gz gy gx) dim reg}((w.mt if d.ms else s_patch) + pos, w.core.enc, w.core.rg)
-    overlap  = inside(d)
+jem2(w : jem.JemW, tw : jem.TeachW, d : jem.JemIn, st : int)
+    t_patch  = jem.tembed(d, tw)
+    pos      = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
+    s_patch  = vit3d.patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
+    t_stream = vit3d.residreg{(gz gy gx) dim reg}(t_patch + pos, tw.enc, tw.rg)
+    s_stream = vit3d.residreg{(gz gy gx) dim reg}((w.mt if d.ms else s_patch) + pos, w.core.enc, w.core.rg)
+    overlap  = jem.inside(d)
 
     # Match the teacher distribution at each target layer.
-    t_logits    = align(target_logits(t_stream, d.lt, tw.hd), d)
+    t_logits    = jem.align(target_logits(t_stream, d.lt, tw.hd), d)
     s_logp      = logsoftmax{proto}(target_logits(s_stream, d.lt, w.core.hd))
-    kl          = kldiv(t_logits, s_logp)
-    layer_w     = lweight(d.lt, |l|)
+    kl          = jem.kldiv(t_logits, s_logp)
+    layer_w     = jem.lweight(d.lt, |l|)
     visible     = for tgt: wmean{(b gz gy gx)}(kl, overlap and not d.ms)
     masked      = for tgt: wmean{(b gz gy gx)}(kl, overlap and d.ms)
-    global_loss = for tgt: collapse_logp(s_logp)
+    global_loss = for tgt: jem.collapse_logp(s_logp)
 
     # Compare pairwise cosine similarities. Teacher layer zero means raw patches.
     s_final     = layernorm(s_stream[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
     struct_loss = for str:
-        t = t_patch if d.ls == 0 else layerat(d.ls, t_stream)
-        structure(s_final, align(t, d), d.rn, overlap, w.sh)
+        t = t_patch if d.ls == 0 else jem.layerat(d.ls, t_stream)
+        jem.structure(s_final, jem.align(t, d), d.rn, overlap, w.sh)
 
-    jem_loss(layer_w *tgt visible, layer_w *tgt masked, layer_w *tgt global_loss, mean{str} struct_loss, st)
+    jem.jem_loss(layer_w *tgt visible, layer_w *tgt masked, layer_w *tgt global_loss, mean{str} struct_loss, st)

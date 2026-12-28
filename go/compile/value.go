@@ -24,7 +24,7 @@ type Val struct {
 	Node  *graph.Node
 	Axes  []string
 	Index string // i for positions of type &i
-	Rec   string
+	Rec   *syntax.Record
 	Keys  []string
 	Items []*Val
 	guard bool     // a condition that other factors depend on
@@ -104,15 +104,15 @@ func (v *Val) dim(axis string) int64 { return v.Node.Dims[slices.Index(v.Axes, a
 
 func (v *Val) has(axis string) bool { return slices.Contains(v.outer(), axis) }
 
-// elem names the element type.
-func (v *Val) elem() string {
+// elem names the element type as a file does.
+func (v *Val) elem(file string) string {
 	switch {
-	case v.Rec != "":
-		return v.Rec
+	case v.Rec != nil:
+		return v.Rec.In(file)
 	case v.Node == nil:
 		parts := make([]string, len(v.Items))
 		for i, x := range v.Items {
-			parts[i] = x.String()
+			parts[i] = x.in(file)
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
 	case v.Index != "":
@@ -125,16 +125,15 @@ func (v *Val) elem() string {
 	return "float"
 }
 
-// String writes a type such as [b p]float.
-func (v *Val) String() string {
-	if v.Node == nil && v.Rec == "" {
-		return v.elem()
-	}
+func (v *Val) String() string { return v.in("") }
+
+// in writes the type of a value as a file does, such as [b p]float or [l]spiral.Net.
+func (v *Val) in(file string) string {
 	axes := names(v.outer())
-	if len(axes) == 0 {
-		return v.elem()
+	if len(axes) == 0 || v.Node == nil && v.Rec == nil {
+		return v.elem(file)
 	}
-	return "[" + strings.Join(axes, " ") + "]" + v.elem()
+	return "[" + strings.Join(axes, " ") + "]" + v.elem(file)
 }
 
 // names are the visible spellings of some axes. Extra indices print as "...".
@@ -228,12 +227,12 @@ func (c *Compiler) tidy(v *Val, want []string, depth int) *Val {
 	out := *v
 	out.Items = make([]*Val, len(v.Items))
 	for i, x := range v.Items {
-		if v.Rec == "" {
+		if v.Rec == nil {
 			out.Items[i] = c.tidy(x, want, depth)
 			continue
 		}
 		own := slices.Clone(want)
-		for _, s := range c.records[v.Rec].Fields[i].Type.Slots {
+		for _, s := range v.Rec.Fields[i].Type.Slots {
 			own = append(own, strings.Repeat(".", depth+1)+s.Name)
 		}
 		out.Items[i] = c.tidy(x, own, depth+1)

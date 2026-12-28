@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -24,24 +23,22 @@ func (s *scope) call(e *syntax.Call) *Val {
 		args[i] = in.eval(a)
 	}
 	id := e.Fn.ID
-	if r := s.records[id]; r != nil {
+	if r := s.records[s.homes.Key(e.Fn)]; r != nil {
 		return s.build(e, r, args)
+	}
+	f := s.funcs[s.homes.Key(e.Fn)]
+	if f == nil && builtins[id] == "" {
+		what := map[bool]string{false: "function", true: "type"}[len(e.Fields) > 0]
+		panic(&syntax.Error{Pos: e.Fn.Pos, Msg: fmt.Sprintf("unknown %s '%s'%s", what, id, s.homes.Hint(e.Fn)), Missing: &e.Fn})
 	}
 	if len(e.Fields) > 0 {
 		s.fail(e.Fields[0].Pos, "'%s' is not a record type, so arguments go by position", id)
 	}
-	f := s.funcs[s.homes.Key(e.Fn)]
 	if f == nil {
-		if in := s.homes[id]; len(in) > 1 {
-			s.fail(e.Fn.Pos, "'%s' is in %s and %s. Rename one of them", id, filepath.Base(in[0]), filepath.Base(in[1]))
-		}
-		if builtins[id] == "" {
-			panic(&syntax.Error{Pos: e.Fn.Pos, Msg: fmt.Sprintf("unknown function '%s'", id), Missing: id})
-		}
 		if len(args) != 1 || len(e.In) > 0 || e.Out != nil || e.Grad != "" {
 			s.fail(e.Pos, "%s takes one value, as in %s(x)", id, id)
 		}
-		if args[0].Node == nil && args[0].Rec == "" {
+		if args[0].Node == nil && args[0].Rec == nil {
 			s.fail(e.Pos, "%s cannot take a tuple", id)
 		}
 		return s.builtin(id, args[0])
@@ -62,7 +59,7 @@ func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {
 	if len(e.Fields) == 0 && len(args) > 0 {
 		s.fail(e.Pos, "name the fields, as in %s(%s=…)", r.ID, r.Fields[0].ID)
 	}
-	out := &Val{Rec: r.ID, Items: make([]*Val, len(r.Fields))}
+	out := &Val{Rec: r, Items: make([]*Val, len(r.Fields))}
 	sizes := map[string]int64{}
 	for i, f := range r.Fields {
 		out.Keys = append(out.Keys, f.ID)
@@ -133,9 +130,11 @@ func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, posi
 		return v
 	}
 	wrong := func(want string) { s.fail(at, "%s should be %s, but this is %s", what, want, v) }
-	if s.records[t.Elem] != nil || v.Node == nil {
-		if v.Rec != t.Elem {
+	if r := s.typeOf(t); r != nil || v.Node == nil {
+		if r == nil {
 			wrong(t.Elem)
+		} else if v.Rec != r {
+			wrong(r.In(at.File))
 		}
 		return v
 	}
@@ -184,7 +183,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	file := s.file(f.File)
 	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), given: map[string]syntax.Pos{}, sizes: maps.Clone(file.sizes), inner: map[string][]int64{},
 		groups: map[string][]string{}, coords: map[string]*coord{},
-		path: append(slices.Clone(s.path), f.ID), calls: append(slices.Clone(s.calls), syntax.Name{Pos: e.Pos, ID: f.ID})}
+		path: append(slices.Clone(s.path), f.ID), calls: append(slices.Clone(s.calls), syntax.Name{Pos: e.Pos, ID: e.Fn.ID})}
 	in.mode = s.prec.At(in.path, s.mode)
 	if s.trail != nil {
 		in.trail = s.follow()
@@ -476,7 +475,7 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 		next := []*Val{v}
 		if len(e.Vars) > 1 {
 			next = v.Items
-			if v.Node != nil || v.Rec != "" || len(next) != len(e.Vars) {
+			if v.Node != nil || v.Rec != nil || len(next) != len(e.Vars) {
 				s.fail(e.Body.Result.At(), "each step needs %d values, but this is %s", len(e.Vars), v)
 			}
 		}
@@ -556,7 +555,7 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 
 // widen finds a starting value with every index and the element type of the next one.
 func (s *scope) widen(at syntax.Pos, name string, old, new *Val) (*Val, bool) {
-	if old.Node != nil && new.Node == nil && new.Rec != "" && len(old.Axes) == 0 {
+	if old.Node != nil && new.Node == nil && new.Rec != nil && len(old.Axes) == 0 {
 		out := new.each(func(x *Val) *Val {
 			return &Val{Node: s.g.Broadcast(s.g.Convert(old.Node, x.Node.DT), x.Node.Dims, nil), Axes: x.Axes}
 		})

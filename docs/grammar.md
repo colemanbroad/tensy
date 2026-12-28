@@ -44,7 +44,28 @@ the function. Write `|i| = n` on its own line if several loops use the index, or
 if its length is needed before the first one.
 
 A line such as `|j| = 3` or `eps = 1e-5` at the top of a file holds for that
-file. Functions and types can be used from every file that is compiled with it.
+file.
+
+### Using other files
+
+Put the name of the file in front of its functions and types. The file has to be in
+the same folder, and you don't need to import it.
+
+```tensy
+misfit(p : spiral.Net, x[b d], y[b]) = mse(spiral.net(x, p), y)
+
+fit(p : spiral.Net, x[b d], y[b]) → spiral.Net
+    q, m, v = fold step < 300 with q = p, m = 0, v = 0:
+        g         = grad{p}(misfit)(q, x, y)
+        a, m', v' = muon.adam(g, m, v)
+        q - 0.01 * a, m', v'
+    q
+```
+
+Names of the same file and of the [standard library](../examples/stdlib.tensy) need no
+file in front. Your own `softmax` comes before the library's, but only in your file:
+`attn` keeps using the one it was written with. You can still call the other one as
+`stdlib.softmax`. Two files can define the same name.
 
 ### What an index means
 
@@ -300,10 +321,15 @@ positions and `c` for channels.
 type FeatureMap
     data : [p c]float
 
+type UnetrUpW
+    wt : [r c c']float
+    k  : [u c c']float
+
 unetr_up(x : FeatureMap, skip : FeatureMap, w : UnetrUpW) → FeatureMap
     fine = upconv(x.data, w.wt)
     both = concat{→ join}(fine, skip.data{p c → p' c"})
-    FeatureMap(data=resp{p' join → p c}(both, w.k))
+    next = conv{p' join u c'}(both, w.k{c → join})
+    FeatureMap(data=relu(next){p' c' → p c})
 ```
 
 The call `y3 = unetr_up(y4, skip3, w.u4)` tells you which skip the decoder
@@ -432,14 +458,8 @@ an output in memory. Pass the file with `--schedule`, which `tensy run` takes to
 ## Running
 
 `tensy run` calls `main` with inputs from the command line and prints the
-result. The functions of `stdlib.tensy` are always there. If another function or a type
-is missing, `tensy` looks for it in the files next to yours. So
-`tensy run examples/sweep.tensy` finds its network in `spiral.tensy`. If several of them
-define it, name the file you mean. `main` always comes from a file that you name.
-
-A function of the same file comes first, then the standard library, then other files.
-So you can write your own `softmax`. It changes only the calls in its file, and `attn`
-keeps using the one it was written with. A type needs a name that nothing else has.
+result. It reads the files that yours uses, so `tensy run examples/sweep.tensy` finds
+`spiral.Net` in `spiral.tensy`. `main` always comes from a file that you name.
 
 ```tensy
 main(x[i d])

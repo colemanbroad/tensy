@@ -55,7 +55,7 @@ pairs(x[p ...]) → [q j ...]
 		"f(x[p], y[q], z[r])\n    assert |p| + |q| == |r|\n    sum{p} x": "f(x[p], y[q], z[r]) → float where |r| = |p| + |q|",
 		"f(x[p], k : int)\n    assert 0 < k ≤ |p|\n    x":                "f(x[p], k : int) → [p]float where 0 < k and k ≤ |p|",
 	} {
-		r := Check([]*syntax.File{syntax.Parse("lib", lib), syntax.Parse("a", src+"\n")})
+		r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", src+"\n")})
 		if len(r.Errors) > 0 || r.Shown["f"] != want {
 			t.Errorf("%s\n  gives %s %v\n  want  %s", src, r.Shown["f"], r.Errors, want)
 		}

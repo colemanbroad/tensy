@@ -44,7 +44,16 @@ func (s *scope) child() *scope {
 	return &c
 }
 
+// fail reports an error. It writes types as the file with the error does.
 func (s *scope) fail(at syntax.Pos, format string, args ...any) {
+	for i, a := range args {
+		switch a := a.(type) {
+		case *Val:
+			args[i] = a.in(at.File)
+		case *syntax.Record:
+			args[i] = a.In(at.File)
+		}
+	}
 	panic(&syntax.Error{Pos: at, Msg: fmt.Sprintf(format, args...)})
 }
 
@@ -181,7 +190,7 @@ func (s *scope) spread(at syntax.Pos, vs ...*Val) {
 func (s *scope) eval(e syntax.Expr) *Val {
 	v := s.value(e)
 	if s.report != nil && len(s.calls) <= 1 {
-		s.report.Exprs[e] = v.String()
+		s.report.Exprs[e] = v.in(e.At().File)
 	}
 	return v
 }
@@ -313,8 +322,8 @@ func (s *scope) without(over []string) *scope {
 
 func (s *scope) field(e *syntax.Field) *Val {
 	v := s.eval(e.X)
-	if v.Rec == "" {
-		what := "a " + v.elem()
+	if v.Rec == nil {
+		what := "a " + v.elem(e.File)
 		if v.Node == nil {
 			what = "a tuple. Unpack it first, as in a, b = t"
 		}
@@ -432,7 +441,7 @@ var signs = map[string]string{"==": "=", "!=": "≠", "<=": "≤", ">=": "≥"}
 var arithmetic = map[string]string{"+": "add", "-": "subtract", "*": "multiply", "/": "divide", "^": "power"}
 
 func (s *scope) binary(at syntax.Pos, op string, a, b *Val) *Val {
-	if a.Node == nil && a.Rec == "" || b.Node == nil && b.Rec == "" {
+	if a.Node == nil && a.Rec == nil || b.Node == nil && b.Rec == nil {
 		s.fail(at, "'%s' cannot take a tuple. Unpack it first, as in a, b = t", op)
 	}
 	s.spread(at, a, b)
@@ -497,7 +506,7 @@ func (s *scope) choose(at syntax.Pos, c, a, b *Val) *Val {
 	if c.Node == nil || c.Node.DT != "i1" {
 		s.fail(at, "the condition is %s, not bool", c)
 	}
-	if a.Node == nil && a.Rec == "" && b.Node == nil && b.Rec == "" && len(a.Items) == len(b.Items) {
+	if a.Node == nil && a.Rec == nil && b.Node == nil && b.Rec == nil && len(a.Items) == len(b.Items) {
 		out := &Val{}
 		for i := range a.Items {
 			out.Items = append(out.Items, s.choose(at, c, a.Items[i], b.Items[i]))
@@ -561,7 +570,7 @@ func (s *scope) array(e *syntax.Array) *Val {
 	var items []*Val
 	for _, x := range e.Items {
 		v := s.eval(x)
-		if v.Node == nil && v.Rec == "" {
+		if v.Node == nil && v.Rec == nil {
 			s.fail(x.At(), "an array cannot hold a tuple")
 		}
 		for _, n := range e.Over {
@@ -594,7 +603,7 @@ func (s *scope) stack(e *syntax.Array, items []*Val) *Val {
 			s.fail(e.Items[i].At(), "this is %s, but the first item is %s", v, items[0])
 		}
 	}
-	if items[0].Rec != "" {
+	if items[0].Rec != nil {
 		out := *items[0]
 		out.Items = make([]*Val, len(out.Items))
 		for i := range out.Items {
@@ -634,7 +643,7 @@ func (s *scope) product(e *syntax.Contract) *Val {
 	s.used(e.Pos, text, over...)
 	in := s.without(over)
 	a, b := in.eval(e.L), in.eval(e.R)
-	if a.Node == nil && a.Rec == "" || b.Node == nil && b.Rec == "" {
+	if a.Node == nil && a.Rec == nil || b.Node == nil && b.Rec == nil {
 		s.fail(e.Pos, "'*%s' cannot take a tuple. Unpack it first, as in a, b = t", strings.Join(e.Over, " "))
 	}
 	for _, o := range over {
@@ -802,7 +811,7 @@ func (s *scope) assign(st *syntax.Assign) {
 	in := s.named(st.Targets[0].ID) // the path takes the first name, but a precision rule for it covers only its storage
 	in.mode = saved
 	v := in.eval(st.Value)
-	if v.Node != nil || v.Rec != "" || len(v.Items) != len(st.Targets) {
+	if v.Node != nil || v.Rec != nil || len(v.Items) != len(st.Targets) {
 		hint := ""
 		if axes := names(v.outer()); v.Node != nil && len(axes) > 0 {
 			hint = fmt.Sprintf(". Read its entries one by one, as in x[%s=0], x[%s=1]", axes[len(axes)-1], axes[len(axes)-1])
@@ -863,7 +872,7 @@ func (s *scope) reduction(e *syntax.Reduce) *Val {
 		s.fail(e.Pos, "%s works on one index", e.Op)
 	}
 	body := in.eval(e.X)
-	if body.Node == nil && body.Rec == "" {
+	if body.Node == nil && body.Rec == nil {
 		s.fail(e.Pos, "%s cannot reduce a tuple", e.Op)
 	}
 	sizes := make([]int64, len(axes))

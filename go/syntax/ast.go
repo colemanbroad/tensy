@@ -20,8 +20,8 @@ func (p Pos) String() string { return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.
 type Error struct {
 	Pos
 	Msg     string
-	From    *Pos   // where a called function failed
-	Missing string // a function or type that no file defines
+	From    *Pos  // where a called function failed
+	Missing *Name // a function or type that no file defines
 }
 
 func (e *Error) Error() string {
@@ -80,7 +80,8 @@ type (
 		Dims  []int64
 		Items []Expr
 	}
-	// Call covers functions f{a (h w) → c}(x), records R(x=a) and grad{w}(f)(x).
+	// Call covers functions f{a (h w) → c}(x), records R(x=a) and grad{w}(f)(x). A function or type of
+	// another file has a name such as muon.adam, with the position of its last part.
 	Call struct {
 		Pos
 		Fn      Name
@@ -174,7 +175,7 @@ type Type struct {
 	Shaped bool
 	Slots  []Slot
 	Rest   bool   // ...
-	Elem   string // "" when unstated, else float, int, bool, &i or a record
+	Elem   string // "" when unstated, else float, int, bool, &i or a record such as Net or spiral.Net
 }
 
 // String writes a type as the source does.
@@ -227,6 +228,7 @@ type File struct {
 	Path    string
 	Indices []Index
 	Tokens  []Token
+	Outside []Name      // the functions and types of other files, such as muon.adam
 	Consts  []Stmt      // Assign and SetLen, in order
 	Lengths map[Pos]Pos // where an index gets its length, and the text of the length
 	Funcs   []*Func

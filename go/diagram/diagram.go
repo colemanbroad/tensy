@@ -34,21 +34,15 @@ type Graph struct {
 // builder walks the body of one function. at maps names, and fields such as p.w, to nodes.
 type builder struct {
 	*Graph
-	report  *compile.Report
-	records map[string]bool
-	at      map[string]string
-	axes    map[string][]string
+	report *compile.Report
+	at     map[string]string
+	axes   map[string][]string
 }
 
 // Build draws a function of checked files.
 func Build(files []*syntax.File, report *compile.Report, name string) (*Graph, error) {
-	b := &builder{&Graph{Func: name}, report, map[string]bool{}, map[string]string{}, map[string][]string{}}
+	b := &builder{&Graph{Func: name}, report, map[string]string{}, map[string][]string{}}
 	fn := syntax.Find(files, name)
-	for _, f := range files {
-		for _, r := range f.Records {
-			b.records[r.ID] = true
-		}
-	}
 	if fn == nil {
 		return nil, fmt.Errorf("there is no function '%s'", name)
 	}
@@ -56,7 +50,7 @@ func Build(files []*syntax.File, report *compile.Report, name string) (*Graph, e
 		kind, label, axes := "input", p.ID, []string(nil)
 		if t := p.Type; t != nil {
 			axes = indices(t.String())
-			if b.records[t.Elem] {
+			if report.Homes.Home(syntax.Name{Pos: t.Pos, ID: t.Elem}) != nil {
 				kind, label = "param", p.ID+" : "+t.Elem
 			}
 		}

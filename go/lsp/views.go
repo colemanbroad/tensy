@@ -99,7 +99,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		code = "type " + s.Name
 		for _, file := range f.files {
 			for _, r := range file.Records {
-				if r.ID == s.Name {
+				if r.ID == s.Name && file.Path == s.Def.File {
 					comment = r.Doc
 					for _, p := range r.Fields {
 						code += "\n    " + p.ID + " : " + p.Type.String()
@@ -108,6 +108,8 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 				}
 			}
 		}
+	case "file":
+		code, comment = "# "+s.Name+".tensy", introduction(source(s.Def.File))
 	case "constant":
 		if typ != "" {
 			note = "`" + s.Name + " : " + typ + "`"
@@ -332,6 +334,18 @@ func (f *folder) compiled(s site, at syntax.Pos, source func(string) string) str
 	return "Compiled as\n\n```text\n" + strings.Join(out, "\n") + "\n```"
 }
 
+// introduction is the comment at the top of a file.
+func introduction(text string) string {
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(l, "#") {
+			break
+		}
+		out = append(out, strings.TrimSpace(strings.TrimLeft(l, "#")))
+	}
+	return strings.Join(out, " ")
+}
+
 // ---- outline and formatting ----
 
 func (f *folder) outline(path string) []object {
@@ -384,7 +398,7 @@ var (
 	partial  = regexp.MustCompile(`[\pL\pN_]*['"]*$`)
 	chain    = regexp.MustCompile(`(\pL[\pL\pN_'"]*(?:\.\pL[\pL\pN_'"]*)*)$`)
 	typeNext = regexp.MustCompile(`(:|->|→)\s*(\[[^\]]*\])?\s*$`)
-	kinds    = map[string]int{"function": 3, "field": 5, "local": 6, "parameter": 6, "keyword": 14, "constant": 21, "type": 23, "index": 25, "tag": 20}
+	kinds    = map[string]int{"function": 3, "field": 5, "local": 6, "parameter": 6, "file": 9, "keyword": 14, "constant": 21, "type": 23, "index": 25, "tag": 20}
 )
 
 // complete works from the text before the cursor and the last definitions that parsed.
@@ -406,7 +420,14 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 	owner := ""
 	for i := line; i >= 0 && owner == ""; i-- {
 		if name := partial.FindString(strings.SplitN(strings.TrimPrefix(lines[i], "type ")+" ", "(", 2)[0]); name != "" && lines[i][0] != ' ' {
+			// A definition with an error is missing, so look for what it was.
 			owner = homes.Key(syntax.Name{Pos: syntax.Pos{File: path}, ID: name})
+			if owner == "" {
+				owner = path + " " + name
+			}
+			if f.known[owner] == nil {
+				owner = name
+			}
 		}
 	}
 	add := func(rank int, e entry, detail string) {
@@ -428,10 +449,25 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 			if !ok {
 				e, _ = lookup(f.known[path], parts[0])
 			}
-			for _, p := range parts[1:] {
-				e, _ = lookup(f.known[record(e.typ)], p)
+			from := path // the file that the type of e is written in
+			of := func(typ string) string {
+				n := syntax.Name{Pos: syntax.Pos{File: from}, ID: record(typ)}
+				if home := homes.Home(n); home != nil {
+					from = home.Path
+				}
+				return homes.Key(n)
 			}
-			names(0, record(e.typ), "field")
+			for _, p := range parts[1:] {
+				e, _ = lookup(f.known[of(e.typ)], p)
+			}
+			names(0, of(e.typ), "field")
+			if file := homes.File(path, m); !ok && e.name == "" && file != nil {
+				for key, s := range f.globals {
+					if s.Def.File == file.Path && s.Name != "main" {
+						add(0, entry{s.Name, s.Kind, ""}, cmp.Or(f.shown[key], s.Kind))
+					}
+				}
+			}
 		}
 		return out
 	}
@@ -457,10 +493,23 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 		}
 		return out
 	}
-	types := func(rank int) {
-		for name, s := range f.symbols() {
-			if s.Kind == "type" {
-				add(rank, entry{name, "type", ""}, "type")
+	// Names of this file and the standard library need no file in front.
+	near := func(rank int, kind string) {
+		if f.table == nil {
+			return
+		}
+		for key, s := range f.globals {
+			if s.Kind == kind && s.Name != "main" && homes.Key(syntax.Name{Pos: syntax.Pos{File: path}, ID: s.Name}) == key {
+				add(rank, entry{s.Name, kind, ""}, cmp.Or(f.shown[key], kind))
+			}
+		}
+	}
+	files := func(rank int) {
+		if f.table != nil {
+			for file, s := range f.modules {
+				if file != path && !syntax.IsLibrary(file) {
+					add(rank, entry{s.Name, "file", ""}, s.Name+".tensy")
+				}
 			}
 		}
 	}
@@ -478,18 +527,15 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 		for _, t := range []string{"float", "int", "bool"} {
 			add(0, entry{t, "keyword", ""}, "")
 		}
-		types(1)
+		near(1, "type")
+		files(2)
 		return out
 	}
 	names(0, owner, "local", "parameter", "index")
 	names(1, path, "constant")
-	for key, text := range f.shown {
-		name := key[strings.LastIndex(key, " ")+1:]
-		if name != "main" && homes.Key(syntax.Name{Pos: syntax.Pos{File: path}, ID: name}) == key {
-			add(2, entry{name, "function", ""}, text)
-		}
-	}
-	types(3)
+	near(2, "function")
+	near(3, "type")
+	files(3)
 	for _, name := range slices.Concat(syntax.Reductions, compile.Builtins, []string{"grad", "value_and_grad"}) {
 		add(4, entry{name, "function", ""}, "built in")
 	}
@@ -497,11 +543,4 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 		add(5, entry{name, "keyword", ""}, "")
 	}
 	return out
-}
-
-func (f *folder) symbols() map[string]*Symbol {
-	if f.table == nil {
-		return nil
-	}
-	return f.globals
 }

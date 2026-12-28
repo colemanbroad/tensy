@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -137,7 +138,7 @@ func TestRejects(t *testing.T) {
 		{"f(x)\n    y = x\ng(x) = x", "3", "last line"},
 		{"f(x)\n        x\n  x\n", "3", "indentation"},
 	} {
-		files := []*syntax.File{syntax.Parse("helpers", helpers), syntax.Parse("a", c.src+"\n")}
+		files := []*syntax.File{syntax.Parse(syntax.Library, helpers), syntax.Parse("a", c.src+"\n")}
 		errs := Check(files).Errors
 		if len(errs) == 0 {
 			t.Errorf("accepted:\n%s", c.src)
@@ -175,14 +176,14 @@ func TestAccepts(t *testing.T) {
 		"f(x : [b]Lev) = [i: x, 2 * x].data[i=0]",
 		"best(x[p ...]) = argmax{p} x\nf(x[p], y[q]) = y[q=best{q}(y)]",
 	} {
-		if errs := Check([]*syntax.File{syntax.Parse("helpers", helpers), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
+		if errs := Check([]*syntax.File{syntax.Parse(syntax.Library, helpers), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
 			t.Errorf("%s\n  %s", src, errs[0])
 		}
 	}
 }
 
 // A call without a list gets the only indices that can work.
-// A name means the function of the same file, else the standard library's, else one of another file.
+// A name means the function of the same file, else the standard library's. Those of other files need the file in front.
 func TestNames(t *testing.T) {
 	lib := "half(x[i]) = x / 2\nquarter(x[i]) = half(half(x))\n"
 	for _, c := range []struct{ a, b, shown, want string }{
@@ -191,8 +192,21 @@ func TestNames(t *testing.T) {
 		{"half(x[i]) = sum{i} x", "g(x[i]) = 1", "quarter", "quarter(x[i]) → [i]float"},
 		{"f(x[i]) = sum{i} x\ng(x[i]) = f(x)", "f(x[i]) = x\nh(x[i]) = f(x)", "h", "h(x[i]) → [i]float"},
 		{"f(x) = x", "f(x) = x\nf(y) = y", "", "b:2:1: 'f' is already defined at b:1:1"},
-		{"type half\n    a : float", "f(x) = x", "", "a:1:6: 'half' is already defined at stdlib.tensy:1:1"},
-		{"f(x) = x", "type f\n    a : float", "", "b:1:6: 'f' is already defined at a:1:1"},
+		{"type half\n    a : float\nf(x) = half(a=x)", "f(x) = x", "a f", "f(x) → half"},
+		{"f(x) = x\ntype f\n    a : float", "", "", "a:1:1: 'f' is already defined at a:2:6"},
+		{"f(x[i]) = sum{i} x", "f(x[i]) = x\ng(x[i]) = a.f(x)", "g", "g(x[i]) → float"},
+		{"f(x[i]) = sum{i} x", "f(x[i]) = x\ng(x[i]) = b.f(x) + f{i}(x)", "g", "g(x[i]) → [i]float"},
+		{"half(x[i]) = sum{i} x", "g(x[i]) = stdlib.half(x) + a.half{i}(x)", "g", "g(x[i]) → [i]float"},
+		{"f(x[i]) = sum{i} x", "g(x[i]) = f(x)", "", "b:1:11: unknown function 'f'. Did you mean a.f?"},
+		{"f(x[i]) = sum{i} x", "g(x[i]) = a.g(x)", "", "b:1:13: unknown function 'a.g'"},
+		{"f(x[i]) = sum{i} x", "g(x[i]) = c.f(x)", "", "b:1:13: unknown function 'c.f'. There is no file c.tensy next to this one"},
+		{"f(x[i]) = sum{i} x^2", "g(x[i]) = grad{x}(a.f)(x)", "g", "g(x[i]) → [i]float"},
+		{"type W\n    k : [i]float", "type W\n    b : [j]float\nf(v : a.W, w : W) = (sum{i} v.k) + sum{j} w.b", "f", "f(v : a.W, w : W) → float"},
+		{"type W\n    k : [i]float", "type W\n    k : [i]float\nf(w : W) = a.W(k=w.k)", "f", "f(w : W) → a.W"},
+		{"type W\n    k : [i]float\nf(w : W) = w", "g(x[i]) = a.f(a.W(k=x))", "f", "f(w : W) → W"},
+		{"type W\n    k : [i]float\nf(w : W) = sum{i} w.k", "type W\n    k : [i]float\ng(w : W) = a.f(w)", "", "b:3:16: 'w' should be a.W, but this is W"},
+		{"type W\n    k : [i]float", "f(w : W) = w", "", "b:1:7: unknown type 'W'. Did you mean a.W?"},
+		{"type W\n    k : [i]float", "f(w : [l]a.V) = w", "", "b:1:7: unknown type 'a.V'"},
 	} {
 		r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", c.a+"\n"), syntax.Parse("b", c.b+"\n")})
 		got := r.Shown[c.shown]
@@ -203,9 +217,11 @@ func TestNames(t *testing.T) {
 			t.Errorf("%s\nand\n%s\ngave %s, not %s", c.a, c.b, got, c.want)
 		}
 	}
-	files := []*syntax.File{syntax.Parse("a", "f(x) = x\n"), syntax.Parse("b", "f(x) = x\n"), syntax.Parse("c", "g(x) = f(x)\n")}
-	if errs := Check(files).Errors; len(errs) != 1 || !strings.Contains(errs[0].Error(), "'f' is in a and b. Rename one of them") {
-		t.Error(errs)
+	// A file in the same folder comes first.
+	files := []*syntax.File{syntax.Parse("p/a", "f(x[i]) = x\n"), syntax.Parse("q/a", "f(x[i]) = sum{i} x\n"), syntax.Parse("q/c", "g(x[i]) = a.f(x)\n"), syntax.Parse("p/c", "g(x[i]) = a.f(x)\n")}
+	r := Check(files)
+	if got := r.Shown["q/c g"] + ", " + r.Shown["p/c g"]; len(r.Errors) > 0 || got != "g(x[i]) → float, g(x[i]) → [i]float" {
+		t.Error(got, r.Errors)
 	}
 }
 
@@ -234,7 +250,7 @@ take(x[n ...], at : [...]&n) = x[n=at]
 		"f(x[b n]) = for b: sq(x)":                                "",
 		"f(x[b p]) = for b: sq{p}(x)":                             "",
 	} {
-		r := Check([]*syntax.File{syntax.Parse("lib", lib), syntax.Parse("a", src+"\n")})
+		r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", src+"\n")})
 		if len(r.Errors) > 0 {
 			t.Errorf("%s\n  %s", src, r.Errors[0])
 			continue
@@ -276,7 +292,7 @@ sq(x[n]) = sum{n} x^2
 		{tags + "f(x[t]) = sq(x)", "sq{t}"},
 		{"f(x[t]) = sq(x)", "sq{t}"},
 	} {
-		r := Check([]*syntax.File{syntax.Parse("lib", lib), syntax.Parse("a", c.src+"\n")})
+		r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", c.src+"\n")})
 		got := ""
 		for _, call := range r.Calls {
 			got = call.List
@@ -413,7 +429,7 @@ func TestRecordLengths(t *testing.T) {
 		record + "y = proj(proj(x1, w), 0.5 * v)\n    y.data":                                                           true,
 		"f(w : W)\n    g = grad{w}(loss)(w)\n    v = w - 0.1 * g\n    v.k * w.k":                                        true,
 	} {
-		errs := Check([]*syntax.File{syntax.Parse("levels", levels), syntax.Parse("a", src+"\n")}).Errors
+		errs := Check([]*syntax.File{syntax.Parse(syntax.Library, levels), syntax.Parse("a", src+"\n")}).Errors
 		if (len(errs) == 0) != ok {
 			t.Errorf("%s\n  %v", src, errs)
 		}
@@ -492,25 +508,29 @@ func TestDocuments(t *testing.T) {
 		if blocks == 0 {
 			t.Errorf("%s has no programs", name)
 		}
-		// What the document defines itself is left out of the examples.
-		own := syntax.Parse(name, code.String())
-		files := []*syntax.File{own}
+		files, all := []*syntax.File{nil}, ""
 		for _, p := range paths {
 			src, err := os.ReadFile(p)
 			if err != nil {
 				t.Fatal(err)
 			}
-			f := syntax.Parse(p, string(src))
-			f.Funcs = slices.DeleteFunc(f.Funcs, func(f *syntax.Func) bool {
-				return slices.ContainsFunc(own.Funcs, func(g *syntax.Func) bool { return f.ID == g.ID })
-			})
-			f.Records = slices.DeleteFunc(f.Records, func(r *syntax.Record) bool {
-				return slices.ContainsFunc(own.Records, func(s *syntax.Record) bool { return r.ID == s.ID })
-			})
-			files = append(files, f)
+			files, all = append(files, syntax.Parse(p, string(src))), all+string(src)+"\n"
 		}
-		for _, e := range Check(files).Errors {
-			if e.Pos.File == name {
+		for again := true; again; {
+			again = false
+			files[0] = syntax.Parse(name, code.String())
+			for _, e := range Check(files).Errors {
+				if e.Pos.File != name {
+					continue
+				}
+				// The README quotes examples without everything that they use.
+				if name == "README.md" && e.Missing != nil {
+					if found := regexp.MustCompile(`(?m)^(type )?` + e.Missing.ID + `(\(.*)?\n([ )].*\n)*`).FindString(all); found != "" {
+						code.WriteString(found)
+						again = true
+						break
+					}
+				}
 				t.Error(e)
 			}
 		}

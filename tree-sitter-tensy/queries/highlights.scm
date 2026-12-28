@@ -21,6 +21,7 @@
 (type element: (identifier) @type)
 (index_declaration tag: (identifier) @type)
 ((identifier) @type.builtin (#any-of? @type.builtin "float" "int" "bool"))
+(type element: (qualified name: (identifier) @type))
 (position_type "&" @type.builtin index: (identifier) @variable.parameter)
 
 (field_declaration name: (identifier) @variable.other.member)
@@ -30,6 +31,9 @@
 (function_definition name: (identifier) @function)
 (call function: (identifier) @function.call)
 (gradient function: (identifier) @function.call)
+(call function: (qualified name: (identifier) @function.call))
+(gradient function: (qualified name: (identifier) @function.call))
+(qualified module: (identifier) @namespace)
 (reduction operator: _ @function.builtin)
 (gradient operator: _ @function.builtin)
 ((call function: (identifier) @function.builtin)
@@ -38,3 +42,4 @@
 
 ; Records are built with a call.
 ((call function: (identifier) @type) (#match? @type "^[A-Z]"))
+((call function: (qualified name: (identifier) @type)) (#match? @type "^[A-Z]"))

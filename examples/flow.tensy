@@ -73,7 +73,7 @@ fit(p : Flow) → [step]Flow
         x         = spiral(uniform(3 * seed))
         t         = uniform(for n: 3 * |c| * |n| * step + 3 * n + 1)
         g         = grad{p}(flow_loss)(p, x, cloud(seed + 10^9), t)
-        a, m', v' = adam(g, m, v)
+        a, m', v' = muon.adam(g, m, v)
         p - 0.003 * (1 - step / |step|) * a, m', v'
     trained
 

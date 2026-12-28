@@ -206,7 +206,7 @@ func (s *server) refresh(dir string) {
 		files = append(files, syntax.Parse(p, text))
 	}
 	slices.SortFunc(files, func(a, b *syntax.File) int { return strings.Compare(a.Path, b.Path) })
-	f.table = newTable(syntax.WithLibrary(files))
+	f.table = newTable(syntax.Complete(files, os.ReadFile))
 	f.remember()
 	for p := range s.texts {
 		if filepath.Dir(p) != dir {
@@ -352,6 +352,9 @@ var identifier = regexp.MustCompile(`^\pL[\pL\pN_]*['"]*$`)
 
 // rename changes every mention of a symbol. From an index block, it changes the letter in the whole file.
 func (f *folder) rename(s *Symbol, to string, source func(string) string) (any, error) {
+	if s.Kind == "file" {
+		return nil, fmt.Errorf("rename the file %s itself", filepath.Base(s.Def.File))
+	}
 	letter := s == f.letters[s.Def.File][s.Name]
 	if !identifier.MatchString(to) || slices.Contains(reserved, to) || letter && to != syntax.Letter(to) {
 		return nil, fmt.Errorf("'%s' cannot be a name", to)
@@ -370,7 +373,10 @@ func (f *folder) rename(s *Symbol, to string, source func(string) string) (any, 
 		name := to + strings.TrimPrefix(x.Name, s.Name) // p' follows p
 		declared := func(y *Symbol) bool { return y == f.letters[y.Def.File][y.Name] }
 		for _, y := range f.sites {
-			if y.Name == name && declared(y.Symbol) == declared(x) && (y.Owner == x.Owner || !declared(x) && (shared(y.Symbol) || shared(x))) {
+			// Another file can have the same name, unless both are used without a file in front.
+			b1 := y.Def.File == x.Def.File || y.near(x.Def.File) || x.near(y.Def.File)
+			b2 := y.Owner == x.Owner || b1 && !declared(x) && (shared(y.Symbol) || shared(x))
+			if y.Name == name && declared(y.Symbol) == declared(x) && b2 {
 				return nil, fmt.Errorf("'%s' is already used at %s", name, y.Def)
 			}
 		}

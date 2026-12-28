@@ -115,13 +115,12 @@ class Editor:
             pass
         return answer["result"]
 
-    ## Show the server a file, which must have no errors.
+    ## Show the server a file and return its errors.
     def open(self, path):
         self.send(method="textDocument/didOpen", params=dict(textDocument=dict(uri=path.as_uri(), text=path.read_text())))
         while (note := self.read()).get("method") != "textDocument/publishDiagnostics" or note["params"]["uri"] != path.as_uri():
             pass
-        errors = [d["message"] for d in note["params"]["diagnostics"]]
-        assert not errors, f"{path}: {errors}"
+        return [d["message"] for d in note["params"]["diagnostics"]]
 
 class Source:
     """The Tensy code of an example or a document, with what the editor knows about every name."""
@@ -129,18 +128,22 @@ class Source:
     def __init__(self, editor, name):
         self.editor, self.name = editor, name
         text = (ROOT / name).read_text()
-        self.path = ROOT / name
+        self.path, self.quoted = ROOT / name, {}
         if name.endswith(".md"):  # its programs become one file beside the examples, on the same lines
             folder = TEMP / name.replace("/", "-")
-            folder.mkdir()
+            shutil.copytree(ROOT / "examples", folder)
             text = programs(text)
-            for example in (ROOT / "examples").glob("*.tensy"):
-                if example.stem != "readme":
-                    (folder / example.name).write_text(without(example.read_text(), text))
             self.path = folder / "document.tensy"
             self.path.write_text(text)
         self.rows = text.rstrip().split("\n")
-        editor.open(self.path)
+        errors = editor.open(self.path)
+        # The README quotes examples without everything that they use. That goes below its own lines.
+        while name == README and errors and (lacking := re.match(r"unknown (?:function|type) '(\w+)'", errors[0])):
+            stem, found = definition(lacking[1])
+            self.quoted[lacking[1]] = stem
+            self.path.write_text(text := text + found)
+            errors = editor.open(self.path)
+        assert not errors, f"{name}: {errors}"
 
     ## What an editor shows for a name, as code and remarks, and the place where the name is defined.
     def look(self, row, column):
@@ -157,8 +160,8 @@ class Source:
     ## Where on the website a definition is.
     def address(self, place, name):
         path, row = Path(place["uri"].removeprefix("file://")), place["range"]["start"]["line"]
-        if path.name != "document.tensy":
-            return f"examples/{path.stem}.html#{name}"
+        if path.name != "document.tensy" or name in self.quoted:
+            return f"examples/{self.quoted.get(name, path.stem)}.html#{name}"
         page = next(p for p in pages if p.source == self.name and p.first <= row < p.last)
         return f"{page.address}.html#{name}"
 
@@ -192,6 +195,8 @@ class Source:
         b3 = code.startswith(text + "(")
         kind = "ix" if b1 else "ty" if b2 else "fn" if b3 else "va"
         tip = f'class={kind} data-h={page.tip(code, rest)}'
+        if code.startswith("# "):  # the file in spiral.Net
+            return f'<a href="{page.up}examples/{text}.html" {tip}>{text}</a>'
         if place and (b3 or code.startswith("type ")):
             here = place["uri"] == self.path.as_uri() and place["range"]["start"]["line"] == row
             if here and m.start() == place["range"]["start"]["character"]:
@@ -230,11 +235,12 @@ def programs(text):
     assert count < 100, "a document has too many programs"
     return "\n".join(out) + "\n"
 
-## An example without the functions and types that a document defines itself.
-def without(example, document):
-    for name in re.findall(r"^(?:type )?(?!index$)([^\W\d]\w*)(?=\(|$)", document, flags=re.M):
-        example = re.sub(rf"^(type )?{name}(\(.*)?\n([ )].*\n|\n)*", "", example, flags=re.M)
-    return example
+## The example that defines a function or type, and the lines that do.
+def definition(name):
+    for path in sorted(p for p in (ROOT / "examples").glob("*.tensy") if p.stem != "readme"):
+        if found := re.search(rf"^(type )?{name}(\(.*)?\n([ )].*\n)*", path.read_text(), flags=re.M):
+            return path.stem, found[0]
+    assert False, f"no example defines {name}"
 
 ## The name that GitHub gives a heading in links.
 def slug(title):

@@ -175,7 +175,7 @@ func signature(f *syntax.Func, v *Val) string {
 			out += " : " + t.String()
 		}
 	}
-	return out + ") → " + v.String()
+	return out + ") → " + v.in(f.File)
 }
 
 // ---- made-up lengths ----
@@ -367,8 +367,8 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 	}
 	first := map[string]syntax.Pos{}
 	global := func(n syntax.Name) {
-		// Each file can have its own function of the same name.
-		if old, ok := first[n.ID]; ok && (old.File == n.File || c.records[n.ID] != nil) {
+		// Each file has its own names.
+		if old, ok := first[n.ID]; ok && old.File == n.File {
 			fail(n.Pos, "'%s' is already defined at %s", n.ID, old)
 		} else if builtins[n.ID] != "" || slices.Contains(syntax.Reductions, n.ID) || n.ID == "grad" || n.ID == "value_and_grad" {
 			fail(n.Pos, "'%s' is built in", n.ID)
@@ -393,9 +393,10 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 			fail(t.Pos, "a field needs all its indices, so ... cannot appear here")
 		}
 		switch {
-		case t.Elem == "", t.Elem == "float", t.Elem == "int", t.Elem == "bool", t.Elem[0] == '&', c.records[t.Elem] != nil:
+		case t.Elem == "", t.Elem == "float", t.Elem == "int", t.Elem == "bool", t.Elem[0] == '&', c.typeOf(t) != nil:
 		default:
-			errs = append(errs, &syntax.Error{Pos: t.Pos, Msg: fmt.Sprintf("unknown type '%s'", t.Elem), Missing: t.Elem})
+			n := syntax.Name{Pos: t.Pos, ID: t.Elem}
+			errs = append(errs, &syntax.Error{Pos: t.Pos, Msg: fmt.Sprintf("unknown type '%s'%s", t.Elem, c.homes.Hint(n)), Missing: &n})
 		}
 	}
 	for _, f := range files {
@@ -434,13 +435,18 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 	return errs
 }
 
+// typeOf finds the record that a type names.
+func (c *Compiler) typeOf(t *syntax.Type) *syntax.Record {
+	return c.records[c.homes.Key(syntax.Name{Pos: t.Pos, ID: t.Elem})]
+}
+
 func (c *Compiler) contains(r, target *syntax.Record, seen map[*syntax.Record]bool) bool {
 	if r == nil || seen[r] {
 		return false
 	}
 	seen[r] = true
 	return slices.ContainsFunc(r.Fields, func(f syntax.Param) bool {
-		inner := c.records[f.Type.Elem]
+		inner := c.typeOf(f.Type)
 		return inner != nil && (inner == target || c.contains(inner, target, seen))
 	})
 }

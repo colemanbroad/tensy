@@ -225,3 +225,21 @@ g(a)
           (tuple (binary_expression (identifier) (number)) (identifier))))
       (for_expression (index) (bound (index) (number))
         (block (binary_expression (identifier) (identifier)))))))
+
+==================
+Names of other files
+==================
+
+f(p : spiral.Net, w) = grad{p}(spiral.loss)(p, w.b) + a.g{i}(p.x{i → j}).y
+
+---
+
+(source_file
+  (function_definition (identifier)
+    (parameter_list (parameter (identifier) (type (qualified (identifier) (identifier)))) (parameter (identifier)))
+    (binary_expression
+      (gradient (identifier) (qualified (identifier) (identifier)) (arguments (identifier) (member (identifier) (identifier))))
+      (member
+        (call (qualified (identifier) (identifier)) (index_list (index))
+          (arguments (rename (member (identifier) (identifier)) (index_list (index) (index)))))
+        (identifier)))))

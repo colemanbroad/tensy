@@ -46,15 +46,15 @@ adam(g, m, v)
 
 # The loss before every step. Adam trains the whole network, except that Muon (rule 1)
 # or NorMuon (rule 2) moves its largest matrix. lr is the learning rate of that matrix.
-race(p : Net, x[c n d], rule, lr) → [step]
+race(p : spiral.Net, x[c n d], rule, lr) → [step]
     |step| = 1000
     before, q, m, v, k, u = scan step with before = 0, q = p, m = 0, v = 0, k = 0 * p.wb, u = 0 * p.bb:
-        now, g    = value_and_grad{p}(loss)(q, x)
+        now, g    = value_and_grad{p}(spiral.loss)(q, x)
         a, m', v' = adam(g, m, v)
         b, k'     = muon{h h'}(g.wb, k)
         e, u'     = normuon{h h'}(b, u)
         turn      = a.wb if rule == 0 else b if rule == 1 else e
-        next      = Net(
+        next      = spiral.Net(
             wa = q.wa - 0.01 * a.wa,
             ba = q.ba - 0.01 * a.ba,
             wb = q.wb - lr * turn,
@@ -68,7 +68,7 @@ main()
     |rule| = 3
     |r|    = 6
     lr     = for r: 10^(r / 2 - 2.5)
-    curves = for rule r: race(start(), spirals(), rule, lr)
+    curves = for rule r: race(spiral.start(), spiral.spirals(), rule, lr)
     # Steps with a loss above 0.01 for Adam, Muon and NorMuon, one row per learning rate.
     steps     = for r rule: sum{step} (curves > 0.01)
     adam_loss = curves[rule=0 r=1]

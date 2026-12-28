@@ -215,7 +215,7 @@ func (p *parser) typ() *Type {
 	if p.accept("&") {
 		t.Elem = "&" + p.name("an index").ID
 	} else if p.peek().Kind == "name" {
-		t.Elem = p.name("a type").ID
+		t.Elem = p.outside("a type").ID
 	}
 	return t
 }
@@ -589,34 +589,25 @@ func (p *parser) primary() Expr {
 	case p.is("["):
 		return p.array()
 	case t.Kind == "name":
+		// A field cannot be called, so muon.adam(x) is a function of another file.
+		if p.toks[p.at+1].Text == "." && p.toks[p.at+2].Kind == "name" && p.binds(p.at+3) {
+			c := &Call{Pos: t.Pos, Fn: p.outside("a function")}
+			p.lists(c)
+			return c
+		}
 		n := p.name("a value")
 		if (n.ID == "grad" || n.ID == "value_and_grad") && p.accept("{") {
 			c := &Call{Pos: t.Pos, Grad: n.ID, Wrt: p.name("a parameter")}
 			p.expect("}")
 			p.expect("(")
-			c.Fn = p.name("a function")
+			c.Fn = p.outside("a function")
 			p.expect(")")
 			p.arguments(c)
 			return c
 		}
-		if p.is("(") {
+		if p.binds(p.at) {
 			c := &Call{Pos: t.Pos, Fn: n}
-			p.arguments(c)
-			return c
-		}
-		if p.is("{") && p.binds() {
-			c := &Call{Pos: t.Pos, Fn: n}
-			p.next()
-			for !p.accept("}") {
-				if p.accept("->") {
-					c.Out = [][]string{}
-				} else if c.Out != nil {
-					c.Out = append(c.Out, p.group())
-				} else {
-					c.In = append(c.In, p.group())
-				}
-			}
-			p.arguments(c)
+			p.lists(c)
 			return c
 		}
 		return &n
@@ -665,10 +656,43 @@ func (p *parser) array() Expr {
 	return a
 }
 
-// binds tells the call f{i → j}(x) from the rename x{i → j}.
-func (p *parser) binds() bool {
-	end := slices.IndexFunc(p.toks[p.at:], func(t Token) bool { return t.Text == "}" || t.Kind == "line" || t.Kind == "end" })
-	return p.toks[p.at+end].Text == "}" && p.toks[p.at+end+1].Text == "("
+// outside reads the name of a function or type, with its file in front if that is another one.
+func (p *parser) outside(what string) Name {
+	n := p.name(what)
+	if !p.accept(".") {
+		return n
+	}
+	last := p.name(what)
+	last.ID = n.ID + "." + last.ID
+	p.file.Outside = append(p.file.Outside, last)
+	return last
+}
+
+// binds tells whether the arguments of a call start at a token, as in f(x) and f{i → j}(x), but not in x{i → j}.
+func (p *parser) binds(at int) bool {
+	if p.toks[at].Text == "{" {
+		at += 1 + slices.IndexFunc(p.toks[at:], func(t Token) bool { return t.Text == "}" || t.Kind == "line" || t.Kind == "end" })
+		if p.toks[at-1].Text != "}" {
+			return false
+		}
+	}
+	return p.toks[at].Text == "("
+}
+
+// lists reads the indices of a call, if it lists some, and its arguments.
+func (p *parser) lists(c *Call) {
+	if p.accept("{") {
+		for !p.accept("}") {
+			if p.accept("->") {
+				c.Out = [][]string{}
+			} else if c.Out != nil {
+				c.Out = append(c.Out, p.group())
+			} else {
+				c.In = append(c.In, p.group())
+			}
+		}
+	}
+	p.arguments(c)
 }
 
 func (p *parser) arguments(c *Call) {

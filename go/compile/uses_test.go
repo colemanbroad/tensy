@@ -61,7 +61,7 @@ mix(x[a c ...], w[c d]) = x *c w
 		"f(x[b]) = total(Lev(data=x{b → n}))":                 "→ n",
 		"f(x[b p]) = grad{x}(sq)(x)\nsq(x[(i)]) = sum{i} x^2": "sum{i} in sq",
 	} {
-		r := Check([]*syntax.File{syntax.Parse("lib", lib), syntax.Parse("a", src+"\n")})
+		r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", src+"\n")})
 		var got []string
 		for _, u := range r.Uses["f"]["b"] {
 			text := u.Text
@@ -75,7 +75,7 @@ mix(x[a c ...], w[c d]) = x *c w
 		}
 	}
 	// A record hides its index n, but total sums over it.
-	r := Check([]*syntax.File{syntax.Parse("lib", lib), syntax.Parse("a", "f(x[n]) = total(Lev(data=x))\n")})
+	r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", "f(x[n]) = total(Lev(data=x))\n")})
 	if u := r.Uses["f"]["n"]; len(u) != 2 || u[0].Text != "sum{n}" && u[1].Text != "sum{n}" {
 		t.Errorf("the index of a record has the uses %v", u)
 	}

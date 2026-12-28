@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -73,20 +72,19 @@ func read(paths []string) []*syntax.File {
 		}
 		files = append(files, syntax.Parse(p, string(src)))
 	}
-	return syntax.WithLibrary(files)
+	return files
 }
 
-// checked reads files, the standard library and what they need from their folders, and stops at errors.
-// own are the files that were named.
+// checked reads files, the standard library and the files that they name, and stops at errors.
+// own are the files that were named on the command line.
 func checked(paths []string) (files, own []*syntax.File, report *compile.Report) {
-	files = read(paths)
-	own = files[len(files)-len(paths):]
+	own = read(paths)
+	files = syntax.Complete(own, os.ReadFile)
 	report = compile.Check(files)
-	for more := missing(files, report); len(more) > 0; more = missing(files, report) {
-		files = append(files, more...)
-		report = compile.Check(files)
-	}
 	for _, e := range report.Errors {
+		if e.Missing != nil && !strings.Contains(e.Msg, ". ") {
+			e.Msg += syntax.FindHomes(append(neighbors(e.Missing.File), files...)).Hint(*e.Missing)
+		}
 		fmt.Fprintln(os.Stderr, e)
 	}
 	if len(report.Errors) > 0 {
@@ -95,33 +93,15 @@ func checked(paths []string) (files, own []*syntax.File, report *compile.Report)
 	return files, own, report
 }
 
-// missing finds the files that define the functions and types that others lack, in the same folder as those.
-func missing(files []*syntax.File, report *compile.Report) (more []*syntax.File) {
-	for _, e := range report.Errors {
-		defines := func(f *syntax.File) bool {
-			return slices.ContainsFunc(f.Funcs, func(fn *syntax.Func) bool { return fn.ID == e.Missing }) ||
-				slices.ContainsFunc(f.Records, func(r *syntax.Record) bool { return r.ID == e.Missing })
-		}
-		if e.Missing == "" || slices.ContainsFunc(more, defines) {
-			continue
-		}
-		paths, _ := filepath.Glob(filepath.Join(filepath.Dir(e.File), "*.tensy"))
-		var found []*syntax.File
-		var names []string
-		for _, p := range paths {
-			if src, err := os.ReadFile(p); err == nil {
-				if f := syntax.Parse(p, string(src)); defines(f) {
-					found, names = append(found, f), append(names, filepath.Base(p))
-				}
-			}
-		}
-		if len(found) == 1 {
-			more = append(more, found[0])
-		} else if len(found) > 1 {
-			e.Msg += fmt.Sprintf(". It is in %s, so name the file you mean", strings.Join(names, " and "))
+// neighbors reads the files in the folder of another one, to say where a missing name is.
+func neighbors(path string) (files []*syntax.File) {
+	paths, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.tensy"))
+	for _, p := range paths {
+		if src, err := os.ReadFile(p); err == nil {
+			files = append(files, syntax.Parse(p, string(src)))
 		}
 	}
-	return more
+	return files
 }
 
 // items splits a=1,b=2.
