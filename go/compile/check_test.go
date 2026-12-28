@@ -38,6 +38,7 @@ func TestRejects(t *testing.T) {
 		{"f(x[b c]) → [c] = x", "1", "has index 'b'"},
 		{"f(x[b c]) = for c. soft{c}(x)", "1", "c"},
 		{"f(x[b], y[c]) = x *b y", "1", "b"},
+		{"f(x[b], y[b]) = (x, 2) *b y", "1", "'*b' cannot take a tuple"},
 		{"f(x[b]) = sum{c} x", "1", "c"},
 		{"f(x[b], x[c]) = x", "1", "appears twice"},
 		{"f(x[b b]) = x", "1", "appears twice"},

@@ -615,6 +615,9 @@ func (s *scope) product(e *syntax.Contract) *Val {
 	over := s.expand(e.Over)
 	in := s.without(over)
 	a, b := in.eval(e.L), in.eval(e.R)
+	if a.Node == nil && a.Rec == "" || b.Node == nil && b.Rec == "" {
+		s.fail(e.Pos, "'*%s' cannot take a tuple. Unpack it first, as in a, b = t", strings.Join(e.Over, " "))
+	}
 	for _, o := range over {
 		for _, v := range []*Val{a, b} {
 			if !v.has(o) {
