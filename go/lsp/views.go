@@ -200,6 +200,9 @@ func (f *folder) compiled(s site, at syntax.Pos, source func(string) string) str
 func (f *folder) outline(path string) []object {
 	out := []object{}
 	add := func(n syntax.Name, kind, last int, detail string, children []object) {
+		if children == nil {
+			children = []object{}
+		}
 		whole := object{"start": object{"line": n.Line - 1, "character": 0}, "end": object{"line": last, "character": 0}}
 		out = append(out, object{"name": n.ID, "detail": detail, "kind": kind, "range": whole, "selectionRange": span(n.Pos), "children": children})
 	}
