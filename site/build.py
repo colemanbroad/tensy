@@ -75,7 +75,7 @@ EXAMPLES = {
 }
 TITLES = {name: title for group in EXAMPLES.values() for name, title in group.items()} | {"stdlib": "Standard library"}
 FILMS = dict(spiral="spiral", flow="flow", motion="motion", elasticity="beam", mandel="mandel")  # pictures of whole examples
-GALLERY = [("train", "spiral"), ("flow", "flow"), ("elements", "beam"), ("mandelbrot", "mandel"), ("motion", "motion")]
+GALLERY = dict(flow="flow", motion="motion", elements="beam", mandelbrot="mandel")  # films on the first page, below the spirals
 # One line of the README for each page of a group
 LINES = {
     "attention": "a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)",
@@ -165,14 +165,16 @@ class Source:
     def paint(self, first, last, page):
         out, inside = [], False
         for row in range(first, last):
-            line, start = "", self.rows[row] if row < len(self.rows) else ""
-            for m in TOKEN.finditer(start):
-                line += self.token(m, row, page)
+            start = self.rows[row] if row < len(self.rows) else ""
             if start and start[0] not in " #)":  # hovering over an index marks it in one definition
                 out.append("</span>" * inside + "<span class=d>")
                 inside = True
-            out.append(f"<span class=l>{line}</span>\n")
+            indent = len(start) - len(start.lstrip())  # for the rest of a line that is too long
+            out.append(f"<span class=l{f' style=--i:{indent}' * (indent > 0)}>{self.line(row, page)}\n</span>")
         return "".join(out) + "</span>" * inside
+
+    def line(self, row, page):
+        return "".join(self.token(m, row, page) for m in TOKEN.finditer(self.rows[row])) if row < len(self.rows) else ""
 
     def token(self, m, row, page):
         text, kind = re.sub(r"^ma\d\d$", "main", m[0]), m.lastgroup
@@ -263,7 +265,7 @@ markdown = MarkdownIt("commonmark").enable("table")
 ## The HTML of some parts of a document. A page that shows one section uses its heading as the title.
 def render(tokens, page, sources):
     top = next((int(t.tag[1]) for t in tokens if t.type == "heading_open"), 1)
-    out = []
+    blocks, out = [], []  # finished parts as (kind, HTML), and the pieces of the next one
     for i, t in enumerate(tokens):
         for x in t.children or []:
             for key in {"link_open": ["href"], "image": ["src"]}.get(x.type, []):
@@ -288,7 +290,38 @@ def render(tokens, page, sources):
             out.append("</table></div>")
         else:
             out.append(markdown.renderer.render([t], markdown.options, {}))
-    return "".join(out)
+        if t.level == 0 and t.nesting <= 0:
+            blocks.append((kind(tokens, i), "".join(out)))
+            out = []
+    return beside(blocks)
+
+## What the block that ends with token i is, for placing it beside others.
+def kind(tokens, i):
+    t = tokens[i]
+    if t.type == "fence":
+        return {"tensy": "code", "": "code", "text": "output"}.get(t.info, "prose")
+    if t.type == "paragraph_close" and [x.type for x in tokens[i - 1].children] == ["image"]:
+        return "film" if Path(tokens[i - 1].children[0].attrGet("src")).stem in FILMS.values() else "picture"
+    return "title" if t.type == "heading_close" and t.tag == "h1" else "prose"
+
+## Two columns, with the output on the right. On small screens it goes between the other two.
+def columns(before, side, after=""):
+    return f"<div class=beside><div class=before>{before}</div><div class=side>{side}</div><div class=after>{after}</div></div>"
+
+## Put a film beside all that a page says, and other output beside the code before it.
+def beside(blocks):
+    kinds, parts = [k for k, _ in blocks], [text for _, text in blocks]
+    if "film" in kinds:
+        start, at = kinds.index("title") + 1, kinds.index("film")
+        return "".join(parts[:start]) + columns("".join(parts[start:at]), parts[at], "".join(parts[at + 1:]))
+    for i, k in enumerate(kinds):
+        b1 = k == "output" and kinds[i - 1] == "code"
+        b2 = k == "output" and kinds[i - 2:i] == ["code", "prose"]
+        b3 = k == "picture"
+        if b1 or b2 or b3:
+            start = i - 2 if b2 else i - 1
+            parts[start:i + 1] = [columns("".join(parts[start:i]), parts[i])] + [""] * (i - start)
+    return "".join(parts)
 
 ## Split the README at its headings, into {title: tokens}. What comes first has the title "".
 def split(tokens):
@@ -310,10 +343,12 @@ def example(page, name, sources):
     source = sources[page.source]
     page.title = TITLES[name]
     code = source.paint(0, len(source.rows), page)
-    film = f'<img src="../pictures/{FILMS[name]}.svg" alt="{escape(about(name))}">' if name in FILMS else ""
+    code = f"<pre class='tensy numbered'><code>{code}</code></pre>"
+    if name in FILMS:
+        code = columns("", f'<img src="../pictures/{FILMS[name]}.svg" alt="{escape(about(name))}">', code)
     listed = "".join(f'<a href="#{n}">{n}</a> ' for n, *_ in page.finds)
-    page.body = (f"<h1>{escape(page.title)}</h1><p>{escape(about(name))}</p><p class=file>examples/{name}.tensy</p>{film}"
-                 f"<nav class=defs aria-label='In this file'>{listed}</nav><pre class='tensy numbered'><code>{code}</code></pre>")
+    page.body = (f"<h1>{escape(page.title)}</h1><p>{escape(about(name))}</p><p class=file>examples/{name}.tensy</p>"
+                 f"<nav class=defs aria-label='In this file'>{listed}</nav>{code}")
 
 def catalog(page):
     page.title = "Examples"
@@ -328,22 +363,29 @@ def oneline(text, page, sources):
     source = sources[README]
     row = next((i for i, r in enumerate(source.rows) if r.strip() == text), None)
     assert row is not None, f"the README has no line {text}"
-    code = re.sub(r"  +", " ", source.paint(row, row + 1, page)).replace("<span class=l> ", "<span class=l>").strip()
-    return f"<code class=tensy>{code}</code>".replace(' id="', ' data-id="')
+    return f"<code class=tensy>{re.sub(r'  +', ' ', source.line(row, page)).strip()}</code>".replace(' id="', ' data-id="')
+
+## A film and all programs in the README's section about it.
+def showcase(address, picture, page, parts, sources, titles, before=""):
+    section = next(e[3] for group in MENU.values() for e in group if e[0] == address)
+    code = "".join(f"<pre class=tensy><code>{sources[README].paint(t.map[0] + 1, t.map[1] - 1, page)}</code></pre>" for t in parts[section] if t.type == "fence" and t.info == "tensy")
+    image = f'<a href="{address}.html"><img src="pictures/{picture}.svg" alt="{escape(titles[address])}"></a>'
+    return columns(before, image, code.replace(' id="', ' data-id="'))
 
 def home(page, parts, sources, titles):
     intro = parts[""][3:]  # without the title
     headline = plain(intro[1]).strip()
     page.title = "Tensy"
     lede = render(intro[3:], page, sources).replace('To skip ahead and run\nsomething, <a href="try.html">try it</a>.', "")  # there is a button
-    films = "".join(f'<a href="{a}.html"><img src="pictures/{p}.svg" alt="" loading=lazy><span>{escape(titles[a])}</span></a>' for a, p in GALLERY[1:])
+    lede += "<p class=go><a class=main href=try.html>Try it</a><a href=tour.html>Take the tour</a></p>"
+    first = showcase("train", "spiral", page, parts, sources, titles, lede)
+    films = "".join(f'<h3><a href="{a}.html">{escape(titles[a])}</a></h3>{showcase(a, picture, page, parts, sources, titles)}' for a, picture in GALLERY.items())
     lines = "".join(f'<li><a href="{a}.html">{escape(titles[a])}</a>{oneline(text, page, sources)}</li>' for a, text in LINES.items())
     bug, after = (render(parts[h], page, sources).replace("<h1", "<h2").replace("</h1", "</h2") for h in HOME)
     page.body = (
-        f"<section class=hero><div><h1>{escape(headline)}</h1>{lede}<p class=go><a class=main href=try.html>Try it</a><a href=tour.html>Take the tour</a></p></div>"
-        f'<a href="train.html"><img src="pictures/spiral.svg" alt="A film in a terminal. A network learns which of two spirals each point belongs to"></a></section>'
+        f"<section class=hero><h1>{escape(headline)}</h1>{first}</section>"
         f"<section class=bug>{bug}</section>"
-        f"<section><h2>Watch it run</h2><div class=films>{films}</div></section>"
+        f"<section class=films><h2>Watch it run</h2>{films}</section>"
         f"<section><h2>Familiar code, shorter</h2><p>Hover over any name to see its type. A function's name leads to its definition.</p><ul class=lines>{lines}</ul></section>"
         f"<section class=after>{after}</section>")
 
