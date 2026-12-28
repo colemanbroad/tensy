@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/go-xla/installer"
 	"github.com/gomlx/go-xla/pjrt"
 
@@ -117,6 +118,8 @@ func Upload(client *pjrt.Client, l compile.Leaf, xs []float64) (*pjrt.Buffer, er
 		return pjrt.ArrayToBuffer(client, xs, dims...)
 	case "f32":
 		return pjrt.ArrayToBuffer(client, cast(xs, func(x float64) float32 { return float32(x) }), dims...)
+	case "i32":
+		return pjrt.ArrayToBuffer(client, cast(xs, func(x float64) int32 { return int32(x) }), dims...)
 	case "i1":
 		return pjrt.ArrayToBuffer(client, cast(xs, func(x float64) bool { return x != 0 }), dims...)
 	}
@@ -132,6 +135,9 @@ func Download(b *pjrt.Buffer, dt string) ([]float64, error) {
 	case "f32":
 		xs, _, err := pjrt.BufferToArray[float32](b)
 		return cast(xs, func(x float32) float64 { return float64(x) }), err
+	case "i32":
+		xs, _, err := pjrt.BufferToArray[int32](b)
+		return cast(xs, func(x int32) float64 { return float64(x) }), err
 	case "i1":
 		xs, _, err := pjrt.BufferToArray[bool](b)
 		return cast(xs, func(x bool) float64 {
@@ -226,4 +232,53 @@ func (p *Program) Call(in, out []Host) error {
 		}
 		return b, nil
 	}, func(i int, b *pjrt.Buffer) error { return out[i].get(b) })
+}
+
+func pjrtDType(dt string) (dtypes.DType, error) {
+	switch dt {
+	case "f32":
+		return dtypes.Float32, nil
+	case "f64":
+		return dtypes.Float64, nil
+	case "bf16":
+		return dtypes.BFloat16, nil
+	case "i64":
+		return dtypes.Int64, nil
+	case "i32":
+		return dtypes.Int32, nil
+	case "i1":
+		return dtypes.Bool, nil
+	}
+	return dtypes.InvalidDType, fmt.Errorf("unsupported dtype %q", dt)
+}
+
+func intDims(dims []int64) []int {
+	out := make([]int, len(dims))
+	for i, d := range dims {
+		out[i] = int(d)
+	}
+	return out
+}
+
+// RunRaw executes the program reading raw row-major host bytes for each input
+// and writing raw host bytes into each output buffer.
+func (p *Program) RunRaw(inData, outData [][]byte) error {
+	if len(inData) != len(p.Inputs) {
+		return fmt.Errorf("expected %d inputs, got %d", len(p.Inputs), len(inData))
+	}
+	if len(outData) != len(p.Outputs) {
+		return fmt.Errorf("expected %d outputs, got %d", len(p.Outputs), len(outData))
+	}
+	return p.execute(func(i int, l compile.Leaf) (*pjrt.Buffer, error) {
+		dt, err := pjrtDType(l.DType)
+		if err != nil {
+			return nil, err
+		}
+		return p.client.BufferFromHost().FromRawData(inData[i], dt, intDims(l.Dims)).Done()
+	}, func(i int, b *pjrt.Buffer) error {
+		if len(outData[i]) == 0 {
+			return nil
+		}
+		return b.ToHost(outData[i])
+	})
 }

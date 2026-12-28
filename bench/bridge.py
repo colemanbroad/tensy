@@ -2,6 +2,7 @@
 
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 import jax
@@ -78,6 +79,59 @@ def compare(wide):
         (y, i, q), pull = jax.vjp(ours, p, x)
         seeds = (jnp.cos(y), np.zeros(i.shape, jax.dtypes.float0), jax.tree.map(jnp.sin, q))
         check("the gradient of several results", 1e-13 * loose, pull(seeds), jax.vjp(theirs, p, x)[1](seeds))
+
+        # Calling pull twice with different cotangents reuses the saved residuals without re-running forward.
+        seeds2 = (jnp.sin(y), np.zeros(i.shape, jax.dtypes.float0), jax.tree.map(jnp.cos, q))
+        check("second vjp pullback", 1e-13 * loose, pull(seeds2), jax.vjp(theirs, p, x)[1](seeds2))
+
+        # Verify single subprocess compilation for split VJP and that backward does not duplicate the forward loop.
+        orig_tensy = tensy.tensy
+        calls = []
+        def counted(*args):
+            calls.append(args)
+            return orig_tensy(*args)
+        tensy.tensy = counted
+        try:
+            fresh = tensy.load(file)
+            g = jax.jit(jax.grad(lambda p, x: (fresh.mixed(p, x, at, steps=3)[0] ** 2).mean()))(p, x)
+            hlo_calls = [c for c in calls if c and c[0] == "hlo"]
+            assert len(hlo_calls) == 1, f"expected 1 hlo compile for split VJP, got {len(hlo_calls)}: {hlo_calls}"
+        finally:
+            tensy.tensy = orig_tensy
+        check("single-compile non-scalar grad", 1e-12 * loose, g, jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x))
+
+        # Schedule support (recompute loop in backward) and bf16 internal precision with split residuals.
+        sched_file = Path(folder) / "mixed.sched"
+        sched_file.write_text("mixed/y: recompute\n")
+        remat_mod = tensy.load(file, schedule=sched_file)
+        remat_g = jax.jit(jax.grad(lambda p, x: (remat_mod.mixed(p, x, at, steps=3)[0] ** 2).mean()))(p, x)
+        check("recompute schedule in jit+grad", 1e-12 * loose, remat_g, jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x))
+
+        bf16_file = Path(folder) / "bf16.prec"
+        bf16_file.write_text("*: f32\nmixed/y: storage bf16\n")
+        bf16_mod = tensy.load(file, precision=bf16_file)
+        bf16_g = jax.jit(jax.grad(lambda p, x: (bf16_mod.mixed(p, x, at, steps=3)[0] ** 2).mean()))(p, x)
+        check("bf16 residuals in split VJP", 5e-2, bf16_g, jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x))
+
+        # Probes: sliced loop probes, chained probes, inside jit and value_and_grad(..., has_aux=True).
+        probed = module.mixed.probe("mixed/y/y[step=::2]")
+        (out_p, logged) = jax.jit(lambda p, x: probed(p, x, at, steps=4))(p, x)
+        y0 = x @ p["w"] + p["b"]
+        want_steps = jnp.stack([y0, jnp.sin(jnp.sin(y0))])
+        check("sliced loop probe in jit", 1e-13 * loose, logged["mixed/y/y[step=::2]"], want_steps)
+
+        def probed_loss(p, x):
+            res, aux = module.mixed.probe("mixed/y/y[step=-1]").probe("mixed/y")(p, x, at, steps=3)
+            return (res[0] ** 2).mean(), aux
+        (val_p, aux_p), grad_p = jax.jit(jax.value_and_grad(probed_loss, has_aux=True))(p, x)
+        want_v, want_g = jax.value_and_grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x)
+        check("probed value_and_grad(has_aux)", 1e-12 * loose, (val_p, grad_p), (want_v, want_g))
+        check("chained probe values", 1e-13 * loose, aux_p["mixed/y"], jnp.sin(jnp.sin(jnp.sin(y0))))
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            module.mixed.probe("mixed/missing")(p, x, at, steps=3)
+            assert any("matches nothing" in str(w.message) for w in caught), f"expected warning for unmatched probe, got {caught}"
 
         def train(f):
             step = lambda p, _: (lambda v, g: (jax.tree.map(lambda a, b: a - 0.1 * b, p, g), v))(*jax.value_and_grad(lambda p: (f(p, x)[0] ** 2).mean())(p))

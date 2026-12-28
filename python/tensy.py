@@ -4,7 +4,8 @@
     loss, grads = jax.jit(jax.value_and_grad(unet.loss))(params, x, y)
 
 A record is a dict with one entry per field. Tensy compiles a function once for each set of
-shapes. It takes the gradients too, so JAX never looks inside. Use `for b:` instead of jax.vmap.
+shapes, splitting forward (with residuals) and backward so composed layers never run forward
+twice. Use `for b:` instead of jax.vmap.
 """
 
 import functools
@@ -12,6 +13,7 @@ import json
 import re
 import shutil
 import subprocess
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -22,13 +24,15 @@ from jaxlib.mlir.dialects import stablehlo
 from jaxlib.mlir.passmanager import PassManager
 
 stablehlo.register_stablehlo_passes()
-TYPES = dict(f32=jnp.float32, f64=jnp.float64, i32=jnp.int32, i64=jnp.int64, i1=jnp.bool_)
+TYPES = dict(bf16=jnp.bfloat16, f32=jnp.float32, f64=jnp.float64, i32=jnp.int32, i64=jnp.int64, i1=jnp.bool_)
 
 ## Run the tensy command and return what it prints.
 def tensy(*args):
-    assert shutil.which("tensy"), "the tensy command is missing. Install it with: go install ./cmd/tensy"
+    if not shutil.which("tensy"):
+        raise RuntimeError("the tensy command is missing. Install it with: go install ./cmd/tensy")
     out = subprocess.run(["tensy", *args], capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip() or f"tensy exited with code {out.returncode}")
     return out.stdout
 
 ## The arrays of a tree by path, such as w.inc.wa.
@@ -36,8 +40,8 @@ def flat(tree):
     name = lambda key: str(getattr(key, "key", getattr(key, "name", getattr(key, "idx", key))))
     return {".".join(map(name, keys)): x for keys, x in jax.tree_util.tree_flatten_with_path(tree)[0]}
 
-## Results by path, such as out_1.w, as a tuple if there are several. Records become dicts.
-def nested(outs):
+## Group dotted paths such as out_1.w into nested dicts.
+def tree_from_paths(outs):
     top = {}
     for path, x in outs.items():
         *above, last = path.split(".")
@@ -45,7 +49,19 @@ def nested(outs):
         for name in above:
             at = at.setdefault(name, {})
         at[last] = x
+    return top
+
+## Results by path, such as out_1.w, as a tuple if there are several. Records become dicts.
+def nested(outs):
+    top = tree_from_paths(outs)
     return top["out"] if "out" in top else tuple(top.values())
+
+## Static metadata carried from forward to backward in custom_vjp without becoming JAX leaves.
+class _Static:
+    def __init__(self, value):
+        self.value = value
+
+jax.tree_util.register_pytree_node(_Static, lambda s: ((), s.value), lambda value, _: _Static(value))
 
 ## A program in the format that JAX loads, which has no erf of its own.
 def serialized(text):
@@ -58,35 +74,66 @@ class Program:
     """A function compiled for the shapes of its inputs. Takes and returns arrays by path."""
 
     def __init__(self, file, name, shapes, *flags):
-        flags = ["--fn", name, "--shapes", ",".join(f"{k}={'x'.join(map(str, s))}" for k, s in shapes), *flags, file]
-        info = json.loads(tensy("hlo", "--inspect", *flags))
-        self.ins, self.outs = ({x["Path"]: jax.core.ShapedArray(tuple(x["Dims"] or ()), TYPES[x["DType"]]) for x in info[k] or []} for k in ("In", "Out"))
+        cmd = ["--fn", name, "--shapes", ",".join(f"{k}={'x'.join(map(str, s))}" for k, s in shapes), *flags, file]
+        self._load(name, json.loads(tensy("hlo", "--json", *cmd)))
+
+    @classmethod
+    def _from_bundle(cls, name, info):
+        prog = cls.__new__(cls)
+        prog._load(name, info)
+        return prog
+
+    def _load(self, name, info):
+        for p in info.get("UnmatchedProbes") or ():
+            warnings.warn(f'probe "{p}" matches nothing', stacklevel=3)
+        self.ins = {x["Path"]: jax.core.ShapedArray(tuple(x["Dims"] or ()), TYPES[x["DType"]]) for x in info["In"] or []}
+        self.outs = {x["Path"]: jax.core.ShapedArray(tuple(x["Dims"] or ()), TYPES[x["DType"]]) for x in info["Out"] or []}
+        out_list = info["Out"] or []
+        self.results = [x["Path"] for x in out_list[:info["Results"]]]
+        self.probes = [x["Path"] for x in out_list[info["Results"]:] if x["Path"].startswith("probe:")]
         ins, outs = tuple(self.ins.values()), tuple(self.outs.values())
         # JAX has no official way to load a program that it did not make, so this fills in all fields of an exported one.
         self.exported = export.Exported(
             fun_name=name, in_tree=jax.tree.structure((ins, {})), in_avals=ins, out_tree=jax.tree.structure(outs), out_avals=outs,
             _in_named_shardings=(None,) * len(ins), _out_named_shardings=(None,) * len(outs), in_shardings_hlo=(None,) * len(ins), out_shardings_hlo=(None,) * len(outs),
             nr_devices=1, platforms=("cpu",), ordered_effects=(), unordered_effects=(), disabled_safety_checks=(export.DisabledSafetyCheck.platform(),),
-            mlir_module_serialized=serialized(tensy("hlo", *flags)),
+            mlir_module_serialized=serialized(info["MLIR"]),
             calling_convention_version=export.maximum_supported_calling_convention_version, module_kept_var_idx=tuple(range(len(ins))), uses_global_constants=False, _get_vjp=None)
+        self.backward = Program._from_bundle(f"{name}_vjp", info["Backward"]) if info.get("Backward") else None
 
     def __call__(self, arrays):
         return dict(zip(self.outs, self.exported.call(*(arrays[k].astype(x.dtype) for k, x in self.ins.items()))))
 
 class Function:
-    def __init__(self, file, name, types, flags):
-        self.file, self.name, self.types, self.flags = file, name, types, flags
+    def __init__(self, file, name, types, flags, probes=()):
+        self.file, self.name, self.types, self.flags, self.probes = file, name, types, tuple(flags), tuple(probes)
+
+    ## Return a callable that also returns a dict of probed inner values: `(result, probed)`.
+    ## Works inside jax.jit and with `jax.value_and_grad(..., has_aux=True)`.
+    def probe(self, *paths):
+        if not paths:
+            raise ValueError("probe needs at least one path such as 'f/x'")
+        return Function(self.file, self.name, self.types, self.flags, (*self.probes, *paths))
 
     def __call__(self, *args, **named):
         inputs = dict(zip(self.types, args)) | named
-        assert len(args) <= len(self.types) and inputs.keys() == self.types.keys(), f"{self.name} takes {', '.join(self.types)}"
+        if len(args) > len(self.types) or inputs.keys() != self.types.keys():
+            raise TypeError(f"{self.name} takes {', '.join(self.types)}")
         ints = {k: x for k, x in inputs.items() if self.types[k] == "int" and type(x) is int}  # such as a number of steps
         arrays = {k: jax.tree.map(jnp.asarray, x) for k, x in inputs.items() if k not in ints}
         return self.differentiable(",".join(f"{k}={x}" for k, x in ints.items()))(arrays)
 
     @functools.cache
     def program(self, shapes, *flags):
-        return Program(self.file, self.name, shapes, *self.flags, *flags)
+        probe_flags = ("--probe", ",".join(self.probes)) if self.probes else ()
+        return Program(self.file, self.name, shapes, *self.flags, *probe_flags, *flags)
+
+    def _unpack(self, prog, outs):
+        result = nested({k: outs[k] for k in prog.results})
+        if not self.probes:
+            return result
+        logged = tree_from_paths({k.removeprefix("probe:"): outs[k] for k in prog.probes})
+        return result, logged
 
     ## The function of its arrays, for some integers.
     @functools.cache
@@ -94,31 +141,35 @@ class Function:
         def program(arrays, *flags):
             wide = any(x.dtype == jnp.float64 for x in arrays.values())
             options = {"--f64": wide, "--i32": not jax.config.jax_enable_x64, "--gpu": jax.default_backend() != "cpu"}
-            return self.program(tuple((k, x.shape) for k, x in arrays.items()), "--static", ints, *flags, *(k for k, on in options.items() if on))
+            extra = ("--static", ints) if ints else ()
+            return self.program(tuple((k, x.shape) for k, x in arrays.items()), *extra, *flags, *(k for k, on in options.items() if on))
 
         def value(inputs):
             arrays = flat(inputs)
-            return nested(program(arrays)(arrays))
+            prog = program(arrays)
+            return self._unpack(prog, prog(arrays))
 
-        ## A loss computes its gradients right away, so that nothing runs twice.
         def forward(inputs):
             arrays = flat(inputs)
-            pull = program(arrays, "--vjp")
-            if "ct.out" in pull.ins and pull.ins["ct.out"].shape == ():
-                outs = pull(arrays | {"ct.out": jnp.ones(())})
-                return outs["out"], (inputs, outs)
-            return value(inputs), (inputs, None)
+            fwd = program(arrays, "--split")
+            outs = fwd(arrays)
+            bwd = fwd.backward
+            saved = {k: arrays[k] if k in arrays else outs[k] for k in bwd.ins if not k.startswith("ct.")}
+            meta = _Static((fwd, jax.tree.structure(inputs), tuple(arrays)))
+            return self._unpack(fwd, outs), (meta, saved)
 
-        def backward(saved, ct):
-            inputs, outs = saved
-            arrays = flat(inputs)
-            if outs is None:
-                pull = program(arrays, "--vjp")
-                names = list(dict.fromkeys(k.split(".")[0] for k in pull.outs if not k.startswith("grad.")))
-                parts = dict(zip(names, ct)) if isinstance(ct, tuple) else {"out": ct}
-                outs, ct = pull(arrays | {f"ct.{k}": x for k, x in flat(parts).items()}), 1
-            grads = [outs[f"grad.{k}"] * ct if f"grad.{k}" in outs else None for k in arrays]
-            return (jax.tree.unflatten(jax.tree.structure(inputs), grads),)
+        def backward(res, ct):
+            meta, saved = res
+            fwd, in_tree, array_keys = meta.value
+            bwd = fwd.backward
+            if self.probes:
+                ct, _ = ct
+            names = list(dict.fromkeys(k.split(".")[0] for k in fwd.results))
+            parts = dict(zip(names, ct)) if len(names) > 1 else {names[0]: ct}
+            seeds = {f"ct.{k}": x for k, x in flat(parts).items() if f"ct.{k}" in bwd.ins}
+            grads_by_path = bwd(saved | seeds)
+            grads = [grads_by_path[f"grad.{k}"] if f"grad.{k}" in grads_by_path else None for k in array_keys]
+            return (jax.tree.unflatten(in_tree, grads),)
 
         f = jax.custom_vjp(value)
         f.defvjp(forward, backward)
@@ -131,6 +182,11 @@ class Module:
             pairs = [re.fullmatch(r"([^\[ ]+)(.*)", p).groups() for p in params.split(", ") if p]
             setattr(self, name, Function(file, name, {k: rest.removeprefix(" : ") for k, rest in pairs}, flags))
 
-## The functions of a file, as attributes. A precision file can set the formats inside them.
-def load(file, precision=None):
-    return Module(str(file), ["--precision", str(precision)] if precision else [])
+## The functions of a file, as attributes. Precision and schedule files set formats and checkpointing inside them.
+def load(file, precision=None, schedule=None):
+    flags = []
+    if precision:
+        flags += ["--precision", str(precision)]
+    if schedule:
+        flags += ["--schedule", str(schedule)]
+    return Module(str(file), flags)

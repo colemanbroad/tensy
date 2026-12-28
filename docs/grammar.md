@@ -483,7 +483,9 @@ their values. It covers every loop at or below its path, and the innermost rule
 wins. For the GPT-2 example with 8 layers, `gpt2/x: recompute` lowers the
 workspace from 102 to 22 MiB and takes 28% longer. `layout` orders the indices of
 an output in memory. Pass the file with `--schedule`, which `tensy run` takes too.
-`tensy hlo --dump-schedule` prints the choices for a program.
+`tensy hlo --dump-schedule` prints the choices for a program, and
+`tensy hlo --summary` prints lowered operation counts, loop tape sizes, largest
+intermediates and warnings for large expanding gathers or broadcasts.
 
 ## Running
 
@@ -535,9 +537,32 @@ A Python integer passed for an `int` can set lengths. Tensy compiles the
 function again for new shapes, and writes its gradient. Instead of `jax.vmap`,
 put `for b:` in the program.
 
-`tensy.load(file, precision="fast.prec")` sets [formats](precision.md) inside
-the functions. On a GPU, Tensy's products use all bits of `f32`. Those of JAX
-only do if `jax_default_matmul_precision` is `"highest"`.
+`tensy.load(file, precision="fast.prec", schedule="mem.sched")` sets
+[formats](precision.md) and [schedules](#paths) inside the functions. Call
+`fn.probe("f/h", "g/loss[step=::10]")` to get `(result, logged)` with the
+probed inner values in a dict; it works inside `jax.jit` and with
+`jax.value_and_grad(..., has_aux=True)`. On a GPU, Tensy's products use all
+bits of `f32`. Those of JAX only do if `jax_default_matmul_precision` is
+`"highest"`.
+
+## Calling Tensy from PyTorch
+
+[`python/tensy_torch.py`](../python/tensy_torch.py) compiles and runs Tensy
+programs in-process on OpenXLA PJRT through `libtensy` (`just install-lib`),
+with full `torch.autograd` support and no JAX dependency.
+
+```python
+import torch, tensy_torch as tensy
+
+unet = tensy.load("examples/unet.tensy")
+loss = unet.loss(params, x, y)
+loss.backward()
+```
+
+Records are nested dicts of `torch.Tensor` or `nn.Parameter`, and non-scalar
+layers compose directly inside `nn.Module` and `torch.optim` using split
+forward/backward execution. `tensy.load(file, precision=..., schedule=...)`
+and `fn.probe(...)` work the same way as in the JAX bridge.
 
 ## Syntax
 

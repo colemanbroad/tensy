@@ -37,6 +37,11 @@ compare:
 bridge: install
     {{python}} bench.bridge
 
+# Compare functions called through the PyTorch bridge with native PyTorch (no JAX required)
+[group('test')]
+torch-bridge: install-lib
+    uv run --python 3.12 --with torch --with numpy python -B -m bench.torch_bridge
+
 # Compare the Poisson solver with SciPy and the elastic forces with an exact solution
 [group('test')]
 meshes:
@@ -49,6 +54,12 @@ meshes:
 [group('tools')]
 install:
     go -C go install ./cmd/tensy
+
+# Build the shared library used by the PyTorch bridge
+[group('tools')]
+install-lib:
+    go -C go build -buildmode=c-shared -o ../python/libtensy.$(if [ "$(uname)" = "Darwin" ]; then echo dylib; else echo so; fi) ./capi
+    rm -f python/libtensy.h
 
 # Open the visual REPL on http://localhost:8787
 [group('tools')]

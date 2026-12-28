@@ -52,6 +52,7 @@ type Options struct {
 	Inspection *Inspection
 	Remat      bool // recompute loop steps in the backward pass
 	VJP        bool // also take a gradient for each result, and return one for each parameter
+	Split      bool // compile forward (with residuals) and backward as separate modules
 	Short      bool // integers have 32 bits outside, as in JAX
 	GPU        bool
 }
@@ -68,10 +69,12 @@ type Leaf struct {
 type Module struct {
 	MLIR            string
 	Inputs          []Leaf
-	Outputs         []Leaf // results, then probes
+	Outputs         []Leaf // results, then probes, then residuals (when Split)
 	Results         int    // how many outputs are results
 	UnmatchedProbes []string
-	Schedule        string // the choices made, in schedule syntax
+	Schedule        string  // the choices made, in schedule syntax
+	Summary         string  // human-readable lowering summary (ops, loops, largest intermediates, warnings)
+	Backward        *Module // set when Split is true
 }
 
 // Inspection records numerical choices for the editor.
@@ -207,10 +210,6 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		output(path, c.order(x, want, dims))
 	})
 	m.Results = len(outs)
-	if opts.VJP {
-		c.pull(outs, m.Outputs, output)
-	}
-	m.Inputs = c.inputs
 	for _, f := range c.found {
 		f.v.paths(f.name, output)
 	}
@@ -225,12 +224,105 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 			}
 		}
 	}
+	if opts.Split {
+		outs = c.splitPull(m, outs)
+	} else if opts.VJP {
+		c.pull(outs[:m.Results], m.Outputs[:m.Results], output)
+	}
+	m.Inputs = c.inputs
 	if err := c.schedule.Check(c.homes.PathHint); err != nil {
 		return nil, err
 	}
 	m.decisions(c)
+	var loopInfos []graph.LoopInfo
+	for _, l := range c.loops {
+		loopInfos = append(loopInfos, graph.LoopInfo{Path: l.path, Body: l.body})
+	}
+	m.Summary = c.g.Summarize(outs, loopInfos).Format()
 	m.MLIR = c.g.Module(c.args, outs)
 	return m, nil
+}
+
+// splitPull builds the backward pass as a separate module and appends any saved
+// forward intermediates ("res.0", …) to the forward outputs.
+func (c *Compiler) splitPull(m *Module, fwdOuts []*graph.Node) []*graph.Node {
+	cut := c.g.Mark()
+	origInputs, origArgs := slices.Clone(c.inputs), slices.Clone(c.args)
+	results, resLeaves := fwdOuts[:m.Results], m.Outputs[:m.Results]
+	var from, seeds, wrt []*graph.Node
+	seedLeaves := map[*graph.Node]Leaf{}
+	for i, n := range results {
+		if graph.Float(n.DT) {
+			seed := c.g.Arg(len(origArgs)+len(seeds), n.Dims, n.DT)
+			leaf := resLeaves[i]
+			leaf.Path = "ct." + leaf.Path
+			from, seeds = append(from, n), append(seeds, seed)
+			seedLeaves[seed] = leaf
+		}
+	}
+	for _, a := range origArgs {
+		if graph.Float(a.DT) {
+			wrt = append(wrt, a)
+		}
+	}
+	grads := c.g.VJP(from, seeds, wrt)
+	bwd := &Module{}
+	var bwdOuts []*graph.Node
+	for i, a := range origArgs {
+		if !graph.Float(a.DT) {
+			continue
+		}
+		g := grads[slices.Index(wrt, a)]
+		if g == nil {
+			g = c.g.Fill(0, a.Dims, a.DT)
+		}
+		g = c.g.Convert(g, c.opts.Float)
+		bwdOuts = append(bwdOuts, g)
+		bwd.Outputs = append(bwd.Outputs, Leaf{Path: "grad." + origInputs[i].Path, Axes: origInputs[i].Axes, Dims: g.Dims, DType: g.DT})
+	}
+	bwd.Results = len(bwdOuts)
+
+	usedOrig, usedOuts, extra, usedSeeds := c.g.Residuals(cut, origArgs, fwdOuts, seeds, bwdOuts)
+	origByNode := map[*graph.Node]Leaf{}
+	for i, a := range origArgs {
+		origByNode[a] = origInputs[i]
+	}
+	outByNode := map[*graph.Node]Leaf{}
+	for i, n := range fwdOuts {
+		if _, exists := outByNode[n]; !exists {
+			outByNode[n] = m.Outputs[i]
+		}
+	}
+	var bwdArgs []*graph.Node
+	cast := map[*graph.Node]string{}
+	for _, a := range usedOrig {
+		bwdArgs = append(bwdArgs, a)
+		bwd.Inputs = append(bwd.Inputs, origByNode[a])
+	}
+	for _, n := range usedOuts {
+		bwdArgs = append(bwdArgs, n)
+		bwd.Inputs = append(bwd.Inputs, outByNode[n])
+	}
+	for i, r := range extra {
+		path := fmt.Sprintf("res.%d", i)
+		outNode := r
+		if c.opts.Short && r.DT == "i64" {
+			outNode = c.g.Convert(r, "i32")
+			cast[r] = "i32"
+		}
+		leaf := Leaf{Path: path, Dims: outNode.Dims, DType: outNode.DT}
+		fwdOuts = append(fwdOuts, outNode)
+		m.Outputs = append(m.Outputs, leaf)
+		bwdArgs = append(bwdArgs, r)
+		bwd.Inputs = append(bwd.Inputs, leaf)
+	}
+	for _, s := range usedSeeds {
+		bwdArgs = append(bwdArgs, s)
+		bwd.Inputs = append(bwd.Inputs, seedLeaves[s])
+	}
+	bwd.MLIR = c.g.ModuleWithCasts(bwdArgs, bwdOuts, cast)
+	m.Backward = bwd
+	return fwdOuts
 }
 
 // pull adds a gradient for each floating result to the inputs, and one for each floating parameter to the outputs.

@@ -48,10 +48,13 @@ Options for compiling:
   --schedule FILE      layouts and checkpointing
   --precision FILE     numerical formats
   --vjp                also take a gradient for each result, and return one for each parameter
+  --split              compile forward (with residuals) and backward as separate modules (with --json)
   --f64                use f64 instead of f32
   --i32                integers have 32 bits outside, as in JAX
   --gpu                keep convolutions that only a CPU runs faster as products of matrices
   --remat              recompute loop steps in the backward pass
+  --json               print inputs, outputs and StableHLO as JSON
+  --summary            print lowered op counts, loop memory and warnings
   --inspect            print the choices made as JSON
   --dump-schedule      print the choices made as a schedule`
 
@@ -165,29 +168,32 @@ type job struct {
 	*flag.FlagSet
 	outside
 	fn, grad, dims, shapes, static *string
-	f64, remat, vjp, i32, gpu      *bool
-	files                          []*syntax.File // set by compile
+	f64, remat, vjp, split, i32, gpu *bool
+	files                            []*syntax.File // set by compile
 }
 
 func newJob(name string) *job {
 	f := flag.NewFlagSet(name, flag.ExitOnError)
 	return &job{f, newOutside(f), f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""),
-		f.Bool("f64", false, ""), f.Bool("remat", false, ""), f.Bool("vjp", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), nil}
+		f.Bool("f64", false, ""), f.Bool("remat", false, ""), f.Bool("vjp", false, ""), f.Bool("split", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), nil}
 }
 
 func (j *job) options() compile.Options {
 	if *j.fn == "" {
 		fatal(errors.New("name the function to compile with --fn"))
 	}
-	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Remat: *j.remat, VJP: *j.vjp, Short: *j.i32, GPU: *j.gpu}
+	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Remat: *j.remat, VJP: *j.vjp, Split: *j.split, Short: *j.i32, GPU: *j.gpu}
 	for _, kv := range items(*j.shapes) {
 		o.Shapes[kv[0]] = []int64{}
 		for _, d := range strings.FieldsFunc(kv[1], func(r rune) bool { return r == 'x' }) {
 			o.Shapes[kv[0]] = append(o.Shapes[kv[0]], number(d))
 		}
 	}
-	if o.VJP && o.Grad != "" {
-		fatal(errors.New("--grad and --vjp cannot be used together"))
+	if (o.VJP || o.Split) && o.Grad != "" {
+		fatal(errors.New("--grad and --vjp/--split cannot be used together"))
+	}
+	if o.VJP && o.Split {
+		fatal(errors.New("--vjp and --split cannot be used together"))
 	}
 	if *j.f64 {
 		o.Float = "f64"
@@ -219,6 +225,31 @@ func probes(list string) []string {
 		inside = r == '[' || inside && r != ']'
 		return r == ',' && !inside
 	})
+}
+
+// bundle is what `tensy hlo --json` prints so a host gets metadata and MLIR in one compile.
+type bundle struct {
+	In              []compile.Leaf
+	Out             []compile.Leaf
+	Results         int
+	MLIR            string
+	UnmatchedProbes []string `json:",omitempty"`
+	Backward        *bundle  `json:",omitempty"`
+}
+
+func toBundle(m *compile.Module) *bundle {
+	b := &bundle{In: m.Inputs, Out: m.Outputs, Results: m.Results, MLIR: m.MLIR, UnmatchedProbes: m.UnmatchedProbes}
+	if m.Backward != nil {
+		b.Backward = toBundle(m.Backward)
+	}
+	return b
+}
+
+func (j *job) emitJSON() {
+	m := j.compile(j.options())
+	if err := json.NewEncoder(os.Stdout).Encode(toBundle(m)); err != nil {
+		fatal(err)
+	}
 }
 
 // snapshot is what --inspect prints. Inputs maps each source file to its hash.
@@ -341,15 +372,29 @@ func main() {
 		fmt.Print(draw())
 	case "hlo":
 		j := newJob("hlo")
-		inspect, dump := j.Bool("inspect", false, ""), j.Bool("dump-schedule", false, "")
+		inspect, dump, asJSON, summary := j.Bool("inspect", false, ""), j.Bool("dump-schedule", false, ""), j.Bool("json", false, ""), j.Bool("summary", false, "")
 		j.Parse(args)
+		modes := 0
+		for _, on := range []bool{*inspect, *dump, *asJSON, *summary} {
+			if on {
+				modes++
+			}
+		}
+		if modes > 1 {
+			fatal(errors.New("--inspect, --dump-schedule, --json and --summary cannot be used together"))
+		}
+		if *j.split && !*asJSON {
+			fatal(errors.New("--split needs --json"))
+		}
 		switch {
-		case *inspect && *dump:
-			fatal(errors.New("--inspect and --dump-schedule cannot be used together"))
 		case *inspect:
 			j.inspect()
 		case *dump:
 			fmt.Print(j.compile(j.options()).Schedule)
+		case *asJSON:
+			j.emitJSON()
+		case *summary:
+			fmt.Print(j.compile(j.options()).Summary)
 		default:
 			fmt.Print(j.compile(j.options()).MLIR)
 		}

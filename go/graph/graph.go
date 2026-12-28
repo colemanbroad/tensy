@@ -1071,6 +1071,74 @@ func (g *Graph) result(w *Node, i int) *Node {
 	return g.intern(&Node{Op: "get", In: []*Node{w}, I: int64(i), Dims: w.In[i].Dims, DT: w.In[i].DT})
 }
 
+// Mark returns a snapshot of the graph's size so later backward nodes can be separated from forward ones.
+func (g *Graph) Mark() int { return g.next }
+
+// Residuals splits the inputs of bwdOuts into forward values (from origArgs, fwdOuts, or extra intermediates)
+// and cotangent seeds. Every returned slice contains unique nodes in deterministic order.
+func (g *Graph) Residuals(cut int, origArgs, fwdOuts, seeds, bwdOuts []*Node) (usedOrig, usedOuts, extra, usedSeeds []*Node) {
+	inOrig, inOut, inSeed := map[*Node]bool{}, map[*Node]bool{}, map[*Node]bool{}
+	for _, n := range origArgs {
+		inOrig[n] = true
+	}
+	for _, n := range fwdOuts {
+		inOut[n] = true
+	}
+	for _, n := range seeds {
+		inSeed[n] = true
+	}
+	isForward := func(n *Node) bool {
+		return n.id <= cut || n.Op == "get" && n.In[0].id <= cut
+	}
+	seen := map[*Node]bool{}
+	var visit func(n *Node)
+	visit = func(n *Node) {
+		if n == nil || seen[n] {
+			return
+		}
+		seen[n] = true
+		switch {
+		case inSeed[n]:
+			usedSeeds = append(usedSeeds, n)
+			return
+		case inOrig[n]:
+			usedOrig = append(usedOrig, n)
+			return
+		case inOut[n]:
+			usedOuts = append(usedOuts, n)
+			return
+		case isForward(n):
+			switch {
+			case n.Op == "const" || n.Op == "iota":
+				return
+			case n.Op == "id" || n.Op == "stop":
+				visit(n.In[0])
+				return
+			case n.Op == "broadcast" && size(n.In[0].Dims) < size(n.Dims):
+				visit(n.In[0])
+				return
+			case n.Op == "convert" && inOrig[n.In[0]]:
+				visit(n.In[0])
+				return
+			}
+			extra = append(extra, n)
+			return
+		}
+		for _, x := range n.In {
+			visit(x)
+		}
+		if n.Body != nil {
+			for _, c := range n.Body.captures() {
+				visit(c)
+			}
+		}
+	}
+	for _, n := range bwdOuts {
+		visit(n)
+	}
+	return usedOrig, usedOuts, extra, usedSeeds
+}
+
 // captures lists the outside values that a loop body reads.
 func (b *Block) captures() []*Node {
 	var out []*Node

@@ -55,6 +55,7 @@ func literal(v float64, dt string) string {
 type printer struct {
 	b     strings.Builder
 	names map[*Node]string
+	isArg map[*Node]bool
 	next  int
 	pad   string
 	users map[*Node][]*Node // nil stands for a result
@@ -66,13 +67,27 @@ type printer struct {
 
 // Module writes a function @main that returns outs.
 func (g *Graph) Module(args, outs []*Node) string {
-	p := &printer{names: map[*Node]string{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}}
-	p.uses(g.top, outs)
+	return g.ModuleWithCasts(args, outs, nil)
+}
+
+// ModuleWithCasts writes @main, declaring any argument in cast with cast[a] and converting it to a.DT at entry.
+func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) string {
+	p := &printer{names: map[*Node]string{}, isArg: map[*Node]bool{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}}
 	var decls, types, names []string
 	for i, a := range args {
-		p.names[a] = fmt.Sprintf("%%arg%d", i)
-		decls = append(decls, p.names[a]+": "+a.typ())
+		argName := fmt.Sprintf("%%arg%d", i)
+		p.isArg[a] = true
+		if dt := cast[a]; dt != "" && dt != a.DT {
+			decls = append(decls, argName+": "+Type(a.Dims, dt))
+			wide := p.fresh()
+			p.line("%s = stablehlo.convert %s : (%s) -> %s", wide, argName, Type(a.Dims, dt), a.typ())
+			p.names[a] = wide
+		} else {
+			decls = append(decls, argName+": "+a.typ())
+			p.names[a] = argName
+		}
 	}
+	p.uses(g.top, outs)
 	for _, n := range outs {
 		p.need(n, g.top)
 		types = append(types, n.typ())
@@ -126,6 +141,9 @@ var simple = map[string]bool{"const": true, "iota": true, "broadcast": true, "ad
 // positions. A loop would have to store them as arrays and could not see that
 // its reads are consecutive. So each loop body and branch computes its own.
 func (p *printer) cheap(n *Node) bool {
+	if p.isArg[n] {
+		return false
+	}
 	return n.Op == "broadcast" && size(n.In[0].Dims) < size(n.Dims) || p.fixed(n)
 }
 
@@ -162,7 +180,7 @@ func (p *printer) uses(b *Block, results []*Node) {
 		}
 		first := p.users[n] == nil
 		p.users[n] = append(p.users[n], user)
-		if !first {
+		if !first || p.isArg[n] {
 			return
 		}
 		for _, x := range n.In {
