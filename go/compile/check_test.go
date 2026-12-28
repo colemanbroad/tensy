@@ -103,6 +103,7 @@ func TestRejects(t *testing.T) {
 		{"f(x[p])\n    assert x > 0\n    x", "2", "depends on data"},
 		{"f(x[p])\n    assert |p| > 1 and x == 0\n    x", "2", "depends on data"},
 		{"f(x[b c]) = soft(x)", "1", "this could mean soft{b} or soft{c}"},
+		{"wide(x[a b c d e g h i j k]) = x\nf(x[z y w v u t s r q p]) = wide(x)", "2", "this could mean wide{z y w v u t s r q p} or wide{z y"},
 		{"f(x[b c]) = half{→ d}(x)", "1", "this could mean half{b} or half{c}"},
 		{"mix(x[p c ...], w[c c']) = x *c w\nf(x[b q c'], w[c' c]) = mix(x, w)", "2", "this could mean mix{b c' c} or mix{q c' c}"},
 		{"f(x[...]) = soft(x)", "1", "needs index 'i'"},
@@ -214,6 +215,7 @@ take(x[n ...], at : [...]&n) = x[n=at]
 	for src, want := range map[string]string{
 		"f(x[b d], w[d h], c[h]) = dense(x, w, c)":                "dense{d h}",
 		"f(x[b p d], g[d]) = scale(x, g)":                         "scale{b p d}",
+		"f(x[p q c], g[c]) = scale(x, g)":                         "scale{q p c}",
 		"f(x[b p c'], w[u c' c]) = conv(x, w)":                    "conv{p c' u c}",
 		"f(x[b p c], g[p c]) = norm(x, g)":                        "norm{(p c)}",
 		"f(x[b c], y[c b]) = dist(x, y)":                          "dist{(b c)}",
@@ -241,7 +243,7 @@ take(x[n ...], at : [...]&n) = x[n=at]
 	}
 }
 
-// A tagged index of a function takes the same tag or the same letter, unless the call lists its indices.
+// A tagged index of a function takes the same tag, or the same letter without a tag, unless the call lists its indices.
 func TestTags(t *testing.T) {
 	const lib = `index
     p s : Position
@@ -258,6 +260,8 @@ sq(x[n]) = sum{n} x^2
 		{tags + "f(x[b f], w[u f h]) = conv(x, w)", "this could mean conv{b f u h}, but 'p' of conv is tagged Position and 'b' is tagged Batch. Change a tag, or"},
 		{"f(x[b t c], w[u c h]) = conv(x, w)", "this could mean conv{b c u h}, but 'p' of conv is tagged Position and 'b' has no tag."},
 		{"f(x[b p' c], w[u c c']) = conv(x, w)", "conv{p' c u c'}"},
+		{"index\n    p : Batch\n    t : Position\n" + "f(x[p t c], w[u c c']) = conv(x, w)", "conv{t c u c'}"},
+		{"index\n    p : Batch\n" + "f(x[p c], w[u c c']) = conv(x, w)", "this could mean conv{p c u c'}, but 'p' of conv is tagged Position and 'p' is tagged Batch. Change a tag, or"},
 		{tags + "f(x[b t f], w[u f f']) = conv(x, w)", "conv{t f u f'}"},
 		{tags + "f(x[b t f], y[b t' f]) = attn(x, y)", "attn{f t'}"},
 		{tags + "f(x[b t g f], y[b t' g' f]) = attn(x, y)", "this could mean attn{f (t' g')}, but 's' of attn is tagged Position and 'g'' has no tag."},

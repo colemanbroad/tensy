@@ -39,78 +39,103 @@ func (s *scope) infer(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, args 
 		}
 		slices.SortStableFunc(options[i], func(a, b []string) int { return len(a) - len(b) })
 	}
-	if matched {
+	if matched && len(s.unlike(e, f, slots, same)) == 0 {
 		return same
 	}
-	var found [][][]string
-	pick := make([][]string, len(slots))
-	var search func(i int)
-	search = func(i int) {
-		if i == len(slots) {
-			if fits(f, slots, pick, args, has) {
-				found = append(found, slices.Clone(pick))
+	// Try options that agree with the tags first, and among them the name that stays.
+	good := make([][][]string, len(slots))
+	for i, slot := range slots {
+		cost := func(o []string) (n int) {
+			if !slices.Equal(o, same[i]) {
+				n = 1
 			}
-			return
+			return n + 2*len(s.unlike(e, f, []syntax.Slot{slot}, [][]string{o}))
 		}
-		for _, pick[i] = range options[i] {
-			search(i + 1)
-		}
+		slices.SortStableFunc(options[i], func(a, b []string) int { return cost(a) - cost(b) })
+		good[i] = slices.DeleteFunc(slices.Clone(options[i]), func(o []string) bool { return cost(o) > 1 })
 	}
-	search(0)
+	try := func(options [][][]string, n int) [][][]string { return matches(f, slots, options, args, has, n) }
+	found := try(good, 1)
 	if len(found) == 0 {
-		return same // which reports the index that is missing
-	}
-	wrong := func(pick [][]string) [][2]string { return s.unlike(e, f, slots, pick) }
-	closest := slices.MinFunc(found, func(a, b [][]string) int { return len(wrong(a)) - len(wrong(b)) })
-	if bad := wrong(closest); len(bad) > 0 {
-		slot, a := bad[0][0], bad[0][1]
+		found = try(options, 1)
+		if len(found) == 0 {
+			return same // which reports the index that is missing
+		}
+		bad := s.unlike(e, f, slots, found[0])[0]
+		slot, a := bad[0], bad[1]
 		has := "has no tag. Tag it"
 		if tag := s.tag(e.File, a); tag != "" {
 			has = "is tagged " + tag + ". Change a tag"
 		}
-		s.fail(e.Pos, "this could mean %s, but '%s' of %s is tagged %s and '%s' %s, or list the indices", listing(f, closest), slot, f.ID, s.tag(f.File, slot), a, has)
+		s.fail(e.Pos, "this could mean %s, but '%s' of %s is tagged %s and '%s' %s, or list the indices", listing(f, found[0]), slot, f.ID, s.tag(f.File, slot), a, has)
 	}
-	found = slices.DeleteFunc(found, func(pick [][]string) bool { return len(wrong(pick)) > 0 })
-	// better tells whether a keeps every name that b keeps, and more.
-	better := func(a, b [][]string) bool {
-		more := false
-		for i := range slots {
-			inA, inB := slices.Equal(a[i], same[i]), slices.Equal(b[i], same[i])
-			if inB && !inA {
-				return false
-			}
-			more = more || inA && !inB
-		}
-		return more
+	// Keep each name that can stay beside those kept before it.
+	keep := func(options [][][]string, i int) [][][]string {
+		only := slices.Clone(options)
+		only[i] = [][]string{same[i]}
+		return only
 	}
-	var best [][][]string
-	for _, a := range found {
-		if !slices.ContainsFunc(found, func(b [][]string) bool { return better(b, a) }) {
-			best = append(best, a)
+	kept, stays := good, make([]bool, len(slots))
+	for i := range slots {
+		stays[i] = slices.Equal(good[i][0], same[i]) && len(try(keep(kept, i), 1)) > 0
+		if stays[i] {
+			kept = keep(kept, i)
 		}
 	}
-	if len(best) > 1 {
-		s.fail(e.Pos, "this could mean %s or %s. List the indices to choose one", listing(f, best[0]), listing(f, best[1]))
+	// Another mapping is as good if it keeps the same names, or one that these rule out.
+	found = try(kept, 2)
+	for i := range slots {
+		if !stays[i] && slices.Equal(good[i][0], same[i]) {
+			found = append(found, try(keep(good, i), 1)...)
+		}
+	}
+	best := found[0]
+	if len(found) > 1 {
+		s.fail(e.Pos, "this could mean %s or %s. List the indices to choose one", listing(f, best), listing(f, found[1]))
 	}
 	if s.report != nil && len(s.calls) <= 1 {
-		call := Inferred{List: listing(f, best[0])}
-		for i, pick := range best[0] {
-			if slices.Equal(pick, same[i]) {
-				call.Kept = append(call.Kept, pick[0])
+		call := Inferred{List: listing(f, best)}
+		for i, slot := range slots {
+			if stays[i] {
+				call.Kept = append(call.Kept, slot.Name)
 			}
 		}
 		s.report.Calls[e] = call
 	}
-	return best[0]
+	return best
+}
+
+// matches returns up to n mappings that fit. It tries the options of each slot in order.
+func matches(f *syntax.Func, slots []syntax.Slot, options [][][]string, args []*Val, has [][]string, n int) (found [][][]string) {
+	var search func(pick [][]string)
+	search = func(pick [][]string) {
+		if !fits(f, slots, pick, args, has) {
+			return
+		}
+		if len(pick) == len(slots) {
+			found = append(found, slices.Clone(pick))
+			return
+		}
+		for _, o := range options[len(pick)] {
+			if len(found) < n {
+				search(append(pick, o))
+			}
+		}
+	}
+	search(nil)
+	return found
 }
 
 // unlike lists each index of f with one for it that its tag rules out. A tagged index
-// takes the same tag or the same letter.
+// takes the same tag, or the same letter if the caller gives that no tag.
 func (s *scope) unlike(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, pick [][]string) (out [][2]string) {
 	for i, slot := range slots {
 		tag := s.tag(f.File, slot.Name)
 		for _, a := range pick[i] {
-			if a = plain(a); tag != "" && tag != s.tag(e.File, a) && syntax.Letter(a) != syntax.Letter(slot.Name) {
+			a = plain(a)
+			own := s.tag(e.File, a)
+			b1 := own == "" && syntax.Letter(a) == syntax.Letter(slot.Name)
+			if tag != "" && tag != own && !b1 {
 				out = append(out, [2]string{slot.Name, a})
 			}
 		}
@@ -124,19 +149,24 @@ func (s *scope) tag(file, index string) string {
 	return x.Tag.ID
 }
 
-// fits tells whether a call may pass the indices pick[i] for slots[i].
+// fits tells whether a call may pass the indices pick[i] for slots[i]. Slots after the
+// last pick are open, and it rejects what no choice for them could mend.
 func fits(f *syntax.Func, slots []syntax.Slot, pick [][]string, args []*Val, has [][]string) bool {
 	to := map[string][]string{}
-	for i, slot := range slots {
-		to[slot.Name] = pick[i]
+	for i, p := range pick {
+		to[slots[i].Name] = p
 	}
 	listed := slices.Concat(pick...)
 	extras := make([][]string, len(args))
 	for i, p := range f.Params {
 		var used []string
+		open, many := 0, false
 		if p.Type != nil {
 			for _, slot := range p.Type.Slots {
 				used = append(used, to[slot.Name]...)
+				if to[slot.Name] == nil {
+					open, many = open+1, many || slot.Many
+				}
 			}
 		}
 		for k, a := range used {
@@ -148,13 +178,26 @@ func fits(f *syntax.Func, slots []syntax.Slot, pick [][]string, args []*Val, has
 		if p.Type == nil {
 			continue
 		}
-		b1 := len(extras[i]) > 0 && !p.Type.Rest
-		b2 := slices.ContainsFunc(extras[i], func(a string) bool { return slices.Contains(listed, a) })
+		// Open slots have to take the indices that may not pass through.
+		must := len(extras[i])
+		if p.Type.Rest {
+			must = 0
+			for _, a := range extras[i] {
+				if slices.Contains(listed, a) {
+					must++
+				}
+			}
+		}
+		b1 := len(extras[i]) < open
+		b2 := must > open && !many
 		along, positions := strings.CutPrefix(p.Type.Elem, "&")
 		b3 := positions && args[i].Index != "" && to[along] != nil && !slices.Equal(to[along], []string{plain(args[i].Index)})
 		if b1 || b2 || b3 {
 			return false
 		}
+	}
+	if len(pick) < len(slots) {
+		return true
 	}
 	most := slices.MaxFunc(extras, func(a, b []string) int { return len(a) - len(b) })
 	return !slices.ContainsFunc(extras, func(x []string) bool { return !subset(x, most) })

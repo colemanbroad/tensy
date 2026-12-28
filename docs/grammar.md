@@ -196,7 +196,8 @@ Here `softmax(x)` could also mean `softmax{b}(x)`. You can always write the
 list. It helps when it tells the reader which axis a function works on.
 
 [Tags](#what-an-index-means) rule out matches that make no sense. If a function
-tags its index, only an index with the same tag or the same letter matches it.
+tags its index, only an index with the same tag matches it, or one without a tag that
+has the same letter.
 
 ```tensy
 attend(x[b p c]) = attn(x, x{p → p'}, x{p → p'})
