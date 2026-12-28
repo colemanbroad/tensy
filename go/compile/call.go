@@ -620,8 +620,8 @@ func (s *scope) grad(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	}
 	loss = s.order(loss, axes, dims)
 	var ds []*graph.Node
-	if s.sample != nil && s.sample.changed {
-		ds = wrt // the lengths do not fit yet
+	if s.sample != nil && (s.sample.changed || s.sample.tracer != nil) {
+		ds = wrt // the lengths do not fit yet, or not exactly
 	} else {
 		ds = s.g.VJP([]*graph.Node{loss.Node}, []*graph.Node{s.g.Fill(1, loss.Node.Dims, loss.Node.DT)}, wrt)
 	}

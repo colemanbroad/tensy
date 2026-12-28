@@ -133,7 +133,8 @@ updates all of them, as in the [GPT-2 example](../examples/gpt2.tensy).
 [language server](../tree-sitter-tensy/README.md), hover over any name to see
 its type and what its indices mean. Try `z` in `gptattn` in
 [GPT-2](../examples/gpt2.tensy). The meanings come from the `index` block at the
-top of the file. You can also print the type of every function.
+top of the file. You can also print the type of every function, along with the
+rules for its lengths.
 
 ```sh
 tensy shapes examples/*.tensy

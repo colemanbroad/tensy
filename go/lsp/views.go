@@ -75,7 +75,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 	meaning, note := "", ""
 	switch s.Kind {
 	case "function":
-		code, comment = f.shown[f.key(s.Symbol)], f.function(f.key(s.Symbol)).Doc
+		code, comment = strings.Replace(f.shown[f.key(s.Symbol)], " where ", "\n    where ", 1), f.function(f.key(s.Symbol)).Doc
 		switch here := "\n# here: " + s.Type; {
 		case at == s.Def || s.Type == "":
 			code += f.legend(code, source, s.Def.File)

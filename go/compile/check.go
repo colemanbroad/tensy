@@ -3,7 +3,6 @@ package compile
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -101,7 +100,8 @@ func (r *Report) constants(files []*syntax.File, f *syntax.File) (err *syntax.Er
 }
 
 // function evaluates f with two sets of lengths, since one set could fit by
-// accident. A third set tells mistakes from bad luck.
+// accident. A third set finds the rules that lengths follow, and another one
+// tells mistakes from bad luck.
 func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 	first := newSampler(nil)
 	if err := r.fitted(files, f, first); err != nil {
@@ -111,13 +111,7 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 	if err := r.fitted(files, f, second); err != nil {
 		return err
 	}
-	needs := slices.DeleteFunc(first.needs(), func(s string) bool { return !slices.Contains(second.needs(), s) })
-	if n := len(needs); n > 3 {
-		needs = append(needs[:3], fmt.Sprintf("%d more", n-3))
-	}
-	if len(needs) > 0 {
-		r.Shown[r.Homes.Key(f.Name)] += " where " + strings.Join(needs, " and ")
-	}
+	r.Shown[r.Homes.Key(f.Name)] += where(rules(files, f, first, second))
 	if len(second.misses) == 0 {
 		return nil
 	}
@@ -136,10 +130,15 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 		t.changed, t.integers, t.certain = false, 0, false
 		clear(t.same)
 		clear(t.misses)
+		if t.tracer != nil {
+			clear(t.how)
+		}
 		v, err := c.attempt(f)
 		if !t.changed {
 			if err == nil {
-				r.Shown[r.Homes.Key(f.Name)] = signature(f, v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) }))
+				v = v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) })
+				t.measure(v)
+				r.Shown[r.Homes.Key(f.Name)] = signature(f, v)
 			}
 			return err
 		}
@@ -191,11 +190,15 @@ type sampler struct {
 	misses   map[string]bool // what went wrong, and by how much, with these lengths and all earlier ones
 	earlier  *sampler
 	round    int
-	certain  bool // an error that every round has
+	certain  bool             // an error that every round has
+	given    map[string]int64 // the integers passed to the function
+	result   map[string]int64 // the length of each index in what it returns
+	order    []string         // those indices
+	*tracer
 }
 
 func newSampler(earlier *sampler) *sampler {
-	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, misses: map[string]bool{}, earlier: earlier}
+	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, misses: map[string]bool{}, earlier: earlier, given: map[string]int64{}, result: map[string]int64{}}
 	if earlier != nil {
 		t.round = earlier.round + 1
 	}
@@ -212,8 +215,21 @@ func (t *sampler) missed(what string) bool {
 	return false
 }
 
+// measure notes the lengths of what a function returns.
+func (t *sampler) measure(v *Val) {
+	for _, x := range v.leaves() {
+		for i, a := range x.Axes {
+			if b1 := hidden(a) || bound(a) || strings.HasPrefix(a, "…"); !b1 && !slices.Contains(t.order, plain(a)) {
+				t.order, t.result[plain(a)] = append(t.order, plain(a)), x.Node.Dims[i]
+			}
+		}
+	}
+}
+
 // Every sample is 192 times its own prime, so it can be halved and split. In
-// the third round it is just a prime, so that not every length is even.
+// the third round it is just a prime, so that not every length is even. To find
+// rules, it is one less than a multiple of 192. Halves of it are odd too, and no
+// half or third of one sample is another sample.
 func (t *sampler) length(key string) int64 {
 	if n, ok := t.value[key]; ok {
 		return n
@@ -225,8 +241,12 @@ func (t *sampler) length(key string) int64 {
 	case 2:
 		p, scale = 199, 1
 	}
+	step := int64(2)
+	if t.tracer != nil {
+		p, n, scale, step = -1, len(t.value), 1, 192
+	}
 	for ; n >= 0; n-- {
-		for p += 2; !prime(p); p += 2 {
+		for p += step; !prime(p) || step == 192 && ((p+1)/192%2 == 0 || (p+1)/192%3 == 0); p += step {
 		}
 	}
 	t.value[key] = scale * p
@@ -242,32 +262,15 @@ func prime(p int64) bool {
 	return true
 }
 
-// needs lists what callers cannot see: indices with different names that must
-// have equal lengths, or one particular length.
-func (t *sampler) needs() []string {
-	var out []string
-	first := map[int64]string{}
-	for _, key := range slices.Sorted(maps.Keys(t.value)) {
-		v, name := t.value[key], strings.ReplaceAll(key, "/", ".")
-		short := name[strings.LastIndex(name, ".")+1:]
-		switch old := first[v]; {
-		case strings.HasPrefix(key, "…"), strings.HasPrefix(key, "-"), v%192 == 0 && v < 192*7:
-			// An unnamed index, a negative length, or what splitting a made-up length left over.
-		case old == "":
-			if first[v] = name; t.moves[key] > 0 && v%192 != 0 {
-				out = append(out, fmt.Sprintf("|%s| = %d", name, v))
-			}
-		case old[strings.LastIndex(old, ".")+1:] != short:
-			out = append(out, fmt.Sprintf("|%s| = |%s|", old, name))
-		}
-	}
-	return out
-}
-
 // integer is the value of an int parameter that sets lengths.
-func (t *sampler) integer() int64 {
+func (t *sampler) integer(name string) int64 {
 	t.integers++
-	return [][]int64{{2, 4, 3, 6, 8, 12}, {12, 3, 6, 2, 4, 8}, {5, 7, 11, 13, 17, 19}}[t.round][(t.integers-1)%6]
+	from := [][]int64{{2, 4, 3, 6, 8, 12}, {12, 3, 6, 2, 4, 8}, {5, 7, 11, 13, 17, 19}}[t.round]
+	if t.tracer != nil {
+		from = []int64{29, 31, 37, 41, 43, 47} // rarely in a program
+	}
+	t.given[name] = from[(t.integers-1)%6]
+	return t.given[name]
 }
 
 func (t *sampler) find(n int64) int64 {
@@ -322,7 +325,14 @@ func (c *Compiler) unify(a, b int64) bool {
 	if t.least(b) < t.least(a) {
 		a, b = b, a
 	}
-	if t.least(a) >= stuck {
+	if t.tracer != nil {
+		// The lengths of the first two rounds were fine here, so this is a rule for them.
+		x, y := t.formula(a), t.formula(b)
+		t.equal(x, y, false)
+		if t.least(a) >= stuck || x != nil && y != nil && strings.Contains(y.String(), x.String()) {
+			return true
+		}
+	} else if t.least(a) >= stuck {
 		return false
 	}
 	for k, v := range t.value {

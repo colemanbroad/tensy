@@ -353,8 +353,20 @@ finds mistakes in names, types and indices, and assertions, lengths and
 positions that are wrong whatever the input. A mistake that depends on real
 lengths, such as `x[i=5]` when `i` has 3 entries, is reported when you compile.
 
-It also shows what a function returns and which lengths have to match although
-their names differ, as in `f(x[p], y[q]) → [p]float where |p| = |q|`.
+`tensy shapes` prints what every function returns. After `where`, it says what
+callers cannot see from the indices.
+
+```text
+maxpool(x[p ...]) → [p' ...]float where |p'| = |p| // 2
+patchify(x[p c ...], w[r c m]) → [p' m ...]float where |p| = |p'| * |r|
+cholesky(m[i j ...]) → [i j ...]float where |i| = |j|
+unet_up(x : [b]UnetLevel, skip : [b]UnetLevel, k : UnetUpW) → [b]UnetLevel where |skip.p| = 2 * |x.p| and |k.k.c| = |skip.c| + |k.c'|
+```
+
+These are the lengths of indices that only the result has, lengths that have to
+match although their names differ, and what the assertions say. They include what
+the functions inside need. After three requirements, it only counts the rest.
+Positions that could fall outside an index are not mentioned.
 
 ## Paths
 

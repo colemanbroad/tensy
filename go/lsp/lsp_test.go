@@ -393,7 +393,7 @@ func TestIndices(t *testing.T) {
 		{"hover", ": Chan‸nel", "", []string{"tag Channel", "Tag of `c`, `m`."}},
 		{"hover", "at‸tn(", "", []string{"# here: attn{c p' c} →"}},
 		{"hover", "at‸tn(", "", []string{"s : Position  # entry that attention reads", "[b p c]float\nindex\n    c : Channel   # feature\n    p : Position  # place\n    b : Batch     # example\n```"}},
-		{"hover", "‸pool(x", "", []string{"→ [b p' c]float\nindex\n    b : Batch     # example\n    p : Position  # place\n    c : Channel   # feature\n```"}},
+		{"hover", "‸pool(x", "", []string{"→ [b p' c]float\n    where |p'| = |p| // 2\nindex\n    b : Batch     # example\n    p : Position  # place\n    c : Channel   # feature\n```"}},
 		{"hover", ", ‸w[c", "", []string{"w : [c k]float\nindex\n    c : Channel  # feature\n    k            # class\n```"}},
 		{"definition", "for ‸p'.", "", []string{`"line":2`}},
 		{"references", "‸k   #", "", []string{`"line":10`}},

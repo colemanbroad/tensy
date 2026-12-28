@@ -27,7 +27,8 @@ type Val struct {
 	Rec   string
 	Keys  []string
 	Items []*Val
-	guard bool // a condition that other factors depend on
+	guard bool     // a condition that other factors depend on
+	from  *formula // how an integer follows from lengths, to show rules
 }
 
 func bound(axis string) bool  { return strings.Contains(axis, "#") }

@@ -533,6 +533,20 @@ scores.tensy:3:16: 'x' of softmax needs index 'd', but this is [i]float
 You get the same messages [in your editor](tree-sitter-tensy/README.md),
 along with the shape of any variable and the meaning of any index you hover over.
 
+The checker also works out which sizes a function takes and returns. Here are
+three of the lines it prints for U-Net and the standard library.
+
+```text
+$ tensy shapes examples/stdlib.tensy examples/unet.tensy
+concat(x[i ...], y[i' ...]) → [i" ...]float where |i"| = |i| + |i'|
+maxpool(x[p ...]) → [p' ...]float where |p'| = |p| // 2
+unet(x[b p c], w : UNetW) → [b p k]float where |p| % 16 = 0 and …
+```
+
+Nobody wrote that last rule down. This U-Net halves its signal four times and
+joins every level with a skip connection on the way back up. That only works if
+the length is a multiple of 16.
+
 ## What you already know, by name
 
 | PyTorch / JAX | Tensy |

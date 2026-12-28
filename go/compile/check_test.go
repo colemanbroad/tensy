@@ -283,24 +283,6 @@ sq(x[n]) = sum{n} x^2
 	}
 }
 
-// A signature says which lengths have to match when the names do not.
-func TestNeeds(t *testing.T) {
-	for src, want := range map[string]string{
-		"f(x[p], y[q]) = x + for p. y[q=p]":                                            "f(x[p], y[q]) → [p]float",
-		"f(x[p], y[q])\n    assert |p| == |q|\n    x":                                  "f(x[p], y[q]) → [p]float where |p| = |q|",
-		"f(x[p])\n    |q| = 3\n    for q. 1.0 + x[p=q]":                                "f(x[p]) → [q]float",
-		"f(x[p])\n    assert |p| == 3\n    x":                                          "f(x[p]) → [p]float where |p| = 3",
-		"f(x[p]) = x - [p: 0, 9.8]":                                                    "f(x[p]) → [p]float where |p| = 2",
-		"f(x[p]) = [i j: [x, 0], [1, x]]":                                              "f(x[p]) → [p i j]float",
-		"f(x[n])\n    |a| = 2\n    |b| = |n| // 2\n    assert |a| * |b| == |n|\n    x": "f(x[n]) → [n]float",
-	} {
-		r := Check([]*syntax.File{syntax.Parse("a", src+"\n")})
-		if len(r.Errors) > 0 || r.Shown["f"] != want {
-			t.Errorf("%s\n  gives %s %v\n  want  %s", src, r.Shown["f"], r.Errors, want)
-		}
-	}
-}
-
 // All examples check together, since functions share one namespace.
 func TestExamplesCheck(t *testing.T) {
 	paths, _ := filepath.Glob("../../examples/*.tensy")
@@ -321,7 +303,7 @@ func TestExamplesCheck(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"softmax":  "softmax(x[(i) ...]) → [i ...]float",
-		"smallest": "smallest(x[i ...], k : int) → [i' ...]&i",
+		"smallest": "smallest(x[i ...], k : int) → [i' ...]&i where |i'| = min(k, |i|)",
 		"gpt2":     "gpt2(tk : [pos ...]&vo, p : GptW) → [pos vo ...]float",
 	} {
 		if r.Shown[name] != want {

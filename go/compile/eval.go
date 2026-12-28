@@ -189,14 +189,18 @@ func (s *scope) value(e syntax.Expr) *Val {
 	switch e := e.(type) {
 	case *syntax.Num:
 		if v, err := strconv.ParseInt(e.Text, 10, 64); err == nil {
-			return &Val{Node: s.g.Int(v)}
+			return &Val{Node: s.g.Int(v), from: number(v)}
 		}
 		v, _ := strconv.ParseFloat(e.Text, 64)
 		return &Val{Node: s.g.Const(v, s.mode.Compute)}
 	case *syntax.Name:
 		return s.name(e)
 	case *syntax.Len:
-		return &Val{Node: s.g.Int(s.size(e.Pos, e.Index))}
+		out := &Val{Node: s.g.Int(s.size(e.Pos, e.Index)), from: number(1)}
+		for _, a := range s.expand([]string{e.Index}) {
+			out.from = build("*", out.from, s.sample.formula(s.size(e.Pos, a)))
+		}
+		return out
 	case *syntax.Unary:
 		return s.unary(e.Pos, e.Op, s.eval(e.X))
 	case *syntax.Binary:
@@ -409,6 +413,9 @@ func (s *scope) match(a, b *graph.Node) (*graph.Node, *graph.Node) {
 
 var compares = map[string]string{"==": "EQ", "!=": "NE", "<": "LT", "<=": "LE", ">": "GT", ">=": "GE"}
 
+// signs are how a rule writes a comparison.
+var signs = map[string]string{"==": "=", "!=": "≠", "<=": "≤", ">=": "≥"}
+
 var arithmetic = map[string]string{"+": "add", "-": "subtract", "*": "multiply", "/": "divide", "^": "power"}
 
 func (s *scope) binary(at syntax.Pos, op string, a, b *Val) *Val {
@@ -419,7 +426,13 @@ func (s *scope) binary(at syntax.Pos, op string, a, b *Val) *Val {
 	return s.pair(at, a, b, func(a, b *Val) *Val {
 		axes, dims := s.join(at, a, b)
 		x, y := s.arrange(a, axes, dims), s.arrange(b, axes, dims)
-		out := func(n *graph.Node) *Val { return &Val{Node: n, Axes: axes} }
+		out := func(n *graph.Node) *Val {
+			v := &Val{Node: n, Axes: axes}
+			if n.Op == "const" && !graph.Float(n.DT) {
+				v.from = build(cmp.Or(signs[op], op), a.from, b.from)
+			}
+			return v
+		}
 		if op == "and" || op == "or" {
 			if x.DT != "i1" || y.DT != "i1" {
 				s.fail(at, "'%s' needs two conditions, not %s and %s", op, a, b)
@@ -487,6 +500,9 @@ func (s *scope) choose(at syntax.Pos, c, a, b *Val) *Val {
 		if out.Node.DT == "i64" {
 			out.Index = s.along(at, a, b)
 		}
+		if out.Node.Op == "const" {
+			out.from = build("if", a.from, c.from, b.from)
+		}
 		return out
 	})
 }
@@ -542,6 +558,7 @@ func (s *scope) array(e *syntax.Array) *Val {
 		items = append(items, v)
 	}
 	for i, n := range e.Over {
+		s.sample.learn(e.Dims[i], number(e.Dims[i]))
 		if s.groups[n] != nil {
 			s.fail(e.Pos, "'%s' can stand for several indices, so it cannot list items. Declare it without parentheses to use it", n)
 		}
@@ -681,6 +698,12 @@ func (s *scope) statement(st syntax.Stmt) {
 		} else if n < 0 {
 			s.fail(st.Pos, "the length of '%s' would be %d", st.Index, n)
 		}
+		if t := s.sample; t != nil && t.tracer != nil && v.from != nil {
+			if v.from.branches() {
+				n = t.length("-" + v.from.String()) // otherwise it looks like one of the branches
+			}
+			t.learn(n, v.from)
+		}
 		if old, ok := s.sizes[st.Index]; ok && old != n && !s.unify(old, n) {
 			s.clash(st.Pos, st.Index, old, n)
 		}
@@ -700,6 +723,7 @@ func (s *scope) assert(e syntax.Expr) {
 	} else if ok && b.Op == "==" {
 		l, r := s.eval(b.L), s.eval(b.R)
 		if l.Node != nil && r.Node != nil && l.Node.Op == "const" && r.Node.Op == "const" && l.Node.DT == "i64" && r.Node.DT == "i64" {
+			s.sample.equal(l.from, r.from, true)
 			if l.Node.I != r.Node.I && !s.unify(l.Node.I, r.Node.I) {
 				if s.sample == nil {
 					s.fail(b.Pos, "this assertion fails: %d is not %d", l.Node.I, r.Node.I)
@@ -713,6 +737,7 @@ func (s *scope) assert(e syntax.Expr) {
 	if v.Node == nil || v.Node.DT != "i1" {
 		s.fail(e.At(), "assert needs a condition, not %s", v)
 	}
+	s.sample.law(v.from, true)
 	if c, ok := v.Node.Value(); !ok {
 		s.fail(e.At(), "this depends on data. An assertion can only check lengths and other integers known when compiling")
 	} else if c == 0 && s.sample == nil {
@@ -1094,6 +1119,13 @@ func (s *scope) regroup(at syntax.Pos, x *Val, from, to []string, item int) {
 				axes, dims = append(axes, a), append(dims, x.Node.Dims[i])
 			}
 		}
+		var lengths []int64
+		for _, f := range from {
+			lengths = append(lengths, x.dim(f))
+		}
+		if s.sample != nil && s.sample.tracer != nil {
+			s.sample.learn(n, s.sample.product(lengths...))
+		}
 		first = slices.Index(axes, from[0])
 		node := s.arrange(x, axes, dims)
 		x.Node = s.g.Reshape(node, slices.Concat(dims[:first], []int64{n}, dims[first+len(from):]))
@@ -1119,7 +1151,9 @@ func (s *scope) regroup(at syntax.Pos, x *Val, from, to []string, item int) {
 		}
 	}
 	if missing >= 0 {
-		if known == 0 || n%known != 0 {
+		if size, ok := s.sample.split(n, slices.Delete(slices.Clone(dims), missing, missing+1)...); ok {
+			n = known * size
+		} else if known == 0 || n%known != 0 {
 			if !s.fit(n, dims, known, 192) {
 				s.fail(at, "an index of length %d cannot be split into parts of length %d", n, known)
 			}
@@ -1127,6 +1161,11 @@ func (s *scope) regroup(at syntax.Pos, x *Val, from, to []string, item int) {
 		}
 		dims[missing] = n / known
 	} else if known != n {
+		if s.sample != nil && s.sample.tracer != nil {
+			whole := s.sample.product(dims...)
+			s.sample.learn(known, whole)
+			s.sample.equal(s.sample.formula(n), whole, false)
+		}
 		if !s.fit(n, dims, known, 1) {
 			s.fail(at, "index '%s' has length %d, but %s has %d positions", plain(from[0]), n, strings.Join(names(to), " × "), known)
 		}

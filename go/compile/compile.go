@@ -332,7 +332,7 @@ func (s *scope) input(p syntax.Param) *Val {
 		return &Val{Node: s.g.Int(n)}
 	}
 	if s.sample != nil && !t.Shaped && t.Elem == "int" {
-		return &Val{Node: s.g.Int(s.sample.integer())}
+		return &Val{Node: s.g.Int(s.sample.integer(p.ID)), from: named(p.ID)}
 	}
 	return s.leaf(p.ID, "", t, nil, nil, 0)
 }
@@ -426,6 +426,9 @@ func (s *scope) length(at syntax.Pos, path, home, name string) int64 {
 	fixed, ok := s.file(at.File).sizes[name]
 	switch {
 	case ok:
+		if s.sample != nil && home == "" {
+			s.sample.equal(named("|"+name+"|"), number(fixed), true)
+		}
 		return fixed
 	case s.sample != nil:
 		return s.sample.length(key)
