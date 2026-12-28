@@ -323,7 +323,7 @@ func (w walker) expr(e syntax.Expr) {
 	}
 }
 
-// record is the element type of [b p]GptW.
+// record is the element type of [b p]Weights.
 func record(typ string) string { return typ[strings.LastIndex(typ, "]")+1:] }
 
 // field finds a field from the type of its record in a file. Without one, the name must be unique.

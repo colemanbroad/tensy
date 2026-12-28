@@ -1,6 +1,4 @@
 # UNETR after MONAI (Hatamizadeh et al., 2022), in Tensy syntax.
-# Uses stdlib.tensy: lrelu, gelu, znorm, layernorm, attn, conv, upconv,
-# patchify, concat, mse.
 #
 # This 1D version groups 16 positions per token. Transformer layers 4, 7
 # and 10 feed the skip paths. The last layer starts the decoder.
@@ -59,11 +57,11 @@ type StepW
     wt : [r c c']float
     k  : ResW
 
-type UnetrUpW
+type UpW
     wt : [r c c']float
     k  : ResPW
 
-type UNetRW
+type Weights
     vt      : VitW
     e1      : ResPW
     t2      : [r dim c2]float
@@ -71,8 +69,8 @@ type UNetRW
     t4      : [r dim c4]float
     s2a s2b : StepW
     s3      : StepW
-    u5 u4   : UnetrUpW
-    u3 u2   : UnetrUpW
+    u5 u4   : UpW
+    u3 u2   : UpW
     wo      : [c k]float
     bo      : [k]float
 
@@ -107,39 +105,39 @@ resp(x[p c], k : ResPW) → [p c"]float
 type FeatureMap
     data : [p c]float
 
-unetr_project(x[tok dim], wt[r dim c]) → FeatureMap
+project(x[tok dim], wt[r dim c]) → FeatureMap
     FeatureMap(data=upconv{→ p c}(x, wt))
 
-unetr_step(x : FeatureMap, w : StepW) → FeatureMap
+step(x : FeatureMap, w : StepW) → FeatureMap
     fine = upconv(x.data, w.wt)
     FeatureMap(data=res{→ p c}(fine, w.k))
 
-unetr_up(x : FeatureMap, skip : FeatureMap, w : UnetrUpW) → FeatureMap
+up(x : FeatureMap, skip : FeatureMap, w : UpW) → FeatureMap
     fine = upconv(x.data, w.wt)
     both = concat{→ join}(fine, skip.data{p c → p' c"})
     FeatureMap(data=resp{→ p c}(both, w.k))
 
-unetr(x[p ch], w : UNetRW) → [p k]float
+unetr(x[p ch], w : Weights) → [p k]float
     z      = vit_enc(x, w.vt)
     last   = layernorm(z[l=|l| - 1], w.vt.gf, w.vt.sf, 1e-5)
     bottom = FeatureMap(data=last{tok dim → p c})
 
     # Project the transformer taps to 1/8 resolution.
-    tap2 = unetr_project(z[l=3], w.t2{c2 → c})
-    tap3 = unetr_project(z[l=6], w.t3{c3 → c})
-    tap4 = unetr_project(z[l=9], w.t4{c4 → c})
+    tap2 = project(z[l=3], w.t2{c2 → c})
+    tap3 = project(z[l=6], w.t3{c3 → c})
+    tap4 = project(z[l=9], w.t4{c4 → c})
 
     # Build skips at full, half, quarter and eighth resolution.
     skip1     = FeatureMap(data=resp{→ p c}(x, w.e1))
-    skip2_mid = unetr_step(tap2, w.s2a)
-    skip2     = unetr_step(skip2_mid, w.s2b)
-    skip3     = unetr_step(tap3, w.s3)
+    skip2_mid = step(tap2, w.s2a)
+    skip2     = step(skip2_mid, w.s2b)
+    skip3     = step(tap3, w.s3)
     skip4     = tap4
 
-    y4 = unetr_up(bottom, skip4, w.u5)
-    y3 = unetr_up(y4, skip3, w.u4)
-    y2 = unetr_up(y3, skip2, w.u3)
-    y1 = unetr_up(y2, skip1, w.u2)
+    y4 = up(bottom, skip4, w.u5)
+    y3 = up(y4, skip3, w.u4)
+    y2 = up(y3, skip2, w.u3)
+    y1 = up(y2, skip1, w.u2)
     y1.data *c w.wo + w.bo
 
-unetr_loss(w : UNetRW, x[b p ch], y[b p k]) = mse(for b: unetr(x, w), y)
+loss(w : Weights, x[b p ch], y[b p k]) = mse(for b: unetr(x, w), y)

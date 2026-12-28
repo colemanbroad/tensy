@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,7 +36,9 @@ func Complete(files []*File, read func(path string) ([]byte, error)) []*File {
 				continue
 			}
 			if src, err := read(path); err == nil {
-				files = append(files, Parse(path, string(src)))
+				f := Parse(path, string(src))
+				f.Extra = true
+				files = append(files, f)
 			}
 		}
 	}
@@ -48,16 +51,6 @@ func split(n Name) (file, id string) {
 		return n.ID[:at], n.ID[at+1:]
 	}
 	return "", n.ID
-}
-
-// near finds the file that a name in `from` means. One in the same folder comes first.
-func near(files []*File, from, module string) (found *File) {
-	for _, f := range files {
-		if Module(f.Path) == module && (found == nil || filepath.Dir(f.Path) == filepath.Dir(from)) {
-			found = f
-		}
-	}
-	return found
 }
 
 // Homes tells which function or type a name means.
@@ -85,7 +78,7 @@ func (h Homes) Home(n Name) *File {
 	module, id := split(n)
 	in := h.in[id]
 	if module != "" {
-		if f := near(h.files, n.File, module); slices.Contains(in, f) {
+		if f := h.File(n.File, module); slices.Contains(in, f) {
 			return f
 		}
 		return nil
@@ -99,8 +92,33 @@ func (h Homes) Home(n Name) *File {
 	return nil
 }
 
-// File finds the file that a name in front of a dot means.
-func (h Homes) File(from, module string) *File { return near(h.files, from, module) }
+// File finds the file that a name in front of a dot means: one in the same folder, or the standard library.
+func (h Homes) File(from, module string) *File {
+	i := slices.IndexFunc(h.files, func(f *File) bool {
+		return Module(f.Path) == module && (IsLibrary(f.Path) || filepath.Dir(f.Path) == filepath.Dir(from))
+	})
+	if i < 0 {
+		return nil
+	}
+	return h.files[i]
+}
+
+// Record finds the type of a parameter or field. It is nil for a plain tensor.
+func (h Homes) Record(t *Type) *Record {
+	if t == nil {
+		return nil
+	}
+	name := Name{Pos: t.Pos, ID: t.Elem}
+	if f := h.Home(name); f != nil {
+		_, id := split(name)
+		for _, r := range f.Records {
+			if r.ID == id {
+				return r
+			}
+		}
+	}
+	return nil
+}
 
 // Key tells the function or type that a name means from all others. It is "" for an unknown name.
 func (h Homes) Key(n Name) string {
@@ -115,14 +133,22 @@ func (h Homes) Key(n Name) string {
 	}
 }
 
-// Hint explains why a name is unknown.
+// Hint explains why a name is unknown. A value that could be a file has nothing after its dot.
 func (h Homes) Hint(n Name) string {
 	module, id := split(n)
-	if module != "" && near(h.files, n.File, module) == nil {
+	switch found := h.File(n.File, module); {
+	case module == "":
+		return h.suggest(id)
+	case id == "" && found != nil:
+		return ". Other files can only use the functions and types of " + module + ".tensy"
+	case id != "" && found == nil:
 		return ". There is no file " + module + ".tensy next to this one"
-	} else if module != "" {
-		return ""
 	}
+	return ""
+}
+
+// suggest lists the files that define a name.
+func (h Homes) suggest(id string) string {
 	var all []string
 	for _, f := range h.in[id] {
 		all = append(all, Module(f.Path)+"."+id)
@@ -133,6 +159,22 @@ func (h Homes) Hint(n Name) string {
 	return ". Did you mean " + strings.Join(all, " or ") + "?"
 }
 
+// PathHint corrects a path that matches nothing because it names a file, as in f/muon.adam.
+func (h Homes) PathHint(path string) string {
+	steps, wrong := strings.Split(path, "/"), false
+	for i, step := range steps {
+		module, id := split(Name{ID: step})
+		name, _, _ := strings.Cut(id, "[")
+		if slices.ContainsFunc(h.in[name], func(f *File) bool { return Module(f.Path) == module }) {
+			steps[i], wrong = id, true
+		}
+	}
+	if !wrong {
+		return ""
+	}
+	return ". Paths leave out the file, as in " + strings.Join(steps, "/")
+}
+
 // In is what a file calls a function or type that is defined at n.
 func (n Name) In(file string) string {
 	if n.File == file || IsLibrary(n.File) {
@@ -141,15 +183,34 @@ func (n Name) In(file string) string {
 	return Module(n.File) + "." + n.ID
 }
 
-// Find returns the function that a command names, as in adam or muon.adam. The standard library comes last.
-func Find(files []*File, name string) (found *Func) {
+// Find returns the function that a command names. As in a program, one of another file needs its file in
+// front, as in muon.adam, and the standard library comes after the files that the command was given.
+func Find(files []*File, name string) (*Func, error) {
 	module, id := split(Name{ID: name})
+	var own, library []*Func
 	for _, f := range files {
 		for _, fn := range f.Funcs {
-			if fn.ID == id && (module == "" || module == Module(f.Path)) && (found == nil || IsLibrary(found.File)) {
-				found = fn
+			switch {
+			case fn.ID != id:
+			case module == Module(f.Path), module == "" && !f.Extra && !IsLibrary(f.Path):
+				own = append(own, fn)
+			case module == "" && IsLibrary(f.Path):
+				library = append(library, fn)
 			}
 		}
 	}
-	return found
+	if len(own) == 0 {
+		own = library
+	}
+	switch len(own) {
+	case 0:
+		return nil, fmt.Errorf("there is no function '%s'%s", name, FindHomes(files).suggest(id))
+	case 1:
+		return own[0], nil
+	}
+	var all []string
+	for _, fn := range own {
+		all = append(all, fmt.Sprintf("%s.%s at %s", Module(fn.File), id, fn.Pos))
+	}
+	return nil, fmt.Errorf("'%s' could be %s", name, strings.Join(all, " or "))
 }

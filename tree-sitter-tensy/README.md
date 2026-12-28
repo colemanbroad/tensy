@@ -41,7 +41,7 @@ on the `PATH`. Otherwise write its full path in `command`.
 precedence over files on disk. Closing a buffer restores the disk version
 for callers.
 
-- In `examples/gpt2.tensy`, hover over `z` in `gptattn` to see the inferred
+- In `examples/gpt2.tensy`, hover over `z` in `mha` to see the inferred
   tensor type, the contracted index `dim` and what the indices mean.
 - In `examples/unet.tensy`, hover over `b` in the signature of `unet` to see
   which operation needs it, also inside the functions that `unet` calls. Over

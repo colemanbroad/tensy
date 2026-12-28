@@ -1,5 +1,4 @@
 # Compressible neo-Hookean energy under plane strain, and a rubber beam that bends under its weight.
-# Uses triangle_geometry from poisson.tensy on the reference mesh.
 # y holds the current positions. Every triangle must keep its orientation (det > 0).
 # Watch the beam with `tensy run elasticity.tensy`.
 

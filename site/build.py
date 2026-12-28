@@ -128,40 +128,44 @@ class Source:
     def __init__(self, editor, name):
         self.editor, self.name = editor, name
         text = (ROOT / name).read_text()
-        self.path, self.quoted = ROOT / name, {}
-        if name.endswith(".md"):  # its programs become one file beside the examples, on the same lines
+        homes = [None] * (text.count("\n") + 1)  # the example that a line of the README quotes
+        if name.endswith(".md"):  # its programs become files beside the examples, on the same lines
             folder = TEMP / name.replace("/", "-")
             shutil.copytree(ROOT / "examples", folder)
+            homes = quotes(text) if name == README else homes
             text = programs(text)
-            self.path = folder / "document.tensy"
-            self.path.write_text(text)
-        self.rows = text.rstrip().split("\n")
-        errors = editor.open(self.path)
-        # The README quotes examples without everything that they use. That goes below its own lines.
-        while name == README and errors and (lacking := re.match(r"unknown (?:function|type) '(\w+)'", errors[0])):
-            stem, found = definition(lacking[1])
-            self.quoted[lacking[1]] = stem
-            self.path.write_text(text := text + found)
-            errors = editor.open(self.path)
-        assert not errors, f"{name}: {errors}"
+        self.rows, self.quoted = text.rstrip().split("\n"), {}
+        self.paths = [folder / f"document{home or ''}.tensy" if name.endswith(".md") else ROOT / name for home in homes]
+        for home in dict.fromkeys(homes):
+            path = self.paths[homes.index(home)]
+            if name.endswith(".md"):
+                part = "".join(row * (h == home) + "\n" for row, h in zip(text.split("\n"), homes))
+                path.write_text(part := part + (definition("index", home)[1] if home else ""))
+            errors = editor.open(path)
+            # The README quotes examples without everything that they use. That goes below its own lines.
+            while name == README and errors and (lacking := re.match(r"unknown (?:function|type) '(\w+)'", errors[0])):
+                self.quoted[path.name, lacking[1]], found = definition(lacking[1], home)
+                path.write_text(part := part + found)
+                errors = editor.open(path)
+            assert not errors, f"{name}: {errors}"
 
     ## What an editor shows for a name, as code and remarks, and the place where the name is defined.
     def look(self, row, column):
-        found = self.editor.ask("textDocument/hover", self.path, row, column)
+        found = self.editor.ask("textDocument/hover", self.paths[row], row, column)
         if not found:
             return None
         _, code, rest = re.split(r"```\w*\n?", found["contents"]["value"], maxsplit=2)
         assert code.strip(), f"{self.name}:{row + 1}: {self.rows[row]!r} has a name without a type"
         rest = re.sub(r"\n+- ", "\n\n• ", rest.replace("`", ""))
         rest = "\n".join(" ".join(p.split()) for p in rest.split("\n\n") if p.strip())
-        place = self.editor.ask("textDocument/definition", self.path, row, column)
+        place = self.editor.ask("textDocument/definition", self.paths[row], row, column)
         return re.sub(r"\bma\d\d\b", "main", code.strip()), rest, place
 
     ## Where on the website a definition is.
     def address(self, place, name):
         path, row = Path(place["uri"].removeprefix("file://")), place["range"]["start"]["line"]
-        if path.name != "document.tensy" or name in self.quoted:
-            return f"examples/{self.quoted.get(name, path.stem)}.html#{name}"
+        if not path.name.startswith("document") or (path.name, name) in self.quoted:
+            return f"examples/{self.quoted.get((path.name, name), path.stem)}.html#{name}"
         page = next(p for p in pages if p.source == self.name and p.first <= row < p.last)
         return f"{page.address}.html#{name}"
 
@@ -198,7 +202,7 @@ class Source:
         if code.startswith("# "):  # the file in spiral.Net
             return f'<a href="{page.up}examples/{text}.html" {tip}>{text}</a>'
         if place and (b3 or code.startswith("type ")):
-            here = place["uri"] == self.path.as_uri() and place["range"]["start"]["line"] == row
+            here = place["uri"] == self.paths[row].as_uri() and place["range"]["start"]["line"] == row
             if here and m.start() == place["range"]["start"]["character"]:
                 page.defines(text, code, rest)
                 return f'<span id="{text}" {tip}>{text}</span>'
@@ -235,9 +239,23 @@ def programs(text):
     assert count < 100, "a document has too many programs"
     return "\n".join(out) + "\n"
 
-## The example that defines a function or type, and the lines that do.
-def definition(name):
-    for path in sorted(p for p in (ROOT / "examples").glob("*.tensy") if p.stem != "readme"):
+## For each line of the README, the example that its program quotes, or that its section quoted before.
+def quotes(text):
+    out, home = [], None
+    examples = {p.stem: "\n" + p.read_text() for p in sorted((ROOT / "examples").glob("*.tensy")) if p.stem != "readme"}
+    rows = text.split("\n")
+    for i, row in enumerate(rows):
+        if row.startswith("## "):
+            home = None
+        if row == "```tensy":
+            starts = [r for r in rows[i + 1:rows.index("```", i + 1)] if r and r != "index" and r[0] not in " #)"]
+            home = next((stem for r in starts for stem, code in examples.items() if f"\n{r}\n" in code), home)
+        out.append(home)
+    return out
+
+## The example that defines a function or type, and the lines that do. The one at home comes first.
+def definition(name, home=None):
+    for path in sorted((p for p in (ROOT / "examples").glob("*.tensy") if p.stem != "readme"), key=lambda p: (p.stem != home, p.stem)):
         if found := re.search(rf"^(type )?{name}(\(.*)?\n([ )].*\n)*", path.read_text(), flags=re.M):
             return path.stem, found[0]
     assert False, f"no example defines {name}"

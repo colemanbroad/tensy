@@ -1,7 +1,6 @@
 # 3D masked autoencoder from ssl-lejepa/lib/models/mae.py.
-# Uses stdlib.tensy and vit3d.tensy. The host supplies a clean crop, its
-# augmentation, and a random permutation per sample split into visible
-# and hidden patch IDs (normally 25% visible, 75% hidden).
+# The host supplies a clean crop, its augmentation, and a random permutation per
+# sample split into visible and hidden patch IDs (normally 25% visible, 75% hidden).
 
 index
     b        : Batch     # example in the batch
@@ -18,7 +17,7 @@ index
 
 # Encoder width dim and decoder width dim' can differ. Each hidden
 # patch has v = ch * pz * py * px prediction targets.
-type MaeW
+type Weights
     enc        : vit3d.EncW
     proj       : [dim dim']float
     bias mask  : [dim']float
@@ -28,11 +27,11 @@ type MaeW
     out        : [v]float
 
 # Normalizes each clean patch with its sample variance, as in torch.var.
-mae_target(patch[v ...])
+normalize(patch[v ...])
     centered = patch - mean{v} patch
     centered / sqrt((sum{v} centered^2) / (|v| - 1) + 1e-6)
 
-mae(w : MaeW, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok, hidden : [b masked]&tok)
+mae(w : Weights, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok, hidden : [b masked]&tok)
     # Only visible tokens enter the encoder.
     patches = vit3d.patchembed(view, w.enc.wp, w.enc.bp)
     pos     = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
@@ -54,4 +53,4 @@ mae(w : MaeW, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok,
     pred   = layernorm(tail, w.gain, w.shift, 1e-5) *dim' w.head + w.out
     grid   = clean{vz vy vx → (gz pz) (gy py) (gx px)}
     target = grid{(gz gy gx) (ch pz py px) → tok v}
-    mean{b masked v} (pred - mae_target(target[tok=hidden]))^2
+    mean{b masked v} (pred - normalize(target[tok=hidden]))^2

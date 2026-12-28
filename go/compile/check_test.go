@@ -225,6 +225,8 @@ func TestNames(t *testing.T) {
 		{"type W\n    k : [i]float\nf(w : W) = sum{i} w.k", "type W\n    k : [i]float\ng(w : W) = a.f(w)", "", "b:3:16: 'w' should be a.W, but this is W"},
 		{"type W\n    k : [i]float", "f(w : W) = w", "", "b:1:7: unknown type 'W'. Did you mean a.W?"},
 		{"type W\n    k : [i]float", "f(w : [l]a.V) = w", "", "b:1:7: unknown type 'a.V'"},
+		{"half = 0.5\nf(x) = half * x", "g(x) = a.half * x", "", "b:1:8: unknown name 'a'. Other files can only use the functions and types of a.tensy"},
+		{"f(x) = x", "g(x) = c.half * x", "", "b:1:8: unknown name 'c'"},
 	} {
 		r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", c.a+"\n"), syntax.Parse("b", c.b+"\n")})
 		got := r.Shown[c.shown]
@@ -235,11 +237,14 @@ func TestNames(t *testing.T) {
 			t.Errorf("%s\nand\n%s\ngave %s, not %s", c.a, c.b, got, c.want)
 		}
 	}
-	// A file in the same folder comes first.
+	// A file only sees its folder.
 	files := []*syntax.File{syntax.Parse("p/a", "f(x[i]) = x\n"), syntax.Parse("q/a", "f(x[i]) = sum{i} x\n"), syntax.Parse("q/c", "g(x[i]) = a.f(x)\n"), syntax.Parse("p/c", "g(x[i]) = a.f(x)\n")}
 	r := Check(files)
 	if got := r.Shown["q/c g"] + ", " + r.Shown["p/c g"]; len(r.Errors) > 0 || got != "g(x[i]) → float, g(x[i]) → [i]float" {
 		t.Error(got, r.Errors)
+	}
+	if errs := Check(files[1:]).Errors; len(errs) != 1 || errs[0].Error() != "p/c:1:13: unknown function 'a.f'. There is no file a.tensy next to this one" {
+		t.Error(errs)
 	}
 }
 
@@ -345,7 +350,7 @@ func TestExamplesCheck(t *testing.T) {
 	for name, want := range map[string]string{
 		"softmax":  "softmax(x[(i) ...]) → [i ...]float",
 		"smallest": "smallest(x[i ...], k : int) → [i' ...]&i where |i'| = min(k, |i|)",
-		"gpt2":     "gpt2(tk : [pos ...]&vo, p : GptW) → [pos vo ...]float",
+		"gpt2":     "gpt2(tk : [pos ...]&vo, p : Weights) → [pos vo ...]float",
 	} {
 		if r.Shown[name] != want {
 			t.Errorf("%s, want %s", r.Shown[name], want)
@@ -496,10 +501,33 @@ func TestPaths(t *testing.T) {
 	}
 }
 
+// quoted finds the example that a block of the README shows, or "". They share a whole line that starts a definition.
+func quoted(block string, examples map[string]string) string {
+	for _, l := range strings.Split(block, "\n") {
+		if l == "" || l == "index" || strings.ContainsAny(l[:1], " #)") {
+			continue
+		}
+		for _, path := range slices.Sorted(maps.Keys(examples)) {
+			if strings.Contains("\n"+examples[path], "\n"+l+"\n") {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
 func TestDocuments(t *testing.T) {
 	paths, err := filepath.Glob("../../examples/*.tensy")
 	if err != nil {
 		t.Fatal(err)
+	}
+	examples, all := map[string]string{}, ""
+	for _, p := range paths {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		examples[p], all = string(src), all+string(src)+"\n"
 	}
 	checked := 0
 	// The public copy keeps the first two in docs/ and has two more.
@@ -509,47 +537,51 @@ func TestDocuments(t *testing.T) {
 			continue
 		}
 		checked++
-		var code strings.Builder // keeps the line numbers of the document
-		on, blocks := false, 0
-		for _, l := range strings.Split(string(doc), "\n") {
-			switch {
-			case strings.HasPrefix(l, "```"):
-				on = l == "```tensy"
-				if on {
-					blocks++
-				}
-			case on: // each program has its own main
-				code.WriteString(strings.Replace(l, "main(", fmt.Sprintf("main%d(", blocks), 1))
+		// Every block of the README belongs to the example that it quotes, or that its section quoted before.
+		// Other documents are one program.
+		programs, home, lines := map[string]string{}, "", strings.Split(string(doc), "\n")
+		for i := 0; i < len(lines); i++ {
+			if strings.HasPrefix(lines[i], "## ") {
+				home = ""
 			}
-			code.WriteString("\n")
+			if lines[i] != "```tensy" {
+				continue
+			}
+			from := i + 1
+			for i = from; lines[i] != "```"; i++ {
+			}
+			block := strings.Join(lines[from:i], "\n") + "\n"
+			if found := quoted(block, examples); found != "" && name == "README.md" {
+				home = found
+			}
+			block = strings.Replace(block, "main(", fmt.Sprintf("main%d(", from), 1)                 // each program has its own
+			programs[home] += strings.Repeat("\n", from-strings.Count(programs[home], "\n")) + block // keeps the line numbers
 		}
-		if blocks == 0 {
+		if len(programs) == 0 {
 			t.Errorf("%s has no programs", name)
 		}
-		files, all := []*syntax.File{nil}, ""
-		for _, p := range paths {
-			src, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
+		for home, code := range programs {
+			at := filepath.Join("../../examples", filepath.Base(name)) // beside the files that it uses
+			if !strings.Contains(code, "\nindex\n") {
+				code += regexp.MustCompile(`(?m)^index\n( .*\n)+`).FindString(examples[home])
 			}
-			files, all = append(files, syntax.Parse(p, string(src))), all+string(src)+"\n"
-		}
-		for again := true; again; {
-			again = false
-			files[0] = syntax.Parse(name, code.String())
-			for _, e := range Check(files).Errors {
-				if e.Pos.File != name {
-					continue
-				}
-				// The README quotes examples without everything that they use.
-				if name == "README.md" && e.Missing != nil {
-					if found := regexp.MustCompile(`(?m)^(type )?` + e.Missing.ID + `(\(.*)?\n([ )].*\n)*`).FindString(all); found != "" {
-						code.WriteString(found)
-						again = true
-						break
+			for again := true; again; {
+				again = false
+				files := syntax.Complete([]*syntax.File{syntax.Parse(at, code)}, os.ReadFile)
+				for _, e := range Check(files).Errors {
+					if e.Pos.File != at {
+						continue
 					}
+					// The README quotes examples without everything that they use.
+					if name == "README.md" && e.Missing != nil {
+						if found := regexp.MustCompile(`(?m)^(type )?` + regexp.QuoteMeta(e.Missing.ID) + `(\(.*)?\n([ )].*\n)*`).FindString(examples[home] + "\n" + all); found != "" {
+							code += found
+							again = true
+							break
+						}
+					}
+					t.Errorf("%s, with the rest of %s: %v", name, home, e)
 				}
-				t.Error(e)
 			}
 		}
 	}

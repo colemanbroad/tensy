@@ -1,5 +1,4 @@
 # Sequences of different lengths, padded to |t| steps.
-# Uses stdlib.tensy: softmax, mse.
 #
 # lengths[b] counts the real steps of sequence b. `t < lengths` marks them.
 

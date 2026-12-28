@@ -3,8 +3,6 @@
 # Computes per-object 10-channel local shape descriptors (mean offsets, normalized
 # variances, Pearson correlations, local voxel mass) from a 3D instance
 # segmentation volume, adding up one object after another.
-#
-# Uses stdlib.tensy: softmax, clamp.
 
 index
     z y x      : Position  # voxel
@@ -41,7 +39,7 @@ correlation(m[...], mu1[...], mu2[...], v1[...], v2[...])
     clamp((m - mu1 * mu2) / (norm if norm > 1e-6 else 1e-6), -1, 1)
 
 # Local statistics of the object `id`.
-lsd_label(seg : [z y x]int, coords[d z y x], id : int, gz[kz], gy[ky], gx[kx], sigma[d]) → [z y x]Descriptor
+describe(seg : [z y x]int, coords[d z y x], id : int, gz[kz], gy[ky], gx[kx], sigma[d]) → [z y x]Descriptor
     m    = 1.0 if seg == id else 0.0
     mc   = coords * m
     cnt0 = blur3(m, gz, gy, gx)
@@ -63,14 +61,14 @@ lsd_label(seg : [z y x]int, coords[d z y x], id : int, gz[kz], gy[ky], gx[kx], s
 
 # Descriptors of every object in lbs. Labels below 1 are padding. The filters
 # span nz × ny × nx voxels, with standard deviations sv in voxels of size vs.
-lsd3d(seg : [z y x]int, lbs : [lb]int, sv[d], vs[d], nz : int, ny : int, nx : int) → [z y x]Descriptor
+lsd(seg : [z y x]int, lbs : [lb]int, sv[d], vs[d], nz : int, ny : int, nx : int) → [z y x]Descriptor
     sigma  = sv * vs
     gz     = gaussian{→ kz}(nz, sv[d=0])
     gy     = gaussian{→ ky}(ny, sv[d=1])
     gx     = gaussian{→ kx}(nx, sv[d=2])
     coords = for z y x: [d: z, y, x] * vs
     raw = fold lb with acc = 0:
-        acc if lbs ≤ 0 else acc + lsd_label(seg, coords, lbs, gz, gy, gx, sigma)
+        acc if lbs ≤ 0 else acc + describe(seg, coords, lbs, gz, gy, gx, sigma)
     fg = 1.0 if seg ≠ 0 else 0.0
     Descriptor(
         off = clamp((raw.off / sigma * 0.5 + 0.5) * fg, 0, 1),

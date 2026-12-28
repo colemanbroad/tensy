@@ -207,7 +207,7 @@ func compiled(files []*syntax.File, fn string, o compile.Options) *compile.Modul
 		fatal(err)
 	}
 	for _, p := range m.UnmatchedProbes {
-		fmt.Fprintf(os.Stderr, "warning: probe %q matches nothing\n", p)
+		fmt.Fprintf(os.Stderr, "warning: probe %q matches nothing%s\n", p, syntax.FindHomes(files).PathHint(p))
 	}
 	return m
 }

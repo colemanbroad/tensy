@@ -1,5 +1,4 @@
 # 3D ViT encoder, from ssl-lejepa lib/encoders/vit3d.py.
-# Uses stdlib.tensy: gelu, affine, layernorm, attn, concat, mse.
 #
 # Not translated (all off by default): qk_norm, dropout, token dropout.
 # Register tokens live in residreg; resid is the encoder without them.
@@ -89,7 +88,7 @@ trunk(h0[tok dim ...], p : EncW)
     xl = resid(h0, p)
     layernorm(xl[l=|l| - 1], p.gn, p.bn, 1e-5)
 
-vit3d_loss(p : EncW, x[b ch vz vy vx], y[b dim])
+loss(p : EncW, x[b ch vz vy vx], y[b dim])
     patches = patchembed(x, p.wp, p.bp)
     pos     = for gz gy gx: sincos{→ dim}(gz, gy, gx)
     mse(mean{tok} trunk((patches + pos){(gz gy gx) → tok}, p), y)

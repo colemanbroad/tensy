@@ -1,5 +1,4 @@
 # Graph neural networks on edge lists: GCN, GAT and the E(n)-equivariant EGNN.
-# Uses stdlib.tensy: relu, lrelu, silu, mse.
 #
 # Edge e goes from node sr[e] to node ds[e]. `x[v=sr]` reads a node's value
 # along edges. `sum{e} m * (ds == v)` adds up the messages that reach node v,

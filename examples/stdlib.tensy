@@ -127,6 +127,16 @@ concat(x[i ...], y[i' ...]) → [i" ...]
 # Moving average of tensors or records.
 ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
 
+# ---- random numbers ----
+
+# Numbers from 0 up to 1 that look random, one for every integer below 10^10.
+# Squares modulo a prime mix them, and 24 bits fit a float exactly.
+uniform(seed)
+    p = 2^31 - 1
+    a = (48271 * seed + 11) % p
+    b = (a * a + seed) % p
+    (b * b + a) % p // 2^7 / 2^24
+
 # ---- images ----
 
 # Convolution with zero padding that keeps the size.

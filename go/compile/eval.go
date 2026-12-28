@@ -274,8 +274,8 @@ func (s *scope) name(e *syntax.Name) *Val {
 	if s.funcs[s.homes.Key(*e)] != nil {
 		s.fail(e.Pos, "'%s' is a function. Call it as %s(…)", e.ID, e.ID)
 	}
-	s.fail(e.Pos, "unknown name '%s'", e.ID)
-	return nil
+	file := syntax.Name{Pos: e.Pos, ID: e.ID + "."}
+	panic(&syntax.Error{Pos: e.Pos, Msg: fmt.Sprintf("unknown name '%s'%s", e.ID, s.homes.Hint(file)), Missing: &file})
 }
 
 // select_ reads a value at the coordinates that enclosing binders supply.

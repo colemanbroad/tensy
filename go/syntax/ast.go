@@ -228,6 +228,7 @@ type Index struct {
 
 type File struct {
 	Path    string
+	Extra   bool // nobody named it, but another file uses it
 	Indices []Index
 	Tokens  []Token
 	Outside []Name      // the functions and types of other files, such as muon.adam

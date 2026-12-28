@@ -354,11 +354,11 @@ func paint(dims []int64, balls []ball) []float64 {
 // input makes the numbers for one argument: a preset's picture or random numbers.
 func input(l compile.Leaf, r runRequest, rng *rand.Rand) []float64 {
 	switch r.InputPreset + " " + l.Path {
-	case "lsd3d seg":
+	case "lsd seg":
 		return paint(l.Dims, cells)
-	case "lsd3d sv":
+	case "lsd sv":
 		return []float64{1.5, 2.5, 2.5}
-	case "lsd3d vs":
+	case "lsd vs":
 		return []float64{40, 8, 8}
 	case "components3d mask":
 		return paint(l.Dims, blobs)
@@ -374,7 +374,7 @@ func input(l compile.Leaf, r runRequest, rng *rand.Rand) []float64 {
 	out := make([]float64, n)
 	for i := range out {
 		switch {
-		case r.InputPreset+" "+l.Path == "lsd3d lbs":
+		case r.InputPreset+" "+l.Path == "lsd lbs":
 			if out[i] = float64(i); i > len(cells) {
 				out[i] = -1
 			}

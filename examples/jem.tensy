@@ -1,9 +1,6 @@
 # 3D JEM loss, from ssl-lejepa lib/models/jem.py (Seitzer et al 2026).
-# Uses stdlib.tensy (gelu, affine, layernorm, softmax, logsoftmax, l2norm,
-# znorm, wmean, smallest, gram, pairmask, ema) and vit3d.tensy (EncW,
-# patchembed, sincos, residreg).
 #
-# Sampling is an input (JemIn): both augmented views, student mask, view
+# Sampling is an input: both augmented views, student mask, view
 # origins, and struct-token noise. The teacher tw is the student's EMA.
 # Both losses stop gradients at the targets. For zero momentum pass w.core as tw.
 
@@ -65,7 +62,7 @@ type TeachW
     rg  : [reg dim]float  # learned register tokens
     hd  : [tgt]HeadW
 
-type JemW
+type Weights
     core : TeachW       # student; teacher is an EMA of this
     mt   : [dim]float   # mask token replacing masked student tokens
     sh   : [str]SHeadW  # one struct head per struct layer
@@ -77,7 +74,7 @@ type Origin
     z y x : [b]int
 
 # One batch: two views, their overlap, and sampled struct-token noise.
-type JemIn
+type Inputs
     vs vt  : [b ch vz vy vx]float  # student and teacher views
     ms     : [b gz gy gx]bool      # student tokens that are masked
     so t_o : Origin                # student and teacher view origins
@@ -92,7 +89,7 @@ headmlp(x[dim ...], p : MlpW)
     gelu(affine(a, p.w2, p.b2))
 
 # Head MLP, linear, L2-norm, cosine logits against prototypes.
-jemhead(x[dim ...], p : HeadW)
+head(x[dim ...], p : HeadW)
     z = affine(headmlp(x, p.mlp), p.w3, p.b3)
     u = l2norm{bot}(z, 1e-6)
     v = l2norm{bot}(p.pr, 1e-6)
@@ -106,27 +103,27 @@ shead(x[dim ...], p : SHeadW) = affine(headmlp(x, p.mlp), p.w3, p.b3)
 layerat(ix : int, x[l ...]) = x[l=ix - 1] if 0 < ix ≤ |l| else 0
 
 # Patch tokens of the teacher view, before position embedding.
-tembed(d : JemIn, tw : TeachW) = vit3d.patchembed(d.vt, tw.enc.wp, tw.enc.bp)
+tembed(d : Inputs, tw : TeachW) = vit3d.patchembed(d.vt, tw.enc.wp, tw.enc.bp)
 
 # Residual stream of the teacher after each block.
-tstream(d : JemIn, tw : TeachW)
+tstream(d : Inputs, tw : TeachW)
     te  = tembed(d, tw)
     pos = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
     vit3d.residreg{(gz gy gx) dim reg}(te + pos, tw.enc, tw.rg)
 
 # The same for the student, with masked tokens replaced by w.mt.
-sstream(d : JemIn, w : JemW)
+sstream(d : Inputs, w : Weights)
     se  = vit3d.patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
     pos = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
     vit3d.residreg{(gz gy gx) dim reg}((w.mt if d.ms else se) + pos, w.core.enc, w.core.rg)
 
 # Where each student token sits in the teacher view, per axis.
-dz(d : JemIn) = for gz: gz + d.so.z - d.t_o.z
-dy(d : JemIn) = for gy: gy + d.so.y - d.t_o.y
-dx(d : JemIn) = for gx: gx + d.so.x - d.t_o.x
+dz(d : Inputs) = for gz: gz + d.so.z - d.t_o.z
+dy(d : Inputs) = for gy: gy + d.so.y - d.t_o.y
+dx(d : Inputs) = for gx: gx + d.so.x - d.t_o.x
 
 # Student tokens that fall inside the teacher crop.
-inside(d : JemIn)
+inside(d : Inputs)
     z = dz(d)
     y = dy(d)
     x = dx(d)
@@ -134,7 +131,7 @@ inside(d : JemIn)
 
 # Teacher values at the student's tokens. Tokens outside the crop read the
 # nearest one, and `inside` gives them no weight.
-align(x[b gz gy gx ...], d : JemIn) → [b gz gy gx ...] = x[gz=dz(d) gy=dy(d) gx=dx(d)]
+align(x[b gz gy gx ...], d : Inputs) → [b gz gy gx ...] = x[gz=dz(d) gy=dy(d) gx=dx(d)]
 
 # ---- losses ----
 
@@ -169,23 +166,23 @@ kldiv(tl[proto ...], lq[proto ...])
 
 # KL(teacher || student) per token, averaged over visible (iv = 1)
 # or masked (iv = 0) tokens inside the teacher crop.
-klterm(d : JemIn, w : JemW, tw : TeachW, iv : int)
+klterm(d : Inputs, w : Weights, tw : TeachW, iv : int)
     ts  = tstream(d, tw)
     ss  = sstream(d, w)
     use = inside(d) and (not d.ms if iv == 1 else d.ms)
     sum{tgt} for tgt:
-        tl = jemhead(layerat(d.lt, ts), tw.hd)
-        lq = logsoftmax{proto}(jemhead(layerat(d.lt, ss), w.core.hd))
+        tl = head(layerat(d.lt, ts), tw.hd)
+        lq = logsoftmax{proto}(head(layerat(d.lt, ss), w.core.hd))
         lweight(d.lt, |l|) * wmean{(b gz gy gx)}(kldiv(align(tl, d), lq), use)
 
-rglobal(d : JemIn, w : JemW)
+rglobal(d : Inputs, w : Weights)
     ss = sstream(d, w)
     sum{tgt} for tgt:
-        logp = logsoftmax{proto}(jemhead(layerat(d.lt, ss), w.core.hd))
+        logp = logsoftmax{proto}(head(layerat(d.lt, ss), w.core.hd))
         lweight(d.lt, |l|) * collapse_logp(logp)
 
 # Structural targets include the raw patch embedding at layer zero.
-rstruct(d : JemIn, w : JemW, tw : TeachW)
+rstruct(d : Inputs, w : Weights, tw : TeachW)
     ss = sstream(d, w)
     s  = layernorm(ss[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
     ts = tstream(d, tw)
@@ -202,14 +199,15 @@ wstru(st : int)
     ur = (st - wu) / rp if st - wu < rp else 1
     s0 * (st / wu) if st < wu else s0 + (s1 - s0) * ur
 
-jem_ema(ea : TeachW, sa : TeachW) = ema(ea, sa, mo)
+# The next teacher, from the last one and the student.
+teacher(ea : TeachW, sa : TeachW) = ema(ea, sa, mo)
 
-jem_loss(visible, masked, global_loss, struct_loss, st : int)
+loss(visible, masked, global_loss, struct_loss, st : int)
     wv * visible + wk * masked + wglob(st) * global_loss + wstru(st) * struct_loss
 
-jem(w : JemW, tw : TeachW, d : JemIn, st : int)
+jem(w : Weights, tw : TeachW, d : Inputs, st : int)
     visible     = klterm(d, w, tw, 1)
     masked      = klterm(d, w, tw, 0)
     global_loss = rglobal(d, w)
     struct_loss = rstruct(d, w, tw)
-    jem_loss(visible, masked, global_loss, struct_loss, st)
+    loss(visible, masked, global_loss, struct_loss, st)

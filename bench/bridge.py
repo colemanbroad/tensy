@@ -14,8 +14,8 @@ from bench import native_jax
 from bench.compare import gpt2, squared, unet, unetr
 
 # In 32 bits, rounding can move a unit across the kink of a relu. It does not with these weights.
-MODELS = (("gpt2", "gptloss", gpt2(), native_jax.gpt2_loss), ("unet", "unet_loss", unet(), squared(native_jax.unet_lax)),
-          ("unetr", "unetr_loss", unetr(), squared(native_jax.unetr_lax)))
+MODELS = (("gpt2", "loss", gpt2(), native_jax.gpt2_loss), ("unet", "loss", unet(), squared(native_jax.unet_lax)),
+          ("unetr", "loss", unetr(), squared(native_jax.unetr_lax)))
 
 PROGRAM = """
 index

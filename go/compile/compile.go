@@ -141,9 +141,9 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	if err := c.declare(files); len(err) > 0 {
 		return nil, err[0]
 	}
-	f := syntax.Find(files, name)
-	if f == nil {
-		return nil, fmt.Errorf("there is no function '%s'", name)
+	f, err := syntax.Find(files, name)
+	if err != nil {
+		return nil, err
 	}
 	if opts.Grad != "" {
 		f = differentiated(f, opts.Grad)
@@ -167,7 +167,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	if c.ambiguous != nil {
 		return nil, c.ambiguous
 	}
-	if err := c.prec.Check(); err != nil {
+	if err := c.prec.Check(c.homes.PathHint); err != nil {
 		return nil, err
 	}
 	for path := range opts.Shapes {
@@ -225,7 +225,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 			}
 		}
 	}
-	if err := c.schedule.Check(); err != nil {
+	if err := c.schedule.Check(c.homes.PathHint); err != nil {
 		return nil, err
 	}
 	m.decisions(c)

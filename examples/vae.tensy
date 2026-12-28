@@ -1,5 +1,4 @@
 # Variational autoencoder (Kingma & Welling).
-# Uses stdlib.tensy: relu, sigmoid.
 #
 # The random numbers ep are an input, so the loss is a plain function.
 
@@ -11,7 +10,7 @@ index
 
 softplus(x[...]) = relu(x) + log(1 + exp(-abs(x)))
 
-type VaeW
+type Weights
     we : [p k]float
     be : [k]float
     wm : [k q]float
@@ -23,16 +22,16 @@ type VaeW
     wo : [k p]float
     bo : [p]float
 
-decode(z[q ...], w : VaeW) → [p ...] = relu(z *q w.wd + w.bd) *k w.wo + w.bo
+decode(z[q ...], w : Weights) → [p ...] = relu(z *q w.wd + w.bd) *k w.wo + w.bo
 
 # Negative evidence lower bound: Bernoulli reconstruction, plus KL to N(0, I).
-vae(x[p ...], ep[q ...], w : VaeW)
+vae(x[p ...], ep[q ...], w : Weights)
     hh = relu(x *p w.we + w.be)
     mu = hh *k w.wm + w.bm
     lv = hh *k w.wv + w.bv
     lg = decode(mu + exp(0.5 * lv) * ep, w)
     (sum{p} (softplus(lg) - x * lg)) - 0.5 * sum{q} (1 + lv - mu^2 - exp(lv))
 
-vaeloss(w : VaeW, x[b p], ep[b q]) = mean{b} vae(x, ep, w)
+loss(w : Weights, x[b p], ep[b q]) = mean{b} vae(x, ep, w)
 
-vaesample(z[b q], w : VaeW) → [b p] = sigmoid(decode(z, w))
+sample(z[b q], w : Weights) → [b p] = sigmoid(decode(z, w))

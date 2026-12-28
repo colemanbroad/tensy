@@ -1,5 +1,4 @@
 # U-Net after milesial/Pytorch-UNet, in one spatial dimension.
-# Uses stdlib.tensy: relu, znorm, conv, maxpool, upconv, concat, mse.
 #
 # Four steps down (2x max pool, two convolutions), four steps up
 # (2x upsampling, skip connection, two convolutions) and a linear output.
@@ -21,14 +20,14 @@ type DConvW
     ga sa : [c']float
     gb sb : [c"]float
 
-type UnetUpW
+type UpW
     wt : [r c c']float
     bt : [c']float
     k  : DConvW
 
-type UNetW
+type Weights
     inc d1 d2 d3 d4 : DConvW
-    u1 u2 u3 u4     : UnetUpW
+    u1 u2 u3 u4     : UpW
     wo              : [c k]float
     bo              : [k]float
 
@@ -42,30 +41,30 @@ dconv(x[b p c], w : DConvW) → [b p c"]float
     bnrelu(conv(h, w.wb), w.gb, w.sb)
 
 # Each level has its own resolution p and channels c. A record hides both.
-type UnetLevel
+type Level
     data : [p c]float
 
-unet_level(x[b p c0], w : DConvW) → [b]UnetLevel = UnetLevel(data=dconv{→ b p c}(x, w))
+level(x[b p c0], w : DConvW) → [b]Level = Level(data=dconv{→ b p c}(x, w))
 
-unet_down(x : [b]UnetLevel, k : DConvW) → [b]UnetLevel
-    unet_level(maxpool(x.data), k)
+down(x : [b]Level, k : DConvW) → [b]Level
+    level(maxpool(x.data), k)
 
-unet_up(x : [b]UnetLevel, skip : [b]UnetLevel, k : UnetUpW) → [b]UnetLevel
+up(x : [b]Level, skip : [b]Level, k : UpW) → [b]Level
     t    = upconv(x.data, k.wt) + k.bt
     both = concat{→ c0}(skip.data{p c → p' c"}, t)
-    unet_level(both, k.k)
+    level(both, k.k)
 
-unet(x[b p c], w : UNetW) → [b p k]float
-    x1 = unet_level(x, w.inc)
-    x2 = unet_down(x1, w.d1)
-    x3 = unet_down(x2, w.d2)
-    x4 = unet_down(x3, w.d3)
-    x5 = unet_down(x4, w.d4)
+unet(x[b p c], w : Weights) → [b p k]float
+    x1 = level(x, w.inc)
+    x2 = down(x1, w.d1)
+    x3 = down(x2, w.d2)
+    x4 = down(x3, w.d3)
+    x5 = down(x4, w.d4)
 
-    y4 = unet_up(x5, x4, w.u1)
-    y3 = unet_up(y4, x3, w.u2)
-    y2 = unet_up(y3, x2, w.u3)
-    y1 = unet_up(y2, x1, w.u4)
+    y4 = up(x5, x4, w.u1)
+    y3 = up(y4, x3, w.u2)
+    y2 = up(y3, x2, w.u3)
+    y1 = up(y2, x1, w.u4)
     y1.data *c w.wo + w.bo
 
-unet_loss(w : UNetW, x[b p c], y[b p k]) = mse(unet(x, w), y)
+loss(w : Weights, x[b p c], y[b p k]) = mse(unet(x, w), y)

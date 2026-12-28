@@ -190,10 +190,10 @@ func unetrShapes(m, h, c, s int64) map[string][]int64 {
 var square = map[string][]float64{"x": {0, 0, 1, 0, 0, 1, 1, 1}, "node": {0, 1, 2, 1, 3, 2}, "fixed": {1, 1, 0, 0}, "value": {0, 0.5, 0, 0}}
 
 var examples = []example{
-	{files: "gpt2", fn: "gptloss", grad: "p", dims: "b=2 pos=5 dim=8 h=2 c=4 f=12 vo=7 l=2"},
-	{files: "gpt2", fn: "gpttrain", dims: "s=2 b=2 pos=3 dim=4 h=2 c=2 f=6 vo=5 l=2"},
-	{files: "unet", fn: "unet_loss", grad: "w", shapes: unetShapes(16, 2, 3)},
-	{files: "unetr", fn: "unetr_loss", grad: "w", shapes: unetrShapes(4, 2, 2, 1)},
+	{files: "gpt2", fn: "loss", grad: "p", dims: "b=2 pos=5 dim=8 h=2 c=4 f=12 vo=7 l=2"},
+	{files: "gpt2", fn: "train", dims: "s=2 b=2 pos=3 dim=4 h=2 c=2 f=6 vo=5 l=2"},
+	{files: "unet", fn: "loss", grad: "w", shapes: unetShapes(16, 2, 3)},
+	{files: "unetr", fn: "loss", grad: "w", shapes: unetrShapes(4, 2, 2, 1)},
 	{files: "graph", fn: "gcn_loss", grad: "w", dims: "v=5 m=3 m'=4 e=9"},
 	{files: "graph", fn: "gat_loss", grad: "w", dims: "v=5 m=3 m'=4 e=9"},
 	{files: "graph", fn: "egnn_loss", grad: "w", dims: "v=5 m=3 m'=3 k=2 e=9 j=4"},
@@ -203,44 +203,44 @@ var examples = []example{
 		extra: "em_misfit(mu[k d], data[n d], variance[k d], weight[k], steps : int)\n    m, v, w = gmm.em(data, mu, variance, weight, steps)\n    (sum{k d} m^2 * v) + sum{k} w^2\n"},
 	{files: "gmm", fn: "em_full_misfit", grad: "mu", dims: "n=8 k=2 d=2 d'=2", static: "steps=2", given: map[string][]float64{"cov": repeat(2, 1, 0.2, 0.2, 0.7), "weight": {0.4, 0.6}},
 		extra: "em_full_misfit(mu[k d], data[n d], cov[k d d'], weight[k], steps : int)\n    m, c, w = gmm.em_full(data, mu, cov, weight, steps)\n    (sum{k d} m^2) + (sum{k d d'} c^2) + sum{k} w^2\n"},
-	{files: "moe", fn: "moe_loss", grad: "p", dims: "n=5 m=4 e=3 f=6", static: "k=2"},
-	{files: "moe", fn: "moe_capacity_loss", grad: "p", dims: "n=5 m=4 e=3 f=6", static: "k=2 cap=3"},
+	{files: "moe", fn: "loss", grad: "p", dims: "n=5 m=4 e=3 f=6", static: "k=2"},
+	{files: "moe", fn: "pack_loss", grad: "p", dims: "n=5 m=4 e=3 f=6", static: "k=2 cap=3"},
 	{files: "sequences", fn: "pool_loss", grad: "q", dims: "b=3 t=4 d=2", given: map[string][]float64{"lengths": {1, 4, 2}}},
 	{files: "sequences", fn: "rnn_loss", grad: "u", dims: "b=3 t=4 d=2 h=3 h'=3", given: map[string][]float64{"lengths": {1, 4, 2}}},
 	{files: "lejepa", fn: "lejepa", grad: "x", dims: "v=2 b=7 d=5 r=11", given: map[string][]float64{"mix": {0.15}}},
-	{files: "spiral muon flow attention", fn: "attention_loss", grad: "key", dims: "b=2 h=3 t=5 k=4 v=6",
+	{files: "attention", fn: "attention_loss", grad: "key", dims: "b=2 h=3 t=5 k=4 v=6",
 		extra: "attention_loss(q[b h t k], key[b h t k], value[b h t v], step[b h t v], rate[k v], keep[b h t k], erase[b h t k], write[b h t v])\n    kept = attention.softmax_attention(q, key, value) * attention.linear_attention(q, key, value)\n    sum{b h t v} (kept + attention.mamba(q, key, value, step, rate) + attention.delta2(q, key, value, keep, erase, write))^2\n"},
 	{files: "sequences", fn: "mean_and_last", grad: "x", dims: "b=3 t=4 d=2", given: map[string][]float64{"lengths": {1, 4, 2}},
 		extra: "mean_and_last(x[b t d], lengths : [b]int) = sum{b d} sequences.masked_mean(x, lengths) * sequences.last_step(x, lengths)\n"},
 	{files: "diffusion", fn: "ddpm", grad: "w", dims: "b=3 t=6 d=4 k=5 f=3",
 		static: "steps=6",
-		extra:  "ddpm(w : diffusion.DenW, x0[b d], ep[b d], tt : [b]&t, steps : int)\n    |t| = steps\n    diffusion.dloss(w, x0, ep, tt, diffusion.abar(diffusion.beta{→ t}()))\n"},
+		extra:  "ddpm(w : diffusion.DenW, x0[b d], ep[b d], tt : [b]&t, steps : int)\n    |t| = steps\n    diffusion.loss(w, x0, ep, tt, diffusion.abar(diffusion.beta{→ t}()))\n"},
 	{files: "diffusion", fn: "sampled", grad: "w", dims: "b=2 s=4 d=3 k=5 f=3",
-		extra: "sampled(w : diffusion.DenW, x[b d], z[s b d]) = sum{b d} diffusion.ddpm_sample{b d s s}(x, z, diffusion.beta{→ s}(), w)^2\n"},
-	{files: "vae", fn: "vaeloss", grad: "w", dims: "b=2 p=6 k=5 q=3"},
-	{files: "vae", fn: "vaesample", dims: "b=2 p=6 k=5 q=3"},
-	{files: "vit3d", fn: "vit3d_loss", grad: "p", dims: vitDims},
+		extra: "sampled(w : diffusion.DenW, x[b d], z[s b d]) = sum{b d} diffusion.sample{b d s s}(x, z, diffusion.beta{→ s}(), w)^2\n"},
+	{files: "vae", fn: "loss", grad: "w", dims: "b=2 p=6 k=5 q=3"},
+	{files: "vae", fn: "sample", dims: "b=2 p=6 k=5 q=3"},
+	{files: "vit3d", fn: "loss", grad: "p", dims: vitDims},
 	{files: "vit3d", fn: "registers", grad: "p", dims: vitDims,
 		extra: "registers(p : vit3d.EncW, h0[gz gy gx dim], rg[reg dim]) = sum{l gz gy gx dim} vit3d.residreg{(gz gy gx) dim reg}(h0, p, rg)^2\n"},
 	{files: "vit3d mae", fn: "mae", grad: "w", dims: vitDims + " dim'=12 l'=1 v=8 seen=3 masked=5 tok=8"},
 	{files: "vit3d jem", fn: "jem", grad: "w", dims: jemDims, given: origins},
 	{files: "vit3d jem jem2", fn: "jem2", grad: "w", dims: jemDims, given: origins},
 	{files: "vit3d jem jem2 jem_train", fn: "trained", dims: jemDims, given: origins,
-		extra: "trained(w : jem.JemW, d : jem.JemIn)\n    a, s1 = jem_train.jemtrain(jem_train.jeminit(w), d, 0.01)\n    b, s2 = jem_train.jemtrain(s1, d, 0.01)\n    a, b, s2.w.mt\n"},
+		extra: "trained(w : jem.Weights, d : jem.Inputs)\n    a, s1 = jem_train.update(jem_train.start(w), d, 0.01)\n    b, s2 = jem_train.update(s1, d, 0.01)\n    a, b, s2.w.mt\n"},
 	{files: "spiral", fn: "loss", grad: "p", dims: "c=2 n=5 d=2 h=3 h'=4"},
 	{files: "spiral muon", fn: "updates", grad: "g", dims: "i=3 o=5", given: map[string][]float64{"v": repeat(5, 0.3)},
 		extra: "updates(g[i o], m[i o], v[o], target[i o])\n    x, m' = muon.muon(g, m)\n    y, v' = muon.normuon(x, v)\n    (sum{i o} target * y * x) + sum{o} v'\n"},
 	{files: "spiral muon", fn: "raced", dims: "c=2 n=5 d=2 h=3 h'=4 rule=3",
 		extra: "raced(p : spiral.Net, x[c n d], rate[rule]) = for rule: muon.race(p, x, rule, 0.1 * rate^2)\n"},
-	{files: "spiral muon flow", fn: "flow_loss", grad: "p", dims: "c=2 n=4 d=2 k=5 k'=5 f=3"},
-	{files: "spiral muon flow csa", fn: "csa_loss", grad: "p", dims: "t=11 m=4 h=2 g=2 c=3 j=2 u=2", static: "k=2 back=3",
+	{files: "spiral muon flow", fn: "flow.loss", grad: "p", dims: "c=2 n=4 d=2 k=5 k'=5 f=3"},
+	{files: "csa", fn: "csa_loss", grad: "p", dims: "t=11 m=4 h=2 g=2 c=3 j=2 u=2", static: "k=2 back=3",
 		extra: "csa_loss(p : csa.SparseW, x[t m], y[t m], k : int, back : int) = mse(csa.csa(x, p, k, back), y)\n"},
 	{files: "motion", fn: "miss", grad: "v", dims: "d=2"},
 	{files: "motion", fn: "flight", grad: "x", dims: "i=3 d=2", given: map[string][]float64{"x": {-1, 0.2, 0, 0.1, 1, -0.3}, "v": {0.5, 0.4, -0.9, -0.8, 0.4, 0.4}},
 		extra: "flight(x[i d], v[i d]) = mean{t i d} motion.simulate(x, v, 0.001)^2\n"},
 	{files: "dqn", fn: "tdloss", grad: "w", dims: "f=3 a=2 m=4"},
 	{files: "dqn", fn: "dqn", dims: "f=3 a=2 m=4 s=6 c=3", static: "slots=3"},
-	{files: "poisson", fn: "poisson_misfit", grad: "source", dims: "v=4 e=2", static: "steps=4", given: with(square, "tol", 0)},
+	{files: "poisson", fn: "misfit", grad: "source", dims: "v=4 e=2", static: "steps=4", given: with(square, "tol", 0)},
 	{files: "poisson elasticity", fn: "energy", grad: "y", dims: "v=4 e=2", given: with(with(with(square, "y", 0, 0, 1.1, 0.1, 0.1, 1, 1.2, 1.2), "mu", 1), "lam", 2),
 		extra: "|a| = 3\n|d| = 2\n|d'| = 2\nenergy(y[v d'], x[v d], node : [e a]&v, mu, lam)\n    energy, force = elasticity.elasticity(x, y, node, mu, lam)\n    energy + sum{v d'} force^2\n"},
 	{files: "radiance", fn: "field_loss", grad: "net", dims: "p=3 t=4 f=5 m=6 c=3", given: map[string][]float64{"depth": repeat(12, 0.5)}},
@@ -255,9 +255,9 @@ var examples = []example{
 	{files: "patches", fn: "correlate_loss", grad: "kern", dims: "h=5 w=6 u=3 v=3"},
 	{files: "patches", fn: "pooled", grad: "x", dims: "h=5 w=6 u=3 v=2 u'=3 v'=5",
 		extra: "pooled(x[h w], kern[u v], wide[u' v']) = (sum{h w} (patches.local_max2d(x, 3, 3)^2 + patches.bandpass(x, kern, wide)^2)) + sum{h' w'} patches.strided2d(x, kern, 2)^2\n"},
-	{files: "lsd", fn: "lsd3d", dims: "z=4 y=6 x=5 lb=4", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, 0, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}}},
+	{files: "lsd", fn: "lsd", dims: "z=4 y=6 x=5 lb=4", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, 0, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}}},
 	{files: "lsd", fn: "lsd_misfit", grad: "sv", dims: "z=4 y=6 x=5 lb=3", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}},
-		extra: "|d| = 3\nlsd_misfit(sv[d], seg : [z y x]int, lbs : [lb]int, vs[d], nz : int, ny : int, nx : int)\n    l = lsd.lsd3d(seg, lbs, sv, vs, nz, ny, nx)\n    (sum{z y x d} (l.off^2 + l.va^2)) + sum{z y x} (l.zy^2 + l.zx^2 + l.yx^2)\n"},
+		extra: "|d| = 3\nlsd_misfit(sv[d], seg : [z y x]int, lbs : [lb]int, vs[d], nz : int, ny : int, nx : int)\n    l = lsd.lsd(seg, lbs, sv, vs, nz, ny, nx)\n    (sum{z y x d} (l.off^2 + l.va^2)) + sum{z y x} (l.zy^2 + l.zx^2 + l.yx^2)\n"},
 	{fn: "solved", grad: "a", dims: "i=4 j=4", extra: "solved(a[i j], b[i])\n    |i'| = |i|\n    m = a *j a{i → i'} + for i i': 2 if i == i' else 0\n    l = cholesky{i i'}(m)\n    sum{i} tril_solve{i i'}(l, b)^2\n"},
 	{fn: "slices", grad: "x", dims: "t=6 k=3", static: "n=2",
 		extra: "slices(x[t k], n : int) = (sum{s k} x{t[1:] → s} * x{t[:|t| - 1] → s}^2) + sum{r j} x{t[n:n + 3] k[1:] → r j}^3\n"},
@@ -284,7 +284,7 @@ func with(m map[string][]float64, k string, xs ...float64) map[string][]float64 
 
 // The loops over tokens give what the papers' other forms do: sums over all pairs of tokens, and a product with an erasing matrix.
 func TestAttentionForms(t *testing.T) {
-	files := load(t, "spiral muon flow attention", `
+	files := load(t, "attention", `
 loops(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k], write[t v])
     attention.linear_attention(q, key, value), attention.mamba(q, key, value, step, rate), attention.delta2(q, key, value, keep, erase, write)
 
@@ -318,7 +318,7 @@ forms(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k],
 
 // Picking blocks gives what masking the others does, and no token changes the outputs before it.
 func TestSparseAttention(t *testing.T) {
-	files := load(t, "spiral muon flow csa", "")
+	files := load(t, "csa", "")
 	o := compile.Options{Float: "f64", Dims: parseDims(t, "t=11 m=4 h=2 g=2 c=3 j=2 u=2"), Static: parseDims(t, "k=2 back=3")}
 	sparse := compiled(t, files, "csa", o)
 	in := random(sparse, nil, nil)
@@ -341,7 +341,7 @@ func TestSparseAttention(t *testing.T) {
 // Every example runs, and its gradient predicts how the loss changes in a random direction.
 func TestExamples(t *testing.T) {
 	for _, e := range examples {
-		t.Run(e.fn, func(t *testing.T) {
+		t.Run(e.files+" "+e.fn, func(t *testing.T) {
 			t.Parallel()
 			o := compile.Options{Float: "f64", Grad: e.grad, Dims: parseDims(t, e.dims), Static: parseDims(t, e.static), Shapes: e.shapes}
 			files := load(t, e.files, e.extra)

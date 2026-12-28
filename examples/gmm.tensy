@@ -1,5 +1,4 @@
 # Gaussian mixture fitted by expectation maximization, with diagonal or full covariance.
-# Uses stdlib.tensy: softmax, lse, cholesky, tril_solve.
 #
 # `for n k:` pairs every sample with every component, so the densities only
 # mention d.

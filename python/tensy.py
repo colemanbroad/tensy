@@ -1,7 +1,7 @@
 """Call the functions of a .tensy file from JAX, also inside jax.jit and jax.grad.
 
     unet = tensy.load("unet.tensy")
-    loss, grads = jax.jit(jax.value_and_grad(unet.unet_loss))(params, x, y)
+    loss, grads = jax.jit(jax.value_and_grad(unet.loss))(params, x, y)
 
 A record is a dict with one entry per field. Tensy compiles a function once for each set of
 shapes. It takes the gradients too, so JAX never looks inside. Use `for b:` instead of jax.vmap.

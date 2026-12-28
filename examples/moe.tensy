@@ -1,8 +1,7 @@
 # Mixture of experts: each token uses its k best experts.
-# Uses stdlib.tensy: softmax, silu, smallest, mse.
 #
-#   moe_gather    reads the weights of each token's experts
-#   moe_capacity  packs tokens into |c| places per expert (Switch, GShard)
+#   gather  reads the weights of each token's experts
+#   pack    puts tokens into |c| places per expert (Switch, GShard)
 
 index
     n : Batch    # token
@@ -13,7 +12,7 @@ index
     c            # place in an expert's batch
     t            # pick of any token, in order
 
-type MoeW
+type Weights
     wr       : [e m]float    # router
     wg wu wd : [e m f]float  # gate, up and down projections of each expert
 
@@ -21,11 +20,11 @@ type MoeW
 topk(z[e ...], k : int) → [r ...]&e = smallest{e → r}(-z, k)
 
 # Balances the load: large when popular experts also get high probability.
-moe_aux_loss(z[n e], picks : [n r]&e)
+aux_loss(z[n e], picks : [n r]&e)
     share = for e: mean{n r} (picks == e)
     |e| * (share *e mean{n} softmax{e}(z))
 
-moe_gather(x[m ...], p : MoeW, k : int) → [m ...]
+gather(x[m ...], p : Weights, k : int) → [m ...]
     z     = x *m p.wr
     picks = topk(z, k)
     gate  = softmax{r}(z[e=picks])
@@ -33,7 +32,7 @@ moe_gather(x[m ...], p : MoeW, k : int) → [m ...]
     gate *r (h *f p.wd[e=picks])
 
 # Tokens beyond an expert's capacity are dropped.
-moe_capacity(x[n m], p : MoeW, k : int, cap : int) → [n m]
+pack(x[n m], p : Weights, k : int, cap : int) → [n m]
     z     = x *m p.wr
     picks = topk(z, k)
     gate  = softmax{r}(z[e=picks])
@@ -45,8 +44,8 @@ moe_capacity(x[n m], p : MoeW, k : int, cap : int) → [n m]
     h      = silu(packed *m p.wg) * (packed *m p.wu)
     (sum{r} gate * place) *{e c} (h *f p.wd)
 
-moe_loss(p : MoeW, x[n m], y[n m], k : int) = mse(moe_gather(x, p, k), y)
+loss(p : Weights, x[n m], y[n m], k : int) = mse(gather(x, p, k), y)
 
-moe_capacity_loss(p : MoeW, x[n m], y[n m], k : int, cap : int)
+pack_loss(p : Weights, x[n m], y[n m], k : int, cap : int)
     z = x *m p.wr
-    mse(moe_capacity(x, p, k, cap), y) + 0.01 * moe_aux_loss(z, topk(z, k))
+    mse(pack(x, p, k, cap), y) + 0.01 * aux_loss(z, topk(z, k))

@@ -16,7 +16,8 @@ func TestSchedule(t *testing.T) {
 			t.Errorf("the layout of [%s] is %v, not %v", indices, got, want)
 		}
 	}
-	if err := r.Check(); err == nil || !strings.Contains(err.Error(), `line 2: "gpttrain/xl" matched no loop`) {
+	hint := func(path string) string { return ". Not " + path }
+	if err := r.Check(hint); err == nil || !strings.Contains(err.Error(), `line 2: "gpttrain/xl" matched no loop, or no output with these indices. Not gpttrain/xl`) {
 		t.Errorf("an unused rule gives %v", err)
 	}
 	again, err := Parse(s.Format())
@@ -46,7 +47,7 @@ func TestBackward(t *testing.T) {
 			t.Errorf("%s gives %v, want %v", path, got, want)
 		}
 	}
-	if err := r.Check(); err != nil {
+	if err := r.Check(nil); err != nil {
 		t.Error(err)
 	}
 	if got := (*Schedule)(nil).Resolver().Backward([]string{"f"}); got != (Decision{}) {

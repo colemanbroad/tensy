@@ -129,7 +129,7 @@ velocity(x, z, t)
     left = 1 - t
     (x - z) / (left if left > 0.05 else 0.05)
 
-flow_loss(p : Flow, x[c n d], noise[c n d], t[n])
+loss(p : Net, x[c n d], noise[c n d], t[n])
     z = t * x + (1 - t) * noise
     mean{c n d} (velocity(x, z, t) - velocity(clean(z, t, p), z, t))^2
 ```
@@ -141,7 +141,7 @@ lines up with the points. In PyTorch you'd write `t[None, :, None]`.
 Now start with fresh noise and follow the velocity.
 
 ```tensy
-flow(z[c n d], p : Flow) → [s c n d]
+flow(z[c n d], p : Net) → [s c n d]
     |s| = 100
     dt  = 1 / |s|
     scan s with z = z:
@@ -530,7 +530,7 @@ You get the same messages [in your editor](tree-sitter-tensy/README.md),
 along with the shape of any variable and the meaning of any index you hover over.
 It also says what an index is for. Hover over `b` in the signature of
 [`unet`](examples/unet.tensy), and you see that only batch norm needs it: `mean{i}`
-in `znorm`, through `unet_level` → `dconv` → `bnrelu`.
+in `znorm`, through `level` → `dconv` → `bnrelu`.
 
 The checker also works out which sizes a function takes and returns. Here are
 three of the lines it prints for U-Net and the standard library.
@@ -539,7 +539,7 @@ three of the lines it prints for U-Net and the standard library.
 $ tensy shapes examples/stdlib.tensy examples/unet.tensy
 concat(x[i ...], y[i' ...]) → [i" ...]float where |i"| = |i| + |i'|
 maxpool(x[p ...]) → [p' ...]float where |p'| = |p| // 2
-unet(x[b p c], w : UNetW) → [b p k]float where |p| % 16 = 0 and …
+unet(x[b p c], w : Weights) → [b p k]float where |p| % 16 = 0 and …
 ```
 
 Nobody wrote that last rule down. This U-Net halves its signal four times and
@@ -640,7 +640,7 @@ the functions of a file work inside `jax.jit` and `jax.grad`.
 import jax, tensy
 
 unet = tensy.load("examples/unet.tensy")
-loss, grads = jax.jit(jax.value_and_grad(unet.unet_loss))(params, x, y)
+loss, grads = jax.jit(jax.value_and_grad(unet.loss))(params, x, y)
 ```
 
 `params` is a dict with one entry per field of the record, and so is `grads`. Tensy

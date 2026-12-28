@@ -49,5 +49,5 @@ poisson(source[e], x[v d], node : [e a]&v, fixed : [v]bool, value[v], steps : in
     u
 
 # Squared distance to a target solution, for recovering the source by gradient descent.
-poisson_misfit(source[e], x[v d], node : [e a]&v, fixed : [v]bool, value[v], target[v], steps : int, tol)
+misfit(source[e], x[v d], node : [e a]&v, fixed : [v]bool, value[v], target[v], steps : int, tol)
     0.5 * sum{v} (poisson(source, x, node, fixed, value, steps, tol) - target)^2

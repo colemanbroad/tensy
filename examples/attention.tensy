@@ -8,7 +8,6 @@
 #   delta2   Hatamizadeh et al. 2026,    https://arxiv.org/abs/2605.22791
 # The layers around them are left out: the weights that make queries, keys, values
 # and gates from a token, and the short convolutions of mamba and delta2.
-# Uses attn_masked of stdlib.tensy and uniform of flow.tensy.
 # Watch who reads what with `tensy run attention.tensy`.
 
 index
@@ -65,7 +64,7 @@ main()
     |t|   = 48
     |v|   = |t|
     |k|   = 3
-    topic = for t: floor(3 * flow.uniform(t // 3 + 90))
+    topic = for t: floor(3 * uniform(t // 3 + 90))
     key   = for t k: 1.0 if topic == k else 0
     value = for t v: 1.0 if t == v else 0
     erase = for t: [k: 0, 0.25, 1]

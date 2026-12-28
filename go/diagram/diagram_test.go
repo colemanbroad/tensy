@@ -19,11 +19,11 @@ func TestDiagram(t *testing.T) {
 		files = append(files, syntax.Parse(n, string(src)))
 	}
 	report := compile.Check(files)
-	g, err := Build(files, report, "gptattn")
+	g, err := Build(files, report, "mha")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for text, want := range map[string]string{g.ASCII(): "══ [*h pos *c ...]", g.Mermaid(): `==>|"pos *dim ..."|`, g.DOT(): `digraph "gptattn"`} {
+	for text, want := range map[string]string{g.ASCII(): "══ [*h pos *c ...]", g.Mermaid(): `==>|"pos *dim ..."|`, g.DOT(): `digraph "mha"`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %s in:\n%s", want, text)
 		}

@@ -104,11 +104,13 @@ func (r *Resolver) At(path []string, m Mode) Mode {
 	return m
 }
 
-func (r *Resolver) Check() error {
+// Check reports a rule that nothing used. hint explains a path that matches nothing.
+func (r *Resolver) Check(hint func(path string) string) error {
 	if r != nil {
 		for i, ok := range r.used {
 			if !ok {
-				return fmt.Errorf("precision line %d: %q matched no scope or binding", r.rules[i].line, strings.Join(r.rules[i].target, "/"))
+				target := strings.Join(r.rules[i].target, "/")
+				return fmt.Errorf("precision line %d: %q matched no scope or binding%s", r.rules[i].line, target, hint(target))
 			}
 		}
 	}

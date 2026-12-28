@@ -1,6 +1,5 @@
 # The objective of jem.tensy, computing each encoder stream once and sharing
 # the student's log probabilities between both KL terms and the global loss.
-# Uses stdlib.tensy, vit3d.tensy and jem.tensy.
 
 index
     b        : Batch     # example in the batch
@@ -13,9 +12,9 @@ index
     str      : Layer     # layer with a struct loss
 
 target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]jem.HeadW)
-    for tgt: jem.jemhead(jem.layerat(layers, stream), heads)
+    for tgt: jem.head(jem.layerat(layers, stream), heads)
 
-jem2(w : jem.JemW, tw : jem.TeachW, d : jem.JemIn, st : int)
+jem2(w : jem.Weights, tw : jem.TeachW, d : jem.Inputs, st : int)
     t_patch  = jem.tembed(d, tw)
     pos      = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
     s_patch  = vit3d.patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
@@ -38,4 +37,4 @@ jem2(w : jem.JemW, tw : jem.TeachW, d : jem.JemIn, st : int)
         t = t_patch if d.ls == 0 else jem.layerat(d.ls, t_stream)
         jem.structure(s_final, jem.align(t, d), d.rn, overlap, w.sh)
 
-    jem.jem_loss(layer_w *tgt visible, layer_w *tgt masked, layer_w *tgt global_loss, mean{str} struct_loss, st)
+    jem.loss(layer_w *tgt visible, layer_w *tgt masked, layer_w *tgt global_loss, mean{str} struct_loss, st)

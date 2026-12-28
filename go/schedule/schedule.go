@@ -1,6 +1,6 @@
 // Package schedule reads files that say how a program runs without changing its results:
 //
-//	gpttrain:    recompute     # repeat loop steps in the backward pass, here and in everything it calls
+//	train:       recompute     # repeat loop steps in the backward pass, here and in everything it calls
 //	gpt2/x:      save          # store their values instead, for the loop assigned to x
 //	out:         layout z h w  # order of an output's indices in memory
 package schedule
@@ -87,11 +87,11 @@ func (r *Resolver) Backward(path []string) (out Decision) {
 	return out
 }
 
-// Check reports a rule that nothing used.
-func (r *Resolver) Check() error {
+// Check reports a rule that nothing used. hint explains a path that matches nothing.
+func (r *Resolver) Check(hint func(path string) string) error {
 	for _, rule := range r.rules {
 		if !r.used[rule.Line] {
-			return fmt.Errorf("schedule line %d: %q matched no loop, or no output with these indices", rule.Line, rule.Target)
+			return fmt.Errorf("schedule line %d: %q matched no loop, or no output with these indices%s", rule.Line, rule.Target, hint(rule.Target))
 		}
 	}
 	return nil

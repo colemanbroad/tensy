@@ -42,9 +42,9 @@ type builder struct {
 // Build draws a function of checked files.
 func Build(files []*syntax.File, report *compile.Report, name string) (*Graph, error) {
 	b := &builder{&Graph{Func: name}, report, map[string]string{}, map[string][]string{}}
-	fn := syntax.Find(files, name)
-	if fn == nil {
-		return nil, fmt.Errorf("there is no function '%s'", name)
+	fn, err := syntax.Find(files, name)
+	if err != nil {
+		return nil, err
 	}
 	for _, p := range fn.Params {
 		kind, label, axes := "input", p.ID, []string(nil)

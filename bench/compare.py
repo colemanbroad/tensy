@@ -85,9 +85,9 @@ def compare(example, loss, args, natives):
         print(f"{example:6} f32  {what:8}" + "   ".join(f"{n} {t:.3g} ms" for n, t in zip(["Go", *steps], times)))
 
 def main():
-    compare("gpt2", "gptloss", gpt2(), {"JAX": native_jax.gpt2_loss})
-    compare("unet", "unet_loss", unet(), {"JAX einsum": squared(native_jax.unet_einsum), "JAX conv": squared(native_jax.unet_lax), "JAX tuned": squared(native_jax.unet_tuned)})
-    compare("unetr", "unetr_loss", unetr(), {"JAX einsum": squared(native_jax.unetr_einsum), "JAX conv": squared(native_jax.unetr_lax), "JAX tuned": squared(native_jax.unetr_tuned)})
+    compare("gpt2", "loss", gpt2(), {"JAX": native_jax.gpt2_loss})
+    compare("unet", "loss", unet(), {"JAX einsum": squared(native_jax.unet_einsum), "JAX conv": squared(native_jax.unet_lax), "JAX tuned": squared(native_jax.unet_tuned)})
+    compare("unetr", "loss", unetr(), {"JAX einsum": squared(native_jax.unetr_einsum), "JAX conv": squared(native_jax.unetr_lax), "JAX tuned": squared(native_jax.unetr_tuned)})
 
 if __name__ == "__main__":
     main()

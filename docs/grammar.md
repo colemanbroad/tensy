@@ -49,7 +49,7 @@ file.
 ### Using other files
 
 Put the name of the file in front of its functions and types. The file has to be in
-the same folder, and you don't need to import it.
+the same folder, and you don't need to import it. Its constants stay its own.
 
 ```tensy
 misfit(p : spiral.Net, x[b d], y[b]) = mse(spiral.net(x, p), y)
@@ -65,7 +65,11 @@ fit(p : spiral.Net, x[b d], y[b]) → spiral.Net
 Names of the same file and of the [standard library](../examples/stdlib.tensy) need no
 file in front. Your own `softmax` comes before the library's, but only in your file:
 `attn` keeps using the one it was written with. You can still call the other one as
-`stdlib.softmax`. Two files can define the same name.
+`stdlib.softmax`. Two files can define the same name, so a name doesn't have to
+repeat its file: `unet.loss` and `vae.loss` say enough.
+
+Commands follow the same rule. `tensy hlo --fn loss examples/flow.tensy` compiles
+the `loss` of that file, and `--fn muon.adam` a function of a file that it uses.
 
 ### What an index means
 
@@ -334,18 +338,18 @@ positions and `c` for channels.
 type FeatureMap
     data : [p c]float
 
-type UnetrUpW
+type UpW
     wt : [r c c']float
     k  : [u c c']float
 
-unetr_up(x : FeatureMap, skip : FeatureMap, w : UnetrUpW) → FeatureMap
+up(x : FeatureMap, skip : FeatureMap, w : UpW) → FeatureMap
     fine = upconv(x.data, w.wt)
     both = concat{→ join}(fine, skip.data{p c → p' c"})
     next = conv{p' join u c'}(both, w.k{c → join})
     FeatureMap(data=relu(next){p' c' → p c})
 ```
 
-The call `y3 = unetr_up(y4, skip3, w.u4)` tells you which skip the decoder
+The call `y3 = up(y4, skip3, w.u4)` tells you which skip the decoder
 uses. Each map has its own `p` and `c`, so `y4` can have 32 positions while
 `skip3` has 64. No function mentions a batch, since the network treats each
 example on its own. The loss runs it with `for b: unetr(x, w)`.
@@ -409,7 +413,7 @@ callers cannot see from the indices.
 maxpool(x[p ...]) → [p' ...]float where |p'| = |p| // 2
 patchify(x[p c ...], w[r c m]) → [p' m ...]float where |p| = |p'| * |r|
 cholesky(m[i j ...]) → [i j ...]float where |i| = |j|
-unet_up(x : [b]UnetLevel, skip : [b]UnetLevel, k : UnetUpW) → [b]UnetLevel where |skip.p| = 2 * |x.p| and |k.k.c| = |skip.c| + |k.c'|
+up(x : [b]Level, skip : [b]Level, k : UpW) → [b]Level where |skip.p| = 2 * |x.p| and |k.k.c| = |skip.c| + |k.c'|
 ```
 
 These are the lengths of indices that only the result has, lengths that have to
@@ -436,7 +440,8 @@ similar(x[i], y[i])
 `similar/a/scaled/top` and `similar/b/scaled/top` are the two maxima, and
 `similar/a/scaled` is what the first call returns. The fields of a record that
 you build count as variables, and a line that assigns several names goes by the
-first. The last line of a function adds no variable to the path.
+first. The last line of a function adds no variable to the path. Functions of other
+files go without their file, so `adam` stands for `muon.adam`.
 
 `--probe` also returns the values at some paths. The end of a path is enough,
 `*` stands for one name and `**` for any number. Values inside a loop over `t`
@@ -456,7 +461,7 @@ Asking for that path is an error that shows which call needs a name.
 which change how a program runs but not what it computes.
 
 ```text
-gptloss: recompute
+loss:    recompute
 gpt2/x:  save
 out.wp:  layout dim pos
 ```
@@ -510,7 +515,7 @@ nothing moves.
 
 ```python
 unet = tensy.load("examples/unet.tensy")
-loss, grads = jax.jit(jax.value_and_grad(unet.unet_loss))(params, x, y)
+loss, grads = jax.jit(jax.value_and_grad(unet.loss))(params, x, y)
 ```
 
 A record is a dict with one entry per field, and several results are a tuple.

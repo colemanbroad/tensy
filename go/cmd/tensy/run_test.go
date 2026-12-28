@@ -44,6 +44,8 @@ func TestRun(t *testing.T) {
 		"conv.tensy":  "conv(x) = 3 * x\nmain() = conv(1)\n",
 		"kind.tensy":  "f(p : kinds.Kind) = p.a\n",
 		"kinds.tensy": "type Kind\n    a : float\n",
+		"other.tensy": "type Kind\n    b : float\n\nmain(q : kinds.Kind, r : Kind) = q.a - r.b\n",
+		"area.prec":   "main/area.area: bf16\n",
 		"rows.csv":    "x, y\n0, 0\n3, 0\n0, 4\n",
 		"one.csv":     "0\n0\n",
 		"bad.csv":     "1,2\n3,oops\n",
@@ -78,7 +80,7 @@ func TestRun(t *testing.T) {
 		{"twice.tensy", "1\nout_1 2\n"},
 		{"plain.tensy", "plain.tensy:1:10: unknown function 'both'. Did you mean both1.both or both2.both?"},
 		{"conv.tensy", "3\n"},
-		{"kind.tensy", "kind.tensy has no function main to run"},
+		{"kind.tensy", "kind.tensy: there is no function 'main'\n"},
 		{"--probe g/loss[step=::10] " + example("spiral"), "main/nets/train/trained/g/loss[step=::10] [step=100]\n0.68698  0.6184  0.53477"},
 		{"--precision half.prec --probe g/loss[step=::10] " + example("spiral"), "[step=100]\n0.68701  0.61848"},
 		{"--precision typo.prec " + example("spiral"), "nett"},
@@ -86,8 +88,13 @@ func TestRun(t *testing.T) {
 		{"--schedule typo.sched " + example("motion"), "thro/x"},
 		{"--probe steps/half,main/y/steps/a[s=1] -o log.npz loop.tensy", "y 0.125\nmain/y/steps/a[s=1] 0.5\nmain/y/steps/half [s=3]\n0.5  0.25  0.125"},
 		{"--probe y/none loop.tensy", "warning: probe \"y/none\" matches nothing"},
+		{"--probe main/area.area first.tensy", "warning: probe \"main/area.area\" matches nothing. Paths leave out the file, as in main/area\n"},
+		{"--precision area.prec first.tensy", "matched no scope or binding. Paths leave out the file, as in main/area\n"},
+		{"area.tensy first.tensy", "area.tensy, first.tensy: 'main' could be area.main at area.tensy:2:1 or first.main at first.tensy:1:1"},
+		{"other.tensy q.a=5 r.b=3", "2\n"},
+		{"other.tensy q.a=5", "main needs a value for r.b"},
 		{"long.tensy", "0  1  2  3  4  …  7  8  9  10  11\n"},
-		{"none.tensy", "none.tensy has no function main to run"},
+		{"none.tensy", "none.tensy: there is no function 'main'\n"},
 	} {
 		cmd := exec.Command(tool, append([]string{"run"}, strings.Fields(c.args)...)...)
 		cmd.Dir = dir

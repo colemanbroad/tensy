@@ -47,18 +47,15 @@ func inputs(args []string) (paths, named []string, in map[string]data.Array) {
 }
 
 // fields lists the tensors in a parameter, such as w.k and w.b.
-func fields(files []*syntax.File, path string, t *syntax.Type) (out []string) {
-	for _, f := range files {
-		for _, r := range f.Records {
-			if t != nil && r.ID == t.Elem {
-				for _, p := range r.Fields {
-					out = append(out, fields(files, path+"."+p.ID, p.Type)...)
-				}
-				return out
-			}
-		}
+func fields(homes syntax.Homes, path string, t *syntax.Type) (out []string) {
+	r := homes.Record(t)
+	if r == nil {
+		return []string{path}
 	}
-	return []string{path}
+	for _, p := range r.Fields {
+		out = append(out, fields(homes, path+"."+p.ID, p.Type)...)
+	}
+	return out
 }
 
 // run compiles main for the shapes of its inputs, executes it and prints what it returns.
@@ -67,22 +64,15 @@ func run(args []string) {
 	save, x := f.String("o", "", ""), newOutside(f)
 	f.Parse(args)
 	paths, named, in := inputs(f.Args())
-	files, own, _ := checked(paths)
-	var main *syntax.Func
-	for _, f := range own {
-		for _, fn := range f.Funcs {
-			if fn.ID == "main" && main == nil {
-				main = fn
-			}
-		}
-	}
-	if main == nil {
-		fatal(fmt.Errorf("%s has no function main to run", strings.Join(paths, ", ")))
+	files, _, report := checked(paths)
+	main, err := syntax.Find(files, "main")
+	if err != nil {
+		fatal(fmt.Errorf("%s: %w", strings.Join(paths, ", "), err))
 	}
 	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}}
 	x.add(&o)
 	for _, p := range main.Params {
-		for _, path := range fields(files, p.ID, p.Type) {
+		for _, path := range fields(report.Homes, p.ID, p.Type) {
 			a, ok := in[path]
 			if !ok {
 				fatal(fmt.Errorf("main needs a value for %s, such as %s=data.npy, %s=data.csv or %s=0.1", path, path, path, path))

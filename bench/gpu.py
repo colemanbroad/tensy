@@ -13,10 +13,10 @@ from bench import native_jax
 from bench.compare import gpt2, milliseconds, squared, unet, unetr
 
 MODELS = {
-    "gpt2": ("gptloss", lambda: gpt2(b=8, pos=512, dim=768, h=12, f=3072, vo=8192, l=12), {"JAX": native_jax.gpt2_loss}),
-    "unet": ("unet_loss", lambda: unet(b=16, p=4096, ws=(64, 128, 256, 256, 256)),
+    "gpt2": ("loss", lambda: gpt2(b=8, pos=512, dim=768, h=12, f=3072, vo=8192, l=12), {"JAX": native_jax.gpt2_loss}),
+    "unet": ("loss", lambda: unet(b=16, p=4096, ws=(64, 128, 256, 256, 256)),
              {"JAX conv": squared(native_jax.unet_lax), "JAX einsum": squared(native_jax.unet_einsum)}),
-    "unetr": ("unetr_loss", lambda: unetr(b=16, n=256, m=256, h=8, c=32, f=1024, s=32),
+    "unetr": ("loss", lambda: unetr(b=16, n=256, m=256, h=8, c=32, f=1024, s=32),
               {"JAX conv": squared(native_jax.unetr_lax), "JAX einsum": squared(native_jax.unetr_einsum)}),
 }
 
