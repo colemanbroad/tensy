@@ -1,0 +1,47 @@
+{
+  "name": "tensy-lsp",
+  "displayName": "Tensy",
+  "description": "Tensy language server client",
+  "version": "0.0.2",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tensy",
+        "aliases": [
+          "Tensy"
+        ],
+        "extensions": [
+          ".tensy"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "configuration": {
+      "title": "Tensy",
+      "properties": {
+        "tensy.path": {
+          "type": "string",
+          "default": "tensy",
+          "description": "Path to the tensy binary"
+        }
+      }
+    },
+    "grammars": [
+      {
+        "language": "tensy",
+        "scopeName": "source.tensy",
+        "path": "./syntaxes/tensy.tmLanguage.json"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}
