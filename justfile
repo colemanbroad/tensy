@@ -70,6 +70,12 @@ shapes *files="examples/*.tensy":
 fmt:
     go -C go run ./cmd/tensy fmt --check --lint $(realpath examples/*.tensy)
 
+# Build the website from the README, docs and examples, and show it on http://localhost:8000
+[group('tools')]
+site port="8000":
+    uv run site/build.py
+    python3 -m http.server -d _site {{port}}
+
 # Draw the README's pictures again
 [group('tools')]
 pictures:

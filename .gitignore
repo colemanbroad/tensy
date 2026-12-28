@@ -21,6 +21,7 @@ go/tensy
 go/tensy-*
 tree-sitter-tensy/build/
 node_modules/
+_site/
 
 # OS & editor junk
 .DS_Store

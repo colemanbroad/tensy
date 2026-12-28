@@ -81,9 +81,9 @@ points into the program by name.
 | **Quantization** | how many bits each value gets | `--precision` | yes, by rounding |
 
 All three point at a value by its path, the functions and variables that lead to it.
-The loss of the network above is `main/nets/train/trained/g/loss`, and the end of a
-path is enough, so `g/loss` will do. The names in your math are the names in your
-logs.
+The loss of the [spiral network](#a-neural-network-trained-by-one-command) is
+`main/nets/train/trained/g/loss`, and the end of a path is enough, so `g/loss` will do.
+The names in your math are the names in your logs.
 
 **Logging.** `g/loss` is what `loss` returns in the line that computes `g`, and
 `[step=::10]` keeps every tenth step, like a slice in Python. You can read any
@@ -378,8 +378,8 @@ source behind the temperatures you measured.
 
 ## Try eight learning rates at once
 
-`descend` trains the network from the top of this page with plain gradient
-descent. Put `for r.` in front, and it trains one network for each learning
+`descend` trains the [spiral network](#a-neural-network-trained-by-one-command) with
+plain gradient descent. Put `for r.` in front, and it trains one network for each learning
 rate, side by side.
 
 ```tensy
@@ -464,8 +464,8 @@ the way and 0 for the others.
 
 ## Small ideas stay small
 
-**LoRA** adds a trainable low-rank update to frozen weights. The attention from
-above doesn't change.
+**LoRA** adds a trainable low-rank update to frozen weights. The
+[attention function](#attention-without-the-reshaping) doesn't change.
 
 ```tensy
 lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank head d]) → [b t dim]
