@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -29,8 +30,11 @@ func (s *scope) call(e *syntax.Call) *Val {
 	if len(e.Fields) > 0 {
 		s.fail(e.Fields[0].Pos, "'%s' is not a record type, so arguments go by position", id)
 	}
-	f := s.funcs[id]
+	f := s.funcs[s.homes.Key(e.Fn)]
 	if f == nil {
+		if in := s.homes[id]; len(in) > 1 {
+			s.fail(e.Fn.Pos, "'%s' is in %s and %s. Rename one of them", id, filepath.Base(in[0]), filepath.Base(in[1]))
+		}
 		if builtins[id] == "" {
 			panic(&syntax.Error{Pos: e.Fn.Pos, Msg: fmt.Sprintf("unknown function '%s'", id), Missing: id})
 		}

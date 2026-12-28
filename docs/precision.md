@@ -70,11 +70,33 @@ default precision to FP64. A policy changes internal precision while inputs,
 outputs and probes retain the host format. Integer values, bounded indices
 and masks keep their types.
 
+`compute` also accepts `tf32`, for [faster products on a GPU](#f32-on-a-gpu).
+
 The compiler emits StableHLO conversions. For native convolutions and dots
 other than BF16 to FP32, it converts compute operands to the accumulation
 format before the operation. Choosing a narrower accumulator can therefore
 round operands again. The backend controls physical buffers, fusion and
 instruction selection. Measure memory and speed on the intended device.
+
+## f32 on a GPU
+
+`f32` means all 32 bits on every device. Recent NVIDIA GPUs multiply matrices
+faster if they first round the operands to about three digits, a format called
+TF32. XLA does that by default. Tensy asks it for all bits, in products of
+matrices and convolutions, forward and backward. This rule allows the rounding:
+
+```
+*: compute tf32
+```
+
+Use a path to allow it only for some values, such as `mlp: compute tf32`. The
+sums still have the format of `accumulate`, and the rule has no effect if that
+is `bf16` or `f64`. On a CPU, it can only change the last bits.
+
+On an NVIDIA L4, the rule made large GPT-2, U-Net and UNETR losses with their
+gradients 20 to 32% faster. Without it, all examples were as accurate as on a
+CPU. With it, the error of several gradients grew from below 1e-6 to about 1e-3.
+`python -m bench.gpu` measures this again.
 
 ## Scopes
 

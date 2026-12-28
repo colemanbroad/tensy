@@ -174,6 +174,33 @@ func TestAccepts(t *testing.T) {
 }
 
 // A call without a list gets the only indices that can work.
+// A name means the function of the same file, else the standard library's, else one of another file.
+func TestNames(t *testing.T) {
+	lib := "half(x[i]) = x / 2\nquarter(x[i]) = half(half(x))\n"
+	for _, c := range []struct{ a, b, shown, want string }{
+		{"half(x[i]) = sum{i} x\nf(x[i]) = half(x)", "g(x[i]) = half(x)", "f", "f(x[i]) → float"},
+		{"half(x[i]) = sum{i} x\nf(x[i]) = half(x)", "g(x[i]) = half(x)", "g", "g(x[i]) → [i]float"},
+		{"half(x[i]) = sum{i} x", "g(x[i]) = 1", "quarter", "quarter(x[i]) → [i]float"},
+		{"f(x[i]) = sum{i} x\ng(x[i]) = f(x)", "f(x[i]) = x\nh(x[i]) = f(x)", "h", "h(x[i]) → [i]float"},
+		{"f(x) = x", "f(x) = x\nf(y) = y", "", "b:2:1: 'f' is already defined at b:1:1"},
+		{"type half\n    a : float", "f(x) = x", "", "a:1:6: 'half' is already defined at stdlib.tensy:1:1"},
+		{"f(x) = x", "type f\n    a : float", "", "b:1:6: 'f' is already defined at a:1:1"},
+	} {
+		r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", c.a+"\n"), syntax.Parse("b", c.b+"\n")})
+		got := r.Shown[c.shown]
+		if len(r.Errors) > 0 {
+			got = r.Errors[0].Error()
+		}
+		if got != c.want {
+			t.Errorf("%s\nand\n%s\ngave %s, not %s", c.a, c.b, got, c.want)
+		}
+	}
+	files := []*syntax.File{syntax.Parse("a", "f(x) = x\n"), syntax.Parse("b", "f(x) = x\n"), syntax.Parse("c", "g(x) = f(x)\n")}
+	if errs := Check(files).Errors; len(errs) != 1 || !strings.Contains(errs[0].Error(), "'f' is in a and b. Rename one of them") {
+		t.Error(errs)
+	}
+}
+
 func TestInfer(t *testing.T) {
 	const lib = `sq(x[n]) = sum{n} x^2
 dense(x[i ...], w[i o], b[o]) = x *i w + b

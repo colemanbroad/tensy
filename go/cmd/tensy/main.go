@@ -48,7 +48,10 @@ Options for compiling:
   --probe f/x,**/ex    also return these inner values
   --schedule FILE      layouts and checkpointing
   --precision FILE     numerical formats
+  --vjp                also take a gradient for each result, and return one for each parameter
   --f64                use f64 instead of f32
+  --i32                integers have 32 bits outside, as in JAX
+  --gpu                keep convolutions that only a CPU runs faster as products of matrices
   --remat              recompute loop steps in the backward pass
   --inspect            print the choices made as JSON
   --dump-schedule      print the choices made as a schedule`
@@ -182,26 +185,29 @@ type job struct {
 	*flag.FlagSet
 	outside
 	fn, grad, dims, shapes, static *string
-	f64, remat                     *bool
+	f64, remat, vjp, i32, gpu      *bool
 	files                          []*syntax.File // set by compile
 }
 
 func newJob(name string) *job {
 	f := flag.NewFlagSet(name, flag.ExitOnError)
 	return &job{f, newOutside(f), f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""),
-		f.Bool("f64", false, ""), f.Bool("remat", false, ""), nil}
+		f.Bool("f64", false, ""), f.Bool("remat", false, ""), f.Bool("vjp", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), nil}
 }
 
 func (j *job) options() compile.Options {
 	if *j.fn == "" {
 		fatal(errors.New("name the function to compile with --fn"))
 	}
-	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Remat: *j.remat}
+	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Remat: *j.remat, VJP: *j.vjp, Short: *j.i32, GPU: *j.gpu}
 	for _, kv := range items(*j.shapes) {
 		o.Shapes[kv[0]] = []int64{}
 		for _, d := range strings.FieldsFunc(kv[1], func(r rune) bool { return r == 'x' }) {
 			o.Shapes[kv[0]] = append(o.Shapes[kv[0]], number(d))
 		}
+	}
+	if o.VJP && o.Grad != "" {
+		fatal(errors.New("--grad and --vjp cannot be used together"))
 	}
 	if *j.f64 {
 		o.Float = "f64"
@@ -334,7 +340,7 @@ func main() {
 		_, own, report := checked(args)
 		for _, f := range own {
 			for _, fn := range f.Funcs {
-				fmt.Println(report.Shown[fn.Key()])
+				fmt.Println(report.Shown[report.Homes.Key(fn.Name)])
 			}
 		}
 	case "fmt":
@@ -394,6 +400,9 @@ func main() {
 		j := newJob("bind")
 		pkg := j.String("pkg", "tensybind", "")
 		j.Parse(args)
+		if *j.i32 {
+			fatal(errors.New("Go code uses integers of 64 bits, so --i32 is only for hlo"))
+		}
 		code, err := bind.Generate(j.compile(j.options()), *j.fn, *pkg)
 		if err != nil {
 			fatal(err)

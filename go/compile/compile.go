@@ -18,6 +18,7 @@ import (
 // Compiler holds what all functions of one compilation share.
 type Compiler struct {
 	g         *graph.Graph
+	homes     syntax.Homes
 	funcs     map[string]*syntax.Func
 	records   map[string]*syntax.Record
 	files     map[string]*syntax.File
@@ -50,6 +51,9 @@ type Options struct {
 	Schedule   *schedule.Schedule
 	Inspection *Inspection
 	Remat      bool // recompute loop steps in the backward pass
+	VJP        bool // also take a gradient for each result, and return one for each parameter
+	Short      bool // integers have 32 bits outside, as in JAX
+	GPU        bool
 }
 
 // Leaf describes one array going in or out of a compiled function.
@@ -87,14 +91,12 @@ type Binding struct {
 }
 
 func newCompiler(files []*syntax.File) *Compiler {
-	c := &Compiler{g: graph.New(), funcs: map[string]*syntax.Func{}, records: map[string]*syntax.Record{}, files: map[string]*syntax.File{},
+	c := &Compiler{g: graph.New(), homes: syntax.FindHomes(files), funcs: map[string]*syntax.Func{}, records: map[string]*syntax.Record{}, files: map[string]*syntax.File{},
 		constants: map[string]*scope{}, lengths: map[string]int64{}, first: map[string]*found{}, schedule: (*schedule.Schedule)(nil).Resolver(), host: precision.Uniform("f32")}
 	for _, f := range files {
 		c.files[f.Path] = f
 		for _, fn := range f.Funcs {
-			if c.funcs[fn.ID] == nil { // each file can have a main
-				c.funcs[fn.ID] = fn
-			}
+			c.funcs[c.homes.Key(fn.Name)] = fn
 		}
 		for _, r := range f.Records {
 			c.records[r.ID] = r
@@ -139,7 +141,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	if err := c.declare(files); len(err) > 0 {
 		return nil, err[0]
 	}
-	f := c.funcs[name]
+	f := syntax.Find(files, name)
 	if f == nil {
 		return nil, fmt.Errorf("there is no function '%s'", name)
 	}
@@ -152,6 +154,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	if opts.Float != "f32" && opts.Float != "f64" {
 		return nil, fmt.Errorf("inputs can be f32 or f64, not %q", opts.Float)
 	}
+	c.g.GPU = opts.GPU
 	c.opts, c.host, c.prec, c.schedule = opts, precision.Uniform(opts.Float), opts.Precision.Resolver(), opts.Schedule.Resolver()
 	for _, p := range opts.Probes {
 		q, err := parseProbe(p)
@@ -172,11 +175,13 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 			return nil, fmt.Errorf("%s has no input '%s'", name, path)
 		}
 	}
-	m = &Module{Inputs: c.inputs}
+	m = &Module{}
 	var outs []*graph.Node
 	output := func(path string, x *Val) {
 		if graph.Float(x.Node.DT) {
 			x = &Val{Node: c.g.Convert(x.Node, opts.Float), Axes: x.Axes}
+		} else if opts.Short && x.Node.DT == "i64" {
+			x = &Val{Node: c.g.Convert(x.Node, "i32"), Axes: x.Axes}
 		}
 		leaf := Leaf{Path: path, Dims: x.Node.Dims, DType: x.Node.DT}
 		for _, a := range x.Axes {
@@ -202,6 +207,10 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		output(path, c.order(x, want, dims))
 	})
 	m.Results = len(outs)
+	if opts.VJP {
+		c.pull(outs, m.Outputs, output)
+	}
+	m.Inputs = c.inputs
 	for _, f := range c.found {
 		f.v.paths(f.name, output)
 	}
@@ -222,6 +231,37 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	m.decisions(c)
 	m.MLIR = c.g.Module(c.args, outs)
 	return m, nil
+}
+
+// pull adds a gradient for each floating result to the inputs, and one for each floating parameter to the outputs.
+func (c *Compiler) pull(outs []*graph.Node, leaves []Leaf, output func(string, *Val)) {
+	params, args := slices.Clone(c.inputs), slices.Clone(c.args)
+	var from, seeds, wrt []*graph.Node
+	for i, n := range outs {
+		if graph.Float(n.DT) {
+			seed := c.g.Arg(len(c.args), n.Dims, n.DT)
+			leaf := leaves[i]
+			leaf.Path = "ct." + leaf.Path
+			c.args, c.inputs = append(c.args, seed), append(c.inputs, leaf)
+			from, seeds = append(from, n), append(seeds, seed)
+		}
+	}
+	for _, a := range args {
+		if graph.Float(a.DT) {
+			wrt = append(wrt, a)
+		}
+	}
+	grads := c.g.VJP(from, seeds, wrt)
+	for i, a := range args {
+		if !graph.Float(a.DT) {
+			continue
+		}
+		g := grads[slices.Index(wrt, a)]
+		if g == nil {
+			g = c.g.Fill(0, a.Dims, a.DT)
+		}
+		output("grad."+params[i].Path, &Val{Node: g, Axes: params[i].Axes})
+	}
 }
 
 // differentiated wraps f in a function that returns its value and gradient.
@@ -359,8 +399,12 @@ func (s *scope) leaf(path, home string, t *syntax.Type, axes []string, dims []in
 	case strings.HasPrefix(t.Elem, "&"):
 		leaf.DType, leaf.Index, v.Index = "i64", t.Elem[1:], dots+t.Elem[1:]
 	}
-	v.Node = s.g.Arg(len(s.args), leaf.Dims, leaf.DType)
-	s.args = append(s.args, v.Node)
+	want := leaf.DType
+	if want == "i64" && s.opts.Short {
+		leaf.DType = "i32"
+	}
+	arg := s.g.Arg(len(s.args), leaf.Dims, leaf.DType)
+	s.args, v.Node = append(s.args, arg), s.g.Convert(arg, want)
 	s.inputs = append(s.inputs, leaf)
 	return v
 }

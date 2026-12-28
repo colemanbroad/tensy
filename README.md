@@ -63,7 +63,7 @@ points they learn from.
 
 ![A film in a terminal. Two regions of color wind around each other until each covers one of two spirals of points](docs/pictures/spiral.svg)
 
-Compiling, 1,000 training steps and all 100 pictures take **0.16 seconds** on an
+Compiling, 1,000 training steps and all 100 pictures take **0.17 seconds** on an
 Apple M5 Max. Then `tensy run` plays them in your terminal.
 
 ## Math, logging, scheduling and quantization are separate concerns
@@ -371,7 +371,7 @@ show the strain.
 
 ![A film in a terminal. A beam falls, swings back and comes to rest, with the largest strain where it is clamped](docs/pictures/beam.svg)
 
-Those are 256 triangles and 8,000 steps in 0.25 seconds, compiling included. The
+Those are 256 triangles and 8,000 steps in 0.27 seconds, compiling included. The
 [Poisson solver](examples/poisson.tensy) works the same way with conjugate
 gradients. You can differentiate through the whole solve, say to find the heat
 source behind the temperatures you measured.
@@ -394,7 +394,7 @@ after [r=8]
 0.67754  0.6674  0.65491  0.63881  0.5728  0.41325  0.088655  0.010078
 ```
 
-Eight networks take 0.16 seconds, compiling included. One takes 0.09. The network
+Eight networks take 0.17 seconds, compiling included. One takes 0.09. The network
 itself is in `spiral.tensy`. `tensy` finds it there, because it looks for missing
 functions in the same folder.
 
@@ -617,9 +617,24 @@ subprocess.run("tensy run -o fit.npz fit.tensy data.npz".split(), check=True)
 w = np.load("fit.npz")["w"]
 ```
 
-To call a function many times without starting a process, `tensy hlo` writes
-[StableHLO](https://openxla.org/stablehlo) that JAX can load, as in
-[this helper](bench/compiled.py). `tensy bind` writes a typed Go package.
+## Call it from JAX
+
+Keep your training loop, and write only the model in Tensy. After `pip install ./python`,
+the functions of a file work inside `jax.jit` and `jax.grad`.
+
+```python
+import jax, tensy
+
+unet = tensy.load("examples/unet.tensy")
+loss, grads = jax.jit(jax.value_and_grad(unet.unet_loss))(params, x, y)
+```
+
+`params` is a dict with one entry per field of the record, and so is `grads`. Tensy
+writes the gradient, so JAX never looks inside. Instead of `jax.vmap`, put `for b.` in
+the program. This is new and only tested with JAX 0.12.2.
+
+`tensy hlo` writes the program as [StableHLO](https://openxla.org/stablehlo), and
+`tensy bind` writes a typed Go package.
 
 ## Is it fast?
 
@@ -628,24 +643,37 @@ its own convolutions.
 
 | Milliseconds, lower is better | Run, JAX | Run, Tensy | Compile, JAX | Compile, Tensy |
 |---|---:|---:|---:|---:|
-| GPT-2, 4 layers | 1.79 | **1.69** | 160 | **134** |
-| 1D U-Net | 1.59 | **1.00** | 226 | 223 |
-| 1D UNETR | 1.64 | **1.43** | 399 | **328** |
+| GPT-2, 4 layers | 1.82 | **1.74** | 160 | **136** |
+| 1D U-Net | 1.62 | **1.03** | **221** | 230 |
+| 1D UNETR | 1.68 | **1.51** | 398 | **343** |
 
 The U-Net gains the most, because its gradients are products of matrices here. A CPU
 does those faster than the convolutions that JAX asks for, although they need more
-working memory, 2.9 MiB instead of 2.2. If you tune JAX by hand in the same way, it
+working memory, 2.5 MiB instead of 2.2. If you tune JAX by hand in the same way, it
 catches up, with 1.02 ms for the U-Net and 1.47 ms for UNETR. In Tensy you write what
 a convolution means and leave that choice to the compiler.
 
-These are small models in `float32` on an Apple M5 Max CPU. We haven't
-measured GPUs yet. Each time is the median of three runs of `just compare`, which also
-checks every gradient against JAX in `float64`. The largest relative difference is 4e-14.
+These are small models in `float32` on an Apple M5 Max CPU. Each time is the median of
+three runs of `just compare`, which also checks every gradient against JAX in `float64`.
+The largest relative difference is 4e-14.
+
+On a GPU, an NVIDIA L4, we timed much larger models with `python -m bench.gpu`.
+
+| Milliseconds, lower is better | Run, JAX | Run, Tensy | Memory, JAX | Memory, Tensy |
+|---|---:|---:|---:|---:|
+| GPT-2, 12 layers | 396 | 396 | 6.3 GiB | **4.0 GiB** |
+| 1D U-Net | 38 | **32** | **628 MiB** | 633 MiB |
+| 1D UNETR | 101 | **96** | 2.3 GiB | **2.0 GiB** |
+
+Times still vary there. One of the three GPT-2 runs was 6% slower than JAX. Compiling
+takes longer than in JAX, for UNETR 75 seconds instead of 25. Both use all 32 bits here.
+By default, JAX rounds the inputs of products to fewer bits on this GPU, which is faster
+and less accurate. In Tensy you [turn that on by path](docs/precision.md#f32-on-a-gpu).
 
 ## Where to next
 
-Tensy is a research project. The syntax still changes, and there's no
-package to `pip install` yet. It's ready for you to play with and argue about.
+Tensy is a research project. The syntax still changes, and there are no
+prebuilt downloads yet. It's ready for you to play with and argue about.
 
 - **[Take the short tour](docs/tour.md)** to go from triangles to attention.
 - **[Read the whole language](docs/grammar.md)**. It fits on a few screens.

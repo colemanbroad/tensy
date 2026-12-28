@@ -3,6 +3,7 @@ package precision
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"tensy/policy"
@@ -13,6 +14,7 @@ type Lines struct{ Storage, Compute, Accumulate int }
 
 type Mode struct {
 	Storage, Compute, Accumulate string
+	Coarse                       string `json:",omitempty"` // "tf32" if a GPU may round the f32 operands of products and convolutions
 	Lines                        Lines
 }
 
@@ -41,14 +43,18 @@ func Parse(src string) (*Policy, error) {
 				m = Uniform(d.Key)
 				continue
 			}
+			if d.Key == "compute" && slices.Equal(d.Args, []string{"tf32"}) {
+				m.Compute, m.Coarse = "f32", "tf32"
+				continue
+			}
 			if formats[d.Key] || len(d.Args) != 1 || !formats[d.Args[0]] {
-				return nil, fmt.Errorf("precision line %d: invalid directive %q (formats: bf16, f32, f64)", r.Line, d.String())
+				return nil, fmt.Errorf("precision line %d: invalid directive %q (formats: bf16, f32, f64, and tf32 for compute)", r.Line, d.String())
 			}
 			switch d.Key {
 			case "storage":
 				m.Storage = d.Args[0]
 			case "compute":
-				m.Compute = d.Args[0]
+				m.Compute, m.Coarse = d.Args[0], ""
 			case "accumulate":
 				m.Accumulate = d.Args[0]
 			}
@@ -87,7 +93,7 @@ func (r *Resolver) At(path []string, m Mode) Mode {
 			m.Lines.Storage = rule.line
 		}
 		if rule.mode.Compute != "" {
-			m.Compute = rule.mode.Compute
+			m.Compute, m.Coarse = rule.mode.Compute, rule.mode.Coarse
 			m.Lines.Compute = rule.line
 		}
 		if rule.mode.Accumulate != "" {

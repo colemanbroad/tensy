@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -74,7 +75,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 	meaning, note := "", ""
 	switch s.Kind {
 	case "function":
-		code, comment = f.shown[s.key()], f.function(s.key()).Doc
+		code, comment = f.shown[f.key(s.Symbol)], f.function(f.key(s.Symbol)).Doc
 		switch here := "\n# here: " + s.Type; {
 		case at == s.Def || s.Type == "":
 			code += f.legend(code, source, s.Def.File)
@@ -145,7 +146,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 func (t *table) function(key string) *syntax.Func {
 	for _, f := range t.files {
 		for _, fn := range f.Funcs {
-			if fn.Key() == key {
+			if t.report.Homes.Key(fn.Name) == key {
 				return fn
 			}
 		}
@@ -179,7 +180,7 @@ func (f *folder) compiled(s site, at syntax.Pos, source func(string) string) str
 		}
 		row = strings.TrimSuffix(row, " ") + "] " + b.DType
 		if b.DType[0] != 'i' && !b.StorageOnly {
-			row += fmt.Sprintf(", computed in %s, summed in %s", b.Mode.Compute, b.Mode.Accumulate)
+			row += fmt.Sprintf(", computed in %s, summed in %s", cmp.Or(b.Mode.Coarse, b.Mode.Compute), b.Mode.Accumulate)
 		}
 		if !slices.Contains(out, row) {
 			out = append(out, row)
@@ -221,7 +222,7 @@ func (f *folder) outline(path string) []object {
 			add(r.Name, 23, last, "", fields)
 		}
 		for _, fn := range file.Funcs {
-			_, result, _ := strings.Cut(f.shown[fn.Key()], ") → ")
+			_, result, _ := strings.Cut(f.shown[f.report.Homes.Key(fn.Name)], ") → ")
 			add(fn.Name, 12, fn.Last, result, nil)
 		}
 	}
@@ -258,10 +259,14 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 		return out
 	}
 	before = partial.ReplaceAllString(before, "")
+	var homes syntax.Homes
+	if f.table != nil {
+		homes = f.report.Homes
+	}
 	owner := ""
 	for i := line; i >= 0 && owner == ""; i-- {
 		if name := partial.FindString(strings.SplitN(strings.TrimPrefix(lines[i], "type ")+" ", "(", 2)[0]); name != "" && lines[i][0] != ' ' {
-			owner = syntax.Name{Pos: syntax.Pos{File: path}, ID: name}.Key()
+			owner = homes.Key(syntax.Name{Pos: syntax.Pos{File: path}, ID: name})
 		}
 	}
 	add := func(rank int, e entry, detail string) {
@@ -339,8 +344,9 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 	names(0, owner, "local", "parameter", "index")
 	names(1, path, "constant")
 	for key, text := range f.shown {
-		if !strings.Contains(key, " ") { // main
-			add(2, entry{key, "function", ""}, text)
+		name := key[strings.LastIndex(key, " ")+1:]
+		if name != "main" && homes.Key(syntax.Name{Pos: syntax.Pos{File: path}, ID: name}) == key {
+			add(2, entry{name, "function", ""}, text)
 		}
 	}
 	types(3)

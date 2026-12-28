@@ -43,15 +43,10 @@ type builder struct {
 // Build draws a function of checked files.
 func Build(files []*syntax.File, report *compile.Report, name string) (*Graph, error) {
 	b := &builder{&Graph{Func: name}, report, map[string]bool{}, map[string]string{}, map[string][]string{}}
-	var fn *syntax.Func
+	fn := syntax.Find(files, name)
 	for _, f := range files {
 		for _, r := range f.Records {
 			b.records[r.ID] = true
-		}
-		for _, g := range f.Funcs {
-			if g.ID == name {
-				fn = g
-			}
 		}
 	}
 	if fn == nil {

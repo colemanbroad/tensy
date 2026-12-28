@@ -252,7 +252,7 @@ func (s *scope) name(e *syntax.Name) *Val {
 	if _, known := s.sizes[e.ID]; known || s.inner[e.ID] != nil || s.groups[e.ID] != nil {
 		s.fail(e.Pos, "'%s' is an index. Write |%s| for its length, or use it inside `for %s.`", e.ID, e.ID, e.ID)
 	}
-	if s.funcs[e.ID] != nil {
+	if s.funcs[s.homes.Key(*e)] != nil {
 		s.fail(e.Pos, "'%s' is a function. Call it as %s(…)", e.ID, e.ID)
 	}
 	s.fail(e.Pos, "unknown name '%s'", e.ID)

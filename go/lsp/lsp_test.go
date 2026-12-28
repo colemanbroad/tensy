@@ -310,7 +310,19 @@ func TestLibrary(t *testing.T) {
 			t.Errorf("%s at %s gave %s", x[0], x[1], got)
 		}
 	}
-	if got := c.open("a.tensy", "relu(x) = x\n"); !strings.Contains(got, "already defined at stdlib.tensy") {
+	// A file's own function comes first, but only there.
+	text = "relu(x[i]) = sum{i} x\n\nf(x[i]) = relu(x)\n"
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Error(got)
+	}
+	for _, x := range [][3]string{{"hover", "= re‸lu", "relu(x[i]) → float"}, {"definition", "= re‸lu", "a.tensy"}, {"rename", "= re‸lu", "newText"}, {"completion", "= re‸lu", "relu(x[i]) → float"}} {
+		if got := c.ask(x[0], "a.tensy", text, x[1], object{"newName": "total"}); !strings.Contains(got, x[2]) {
+			t.Errorf("%s at %s gave %s", x[0], x[1], got)
+		}
+	}
+	text = "g(x[i]) = relu(x)\n"
+	c.open("c.tensy", text)
+	if got := c.ask("hover", "c.tensy", text, "re‸lu"); !strings.Contains(got, "relu(x[...]) → [...]float") {
 		t.Error(got)
 	}
 }

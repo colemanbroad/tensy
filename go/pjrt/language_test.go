@@ -116,6 +116,18 @@ func TestPrograms(t *testing.T) {
 		{name: "sums keep the indices along which their input repeats", dims: "m=3 e=4", in: in{"x": {1, 2, 4}, "to": {0, 1, 0, 1}},
 			src:  "f(x[m], to : [e]int)\n    |t| = 2\n    |v| = 3\n    y = for t m. 1.0\n    y *m x, sum{m} y, mean{m} y, (sum{e} for t v e. e if to == v else 0), any{e} for t v e. to == v\n",
 			want: [][]float64{{7, 7}, {3, 3}, {1, 1}, {2, 4, 0, 2, 4, 0}, {1, 1, 0, 1, 1, 0}}},
+		{name: "masked values get no gradient, even where the derivative is infinite", dims: "i=2", grad: "x", in: in{"x": {0, 4}},
+			src:  "f(x[i]) = sum{i} (sqrt(x) + x * log(x) + 1 / x + x^0.5 if x > 0 else 0)\n",
+			want: [][]float64{{4 + 4*math.Log(4) + 0.25}, {0, 0.5 + math.Log(4) + 1 - 0.0625}}},
+		{name: "a masked distance of a point to itself", dims: "i=2 d=2", grad: "x", in: in{"x": {0, 0, 3, 4}},
+			src:  "f(x[i d])\n    y = x{i → j}\n    sum{i j} for i j. sqrt(sum{d} (x - y)^2) if i ≠ j else 0\n",
+			want: [][]float64{{10}, {-1.2, -1.6, 1.2, 1.6}}},
+		{name: "values that nothing reads get no gradient", dims: "i=2 j=1", grad: "x", in: in{"x": {0, 4}, "k": {1}},
+			src:  "f(x[i], k : [j]&i)\n    y = sqrt(x)\n    y[i=1] + max{i} y + (sum{j} for j. y[i=j + 1]) + sum{j} y[i=k]\n",
+			want: [][]float64{{8}, {0, 1}}},
+		{name: "steps that nothing reads get no gradient", dims: "i=2", grad: "x", in: in{"x": {0, 4}},
+			src:  "f(x[i])\n    |t| = 3\n    path = scan t with y = x\n        sqrt(y)\n    sum{i} for i. path[t=0] if i > 0 else 0\n",
+			want: [][]float64{{2}, {0, 0.25}}},
 		{name: "integers set lengths", src: "f(n : int)\n    |i| = n\n    |j| = 2\n    for i j. i^2 - 2 * j + 3\n", static: "n=3", want: [][]float64{{3, 1, 4, 2, 7, 5}}},
 		{name: "a masked window is a convolution", src: "f(x[p], g[k]) = for p. sum{k} for k. (x[p=p + k - 1] if 0 ≤ p + k - 1 < |p| else 0) * g\n", dims: "p=4 k=3", in: in{"x": {1, 2, 3, 4}, "g": {1, 10, 100}},
 			want: [][]float64{{210, 321, 432, 43}}, ops: map[string]int{"convolution": 1}},
@@ -159,6 +171,80 @@ func TestProductOrder(t *testing.T) {
 	p := compiled(t, load(t, "", src), "f", compile.Options{Float: "f32", Dims: map[string]int64{"a": 2, "b": 3, "c": 4, "d": 5}})
 	if strings.Contains(p.MLIR, "stablehlo.transpose") {
 		t.Errorf("the result is transposed\n%s", p.MLIR)
+	}
+}
+
+// A pullback takes a gradient for each floating result and returns one for each floating parameter.
+func TestPullback(t *testing.T) {
+	files := load(t, "", "type P\n    w b : [k]float\nf(p : P, x[n k], at : [n]&k) = (x * p.w)[k=at], at + 1, P(w=2 * p.w, b=x[n=0])\n")
+	o := compile.Options{VJP: true, Dims: map[string]int64{"n": 2, "k": 2}}
+	p := compiled(t, files, "f", o)
+	got := run(t, p, map[string][]float64{"p.w": {1, 2}, "p.b": {5, 5}, "x": {3, 4, 5, 6}, "at": {1, 0}, "ct.out_0": {1, 10}, "ct.out_2.w": {100, 200}, "ct.out_2.b": {7, 8}})
+	want := [][]float64{{8, 5}, {2, 1}, {2, 4}, {3, 4}, {250, 404}, {0, 0}, {7, 10, 10, 0}}
+	if !slices.EqualFunc(got, want, near) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	o.Short = true
+	if m, err := compile.Compile(files, "f", o); err != nil || m.Results != 4 || m.Inputs[3].DType != "i32" || m.Outputs[1].DType != "i32" || m.Outputs[6].Path != "grad.x" {
+		t.Errorf("%v: %d results, inputs %v, outputs %v", err, m.Results, m.Inputs, m.Outputs)
+	}
+}
+
+// A GPU keeps the convolutions that a CPU runs faster as products of matrices.
+func TestTargets(t *testing.T) {
+	files := load(t, "", "loss(x[p c], w[u c c']) = sum{p c'} conv(x, w)^2\n")
+	in := map[string][]float64{"x": count(0, 8*16), "w": count(0, 3*16*32)}
+	o := compile.Options{Float: "f64", Grad: "w", Dims: map[string]int64{"p": 8, "c": 16, "u": 3, "c'": 32}}
+	cpu := compiled(t, files, "loss", o)
+	o.GPU = true
+	gpu := compiled(t, files, "loss", o)
+	if a, b := strings.Count(cpu.MLIR, "stablehlo.convolution"), strings.Count(gpu.MLIR, "stablehlo.convolution"); a != 1 || b != 2 {
+		t.Errorf("%d convolutions for a CPU and %d for a GPU", a, b)
+	}
+	if !slices.EqualFunc(run(t, cpu, in), run(t, gpu, in), near) {
+		t.Error("the results differ")
+	}
+}
+
+// Products and convolutions of f32 ask for all of its bits, forward and backward, unless a rule allows tf32.
+func TestExactProducts(t *testing.T) {
+	files := load(t, "", "f(x[p c], w[c d], k[u c c'])\n    h = x *c w\n    y = conv(x, k)\n    (sum{p d} sin(h)) + sum{p c'} sin(y)\n")
+	in := map[string][]float64{"x": count(0, 10), "w": count(1, 7), "k": count(2, 14)}
+	var want [][]float64
+	for _, c := range []struct {
+		float, rule string
+		dots, convs int // of two each, how many ask for all bits
+	}{
+		{"f32", "", 2, 2},
+		{"f32", "*: compute tf32", 0, 0},
+		{"f32", "f/h: compute tf32", 0, 2},
+		{"f32", "*: compute tf32\nf/y: f32", 0, 2},
+		{"f64", "", 0, 0},
+	} {
+		o := compile.Options{Float: c.float, Grad: "x", Dims: map[string]int64{"p": 5, "c": 2, "d": 3, "u": 3, "c'": 2}}
+		var err error
+		if c.rule != "" {
+			if o.Precision, err = precision.Parse(c.rule); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p := compiled(t, files, "f", o)
+		got := []int{strings.Count(p.MLIR, "precision = [HIGHEST, HIGHEST]"), strings.Count(p.MLIR, "precision_config = ["), strings.Count(p.MLIR, "dot_general"), strings.Count(p.MLIR, "stablehlo.convolution")}
+		if !slices.Equal(got, []int{c.dots, c.convs, 2, 2}) {
+			t.Errorf("%s %q: %d exact products and %d exact convolutions, of %d and %d", c.float, c.rule, got[0], got[1], got[2], got[3])
+		}
+		outs := run(t, p, in)
+		if want == nil {
+			want = outs
+		}
+		if c.float == "f32" && !slices.EqualFunc(outs, want, near) {
+			t.Errorf("%s %q changes the results on a CPU", c.float, c.rule)
+		}
+	}
+	for _, rule := range []string{"*: tf32", "*: storage tf32", "*: accumulate tf32", "*: compute f16"} {
+		if _, err := precision.Parse(rule); err == nil {
+			t.Errorf("%s is accepted", rule)
+		}
 	}
 }
 

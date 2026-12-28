@@ -18,6 +18,11 @@ type Report struct {
 	Exprs  map[syntax.Expr]string
 	Shown  map[string]string // the signature of each function by its Key
 	Calls  map[syntax.Expr]Inferred
+	Homes  syntax.Homes
+}
+
+func newReport(files []*syntax.File) *Report {
+	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Homes: syntax.FindHomes(files)}
 }
 
 // Inferred holds the indices of a call that leaves them out.
@@ -28,7 +33,7 @@ type Inferred struct {
 
 // Check evaluates every function with made-up lengths, so that an error does not depend on real ones.
 func Check(files []*syntax.File) *Report {
-	r := &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}}
+	r := newReport(files)
 	for _, f := range files {
 		r.Errors = append(r.Errors, f.Errors...)
 	}
@@ -111,13 +116,13 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 		needs = append(needs[:3], fmt.Sprintf("%d more", n-3))
 	}
 	if len(needs) > 0 {
-		r.Shown[f.Key()] += " where " + strings.Join(needs, " and ")
+		r.Shown[r.Homes.Key(f.Name)] += " where " + strings.Join(needs, " and ")
 	}
 	if len(second.misses) == 0 {
 		return nil
 	}
 	third := newSampler(second)
-	if err := (&Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}}).fitted(files, f, third); third.certain {
+	if err := newReport(files).fitted(files, f, third); third.certain {
 		return err
 	}
 	return nil
@@ -134,7 +139,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 		v, err := c.attempt(f)
 		if !t.changed {
 			if err == nil {
-				r.Shown[f.Key()] = signature(f, v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) }))
+				r.Shown[r.Homes.Key(f.Name)] = signature(f, v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) }))
 			}
 			return err
 		}
@@ -351,7 +356,8 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 	}
 	first := map[string]syntax.Pos{}
 	global := func(n syntax.Name) {
-		if old, ok := first[n.ID]; ok && (n.ID != "main" || old.File == n.File) {
+		// Each file can have its own function of the same name.
+		if old, ok := first[n.ID]; ok && (old.File == n.File || c.records[n.ID] != nil) {
 			fail(n.Pos, "'%s' is already defined at %s", n.ID, old)
 		} else if builtins[n.ID] != "" || slices.Contains(syntax.Reductions, n.ID) || n.ID == "grad" || n.ID == "value_and_grad" {
 			fail(n.Pos, "'%s' is built in", n.ID)

@@ -140,14 +140,6 @@ type (
 	}
 )
 
-// Key tells a function or type from all others in a folder, where each file can have a main.
-func (n Name) Key() string {
-	if n.ID == "main" {
-		return n.File + " main"
-	}
-	return n.ID
-}
-
 type Block struct {
 	Stmts  []Stmt
 	Result Expr

@@ -399,8 +399,12 @@ func (p *printer) write(n *Node) {
 		if len(batchA) > 0 {
 			batch = fmt.Sprintf("batching_dims = [%s] x [%s], ", list(batchA), list(batchB))
 		}
-		put("stablehlo.dot_general %s, %s, %scontracting_dims = [%s] x [%s] : (%s, %s) -> %s",
-			in(0), in(1), batch, list(overA), list(overB), n.In[0].typ(), n.In[1].typ(), n.typ())
+		exact := ""
+		if n.exact() {
+			exact = ", precision = [HIGHEST, HIGHEST]"
+		}
+		put("stablehlo.dot_general %s, %s, %scontracting_dims = [%s] x [%s]%s : (%s, %s) -> %s",
+			in(0), in(1), batch, list(overA), list(overB), exact, n.In[0].typ(), n.In[1].typ(), n.typ())
 	case "conv":
 		c, k := n.Conv, len(n.Conv.Stride)
 		space := list(seq(0, k))
@@ -408,8 +412,12 @@ func (p *printer) write(n *Node) {
 		for i := range pads {
 			pads[i] = fmt.Sprintf("[%d, %d]", c.Lo[i], c.Hi[i])
 		}
-		put("stablehlo.convolution(%s, %s) dim_numbers = [b, %s, f]x[%s, i, o]->[b, %s, f], window = {stride = [%s], pad = [%s], lhs_dilate = [%s], rhs_dilate = [%s]} {batch_group_count = 1 : i64, feature_group_count = 1 : i64} : (%s, %s) -> %s",
-			in(0), in(1), space, space, space, list(c.Stride), strings.Join(pads, ", "), list(c.DilA), list(c.DilB), n.In[0].typ(), n.In[1].typ(), n.typ())
+		exact := ""
+		if n.exact() {
+			exact = ", precision_config = [#stablehlo<precision HIGHEST>, #stablehlo<precision HIGHEST>]"
+		}
+		put("stablehlo.convolution(%s, %s) dim_numbers = [b, %s, f]x[%s, i, o]->[b, %s, f], window = {stride = [%s], pad = [%s], lhs_dilate = [%s], rhs_dilate = [%s]} {batch_group_count = 1 : i64, feature_group_count = 1 : i64%s} : (%s, %s) -> %s",
+			in(0), in(1), space, space, space, list(c.Stride), strings.Join(pads, ", "), list(c.DilA), list(c.DilB), exact, n.In[0].typ(), n.In[1].typ(), n.typ())
 	case "at", "put":
 		p.slice(n, out)
 	case "gather":

@@ -286,7 +286,7 @@ func (s *scope) dot(at syntax.Pos, a, b *Val, over []string, dt string) *Val {
 		}
 		dt = s.mode.Accumulate
 	}
-	return &Val{Node: s.g.Dot(x, y, batchA, batchB, overA, overB, dt), Axes: axes}
+	return &Val{Node: s.g.Dot(x, y, batchA, batchB, overA, overB, dt, s.mode.Coarse), Axes: axes}
 }
 
 // terms splits an integer into what it adds and what it subtracts.
@@ -542,7 +542,7 @@ func (s *scope) convolve(at syntax.Pos, fs []*Val, over []string, dt string) *Va
 		ownDims, _ := lens(w, own)
 		kernel := s.arrange(w, slices.Concat(own, in, out), slices.Concat(ownDims, inDims, outDims))
 		kernel = s.g.Reshape(wide(kernel), slices.Concat(shape, []int64{inAll, outAll}))
-		n = s.g.Convolve(n, s.g.Reverse(kernel, turned), one)
+		n = s.g.Convolve(n, s.g.Reverse(kernel, turned), one, s.mode.Coarse)
 	}
 	var turned []int
 	for t, a := range places {

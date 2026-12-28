@@ -18,7 +18,8 @@ type Symbol struct {
 	Refs       []syntax.Pos // includes Def
 }
 
-func (s *Symbol) key() string { return syntax.Name{Pos: s.Def, ID: s.Name}.Key() }
+// key is the Key of a function or type.
+func (t *table) key(s *Symbol) string { return t.report.Homes.Key(syntax.Name{Pos: s.Def, ID: s.Name}) }
 
 // site is one mention of a symbol.
 type site struct {
@@ -45,14 +46,15 @@ type use struct{ owner, from, typ string }
 func newTable(files []*syntax.File) *table {
 	t := &table{files, compile.Check(files), map[syntax.Pos]site{}, map[string]*Symbol{}, map[string]*Symbol{},
 		map[string]map[string]*Symbol{}, nil, map[*Symbol][]*Symbol{}, map[string]map[string]*Symbol{}}
+	key := t.report.Homes.Key
 	declare := func(kind, member string, n syntax.Name, params []syntax.Param) {
-		t.globals[n.Key()] = t.define(n, kind, n.File, "")
+		t.globals[key(n)] = t.define(n, kind, n.File, "")
 		for _, p := range params {
 			typ := t.report.Types[p.Pos]
 			if typ == "" && p.Type != nil {
 				typ = p.Type.String()
 			}
-			t.members[n.Key()+"."+p.ID] = t.define(p.Name, member, n.Key(), typ)
+			t.members[key(n)+"."+p.ID] = t.define(p.Name, member, key(n), typ)
 		}
 	}
 	tags := map[string]*Symbol{}
@@ -82,7 +84,7 @@ func newTable(files []*syntax.File) *table {
 			top.statement(st)
 		}
 		for _, fn := range f.Funcs {
-			w := walker{t, fn.Key(), maps.Clone(top.vars)}
+			w := walker{t, key(fn.Name), maps.Clone(top.vars)}
 			for _, p := range fn.Params {
 				w.vars[p.ID] = t.sites[p.Pos]
 			}
@@ -270,7 +272,8 @@ func (w walker) expr(e syntax.Expr) {
 		}
 	case *syntax.Call:
 		// A list names the indices of the parameters, and → those of the result. Other names have to match.
-		shown, _, _ := strings.Cut(w.report.Shown[e.Fn.Key()], " where ")
+		fn := w.report.Homes.Key(e.Fn)
+		shown, _, _ := strings.Cut(w.report.Shown[fn], " where ")
 		params, result, _ := strings.Cut(shown, ") → ")
 		listed := indexNames(params)
 		var shared []string
@@ -283,19 +286,19 @@ func (w walker) expr(e syntax.Expr) {
 		if e.Out == nil {
 			shared = append(shared, slices.DeleteFunc(indexNames(result), func(n string) bool { return slices.Contains(listed, n) })...)
 		}
-		w.reads = append(w.reads, use{w.owner, e.Fn.Key(), strings.Join(shared, " ")})
-		if s := w.globals[e.Fn.Key()]; s != nil {
+		w.reads = append(w.reads, use{w.owner, fn, strings.Join(shared, " ")})
+		if s := w.globals[fn]; s != nil {
 			typ := w.report.Exprs[e]
 			if inferred {
 				typ = call.List + " → " + typ
 			}
 			w.mention(e.Fn.Pos, site{s, typ})
 		}
-		if s := w.members[e.Fn.Key()+"."+e.Wrt.ID]; s != nil {
+		if s := w.members[fn+"."+e.Wrt.ID]; s != nil {
 			w.mention(e.Wrt.Pos, site{s, ""})
 		}
 		for _, n := range e.Fields {
-			if s := w.members[e.Fn.Key()+"."+n.ID]; s != nil {
+			if s := w.members[fn+"."+n.ID]; s != nil {
 				w.mention(n.Pos, site{s, ""})
 				w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 			}
@@ -363,7 +366,7 @@ func (t *table) indices(f *syntax.File) {
 				at = toks[i+1]
 			}
 			if s := t.sites[at.Pos]; s.Symbol != nil && s.Kind != "constant" {
-				owner, own = s.key(), maps.Clone(shared)
+				owner, own = t.key(s.Symbol), maps.Clone(shared)
 				t.own[owner] = own
 			}
 		}
@@ -374,7 +377,7 @@ func (t *table) indices(f *syntax.File) {
 			if _, taken := t.sites[n.Pos]; taken || slices.Contains(reserved, n.ID) {
 				continue
 			}
-			if s := t.globals[n.Key()]; s != nil {
+			if s := t.globals[t.report.Homes.Key(n)]; s != nil {
 				t.mention(n.Pos, site{s, ""})
 				continue
 			}

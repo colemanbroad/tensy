@@ -323,6 +323,10 @@ step(w[i], x[b i], y[b])
 `for b.` gives a gradient per example. `stopgrad(x)` is `x` with a
 gradient of zero.
 
+A value that the result does not use has a gradient of zero, even where its
+derivative is infinite. So `sum{i} (sqrt(x) if x > 0 else 0)` has a gradient of 0
+at `x = 0`, where PyTorch and JAX return NaN.
+
 ## Numbers
 
 - `+ - * / // % ^` read a condition as 0 or 1, so `sum{i} (x > 0)` counts.
@@ -410,6 +414,10 @@ is missing, `tensy` looks for it in the files next to yours. So
 `tensy run examples/sweep.tensy` finds its network in `spiral.tensy`. If several of them
 define it, name the file you mean. `main` always comes from a file that you name.
 
+A function of the same file comes first, then the standard library, then other files.
+So you can write your own `softmax`. It changes only the calls in its file, and `attn`
+keeps using the one it was written with. A type needs a name that nothing else has.
+
 ```tensy
 main(x[i d])
     y = x{i → j}
@@ -437,6 +445,26 @@ A list of more than ten numbers gets a curve, with a logarithmic scale if they a
 positive and more than a factor of 1000 apart.
 In a file or a pipe, numbers stay numbers unless you set `CLICOLOR_FORCE=1`, and
 nothing moves.
+
+## Calling Tensy from JAX
+
+[`python/tensy.py`](../python/tensy.py) makes the functions of a file work inside
+`jax.jit` and `jax.grad`. Install it with `pip install ./python`. It needs the
+`tensy` command.
+
+```python
+unet = tensy.load("examples/unet.tensy")
+loss, grads = jax.jit(jax.value_and_grad(unet.unet_loss))(params, x, y)
+```
+
+A record is a dict with one entry per field, and several results are a tuple.
+A Python integer passed for an `int` can set lengths. Tensy compiles the
+function again for new shapes, and writes its gradient. Instead of `jax.vmap`,
+put `for b.` in the program.
+
+`tensy.load(file, precision="fast.prec")` sets [formats](precision.md) inside
+the functions. On a GPU, Tensy's products use all bits of `f32`. Those of JAX
+only do if `jax_default_matmul_precision` is `"highest"`.
 
 ## Syntax
 

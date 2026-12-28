@@ -1,0 +1,2 @@
+# Let a GPU round the f32 operands of products and convolutions, which is faster and coarser
+*: compute tf32

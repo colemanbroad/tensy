@@ -46,6 +46,7 @@ type Graph struct {
 	top  *Block
 	cur  *Block
 	next int
+	GPU  bool // keep convolutions, which only CPUs run faster as products of matrices
 }
 
 func New() *Graph {
@@ -752,8 +753,9 @@ func (g *Graph) Argsort(x *Node, axis int) *Node {
 // ---- products ----
 
 // Dot contracts and batches axis pairs. The result has the batch axes, then
-// the remaining axes of a, then those of b.
-func (g *Graph) Dot(a, b *Node, batchA, batchB, overA, overB []int, dt string) *Node {
+// the remaining axes of a, then those of b. With coarse set to tf32, a GPU may
+// round f32 operands to that format.
+func (g *Graph) Dot(a, b *Node, batchA, batchB, overA, overB []int, dt, coarse string) *Node {
 	var dims []int64
 	for _, i := range batchA {
 		dims = append(dims, a.Dims[i])
@@ -769,7 +771,7 @@ func (g *Graph) Dot(a, b *Node, batchA, batchB, overA, overB []int, dt string) *
 		}
 	}
 	ax := slices.Concat([]int{len(batchA), len(overA)}, batchA, batchB, overA, overB)
-	return g.intern(&Node{Op: "dot", In: []*Node{a, b}, Dims: dims, DT: dt, Ax: ax})
+	return g.intern(&Node{Op: "dot", S: coarse, In: []*Node{a, b}, Dims: dims, DT: dt, Ax: ax})
 }
 
 func (n *Node) dotAxes() (batchA, batchB, overA, overB []int) {
@@ -777,12 +779,15 @@ func (n *Node) dotAxes() (batchA, batchB, overA, overB []int) {
 	return ax[:b], ax[b : 2*b], ax[2*b : 2*b+k], ax[2*b+k:]
 }
 
+// exact reports whether a product or convolution has to ask for all bits of f32. XLA rounds the operands on some GPUs otherwise.
+func (n *Node) exact() bool { return n.S == "" && (n.In[0].DT == "f32" || n.In[1].DT == "f32") }
+
 // Conv slides b[space… in out] over a[batch space… in].
 type Conv struct{ Stride, Lo, Hi, DilA, DilB []int64 }
 
 func spread(n, gap int64) int64 { return max(0, (n-1)*gap+1) }
 
-func (g *Graph) Convolve(a, b *Node, c Conv) *Node {
+func (g *Graph) Convolve(a, b *Node, c Conv, coarse string) *Node {
 	k := len(c.Stride)
 	dims := []int64{a.Dims[0]}
 	for i := range k {
@@ -790,13 +795,13 @@ func (g *Graph) Convolve(a, b *Node, c Conv) *Node {
 		dims = append(dims, n/c.Stride[i]+1)
 	}
 	dims = append(dims, b.Dims[k+1])
-	if k == 1 && c.short(b) && b.Dims[1] >= many*b.Dims[0] {
-		return g.product(a, b, c)
+	if !g.GPU && k == 1 && c.short(b) && b.Dims[1] >= many*b.Dims[0] {
+		return g.product(a, b, c, coarse)
 	}
-	return g.intern(&Node{Op: "conv", In: []*Node{a, b}, Dims: dims, DT: a.DT, Conv: &c})
+	return g.intern(&Node{Op: "conv", S: coarse, In: []*Node{a, b}, Dims: dims, DT: a.DT, Conv: &c})
 }
 
-// many channels make a product of matrices faster than a convolution on a CPU. GPUs may differ.
+// many channels make a product of matrices faster than a convolution on a CPU.
 const many = 16
 
 // short reports whether product can replace a convolution. It copies a once per entry of the kernel.
@@ -806,7 +811,7 @@ func (c Conv) short(b *Node) bool {
 }
 
 // product is a convolution as one product of matrices, with the entries under the kernel side by side.
-func (g *Graph) product(a, b *Node, c Conv) *Node {
+func (g *Graph) product(a, b *Node, c Conv, coarse string) *Node {
 	k := len(c.Stride)
 	var under []*Node
 	for entry := range size(b.Dims[:k]) {
@@ -819,7 +824,7 @@ func (g *Graph) product(a, b *Node, c Conv) *Node {
 		under = append(under, g.Pad(a, 0, lo, hi, make([]int64, k+2)))
 	}
 	w := g.Reshape(b, []int64{size(b.Dims[:k+1]), b.Dims[k+1]})
-	return g.Dot(g.Concat(under, k+1), w, nil, nil, []int{k + 1}, []int{0}, a.DT)
+	return g.Dot(g.Concat(under, k+1), w, nil, nil, []int{k + 1}, []int{0}, a.DT, coarse)
 }
 
 // ---- indexing ----

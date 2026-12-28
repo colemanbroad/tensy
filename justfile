@@ -32,6 +32,11 @@ ts-test:
 compare:
     {{python}} bench.compare
 
+# Compare functions called through the Python bridge with JAX, inside jit, grad and scan
+[group('test')]
+bridge: install
+    {{python}} bench.bridge
+
 # Compare the Poisson solver with SciPy and the elastic forces with an exact solution
 [group('test')]
 meshes:

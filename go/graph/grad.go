@@ -9,7 +9,12 @@ import (
 // VJP returns the gradient of sum(outs * seeds) for each node in wrt.
 // A nil result means zero.
 func (g *Graph) VJP(outs, seeds, wrt []*Node) []*Node {
-	t := &tape{g: g, active: map[*Node]bool{}, grad: map[*Node]*Node{}, parts: map[*Node][]*Node{}}
+	return g.vjp(outs, seeds, wrt, false)
+}
+
+// vjp also takes whether some values of outs may go unused.
+func (g *Graph) vjp(outs, seeds, wrt []*Node, partial bool) []*Node {
+	t := &tape{g: g, active: map[*Node]bool{}, grad: map[*Node]*Node{}, parts: map[*Node][]*Node{}, partial: map[*Node]bool{}}
 	for _, n := range wrt {
 		t.active[n] = Float(n.DT)
 	}
@@ -18,6 +23,7 @@ func (g *Graph) VJP(outs, seeds, wrt []*Node) []*Node {
 	}
 	for i, n := range outs {
 		t.give(n, seeds[i])
+		t.partial[n] = partial
 	}
 	stop := map[*Node]bool{}
 	for _, n := range wrt {
@@ -26,6 +32,11 @@ func (g *Graph) VJP(outs, seeds, wrt []*Node) []*Node {
 	for _, n := range slices.Backward(t.order) {
 		if stop[n] {
 			continue
+		}
+		if picks(n) || t.partial[n] && n.Op != "dot" && n.Op != "conv" {
+			for _, x := range n.In {
+				t.partial[x] = true
+			}
 		}
 		if n.Op == "while" {
 			if t.parts[n] != nil {
@@ -48,6 +59,19 @@ type tape struct {
 	order  []*Node        // active nodes, inputs first
 	grad   map[*Node]*Node
 	parts  map[*Node][]*Node // gradients of each result of a loop
+	// Some values may go unused. Their gradient is 0, even where the derivative is infinite.
+	partial map[*Node]bool
+}
+
+// picks tells whether n ignores some values of its inputs.
+func picks(n *Node) bool {
+	switch n.Op {
+	case "select", "at", "gather", "slice":
+		return true
+	case "reduce", "window", "scatter":
+		return n.S != "add"
+	}
+	return false
 }
 
 func (t *tape) visit(n *Node) bool {
@@ -99,6 +123,18 @@ func (t *tape) rule(n, d *Node) {
 	div := func(a, b *Node) *Node { return g.Bin("divide", a, b) }
 	neg := func(a *Node) *Node { return g.Un("negate", a) }
 	fill := func(v float64, x *Node) *Node { return g.Fill(v, x.Dims, x.DT) }
+	if t.partial[n] {
+		// 0 times infinity is 0 here.
+		zero := func(op string) func(a, b *Node) *Node {
+			return func(a, b *Node) *Node {
+				if _, constant := b.Value(); constant {
+					return g.Bin(op, a, b)
+				}
+				return g.Select(g.Cmp("EQ", a, fill(0, a)), fill(0, a), g.Bin(op, a, b))
+			}
+		}
+		mul, div = zero("multiply"), zero("divide")
+	}
 	switch n.Op {
 	case "id":
 		t.give(in(0), d)
@@ -266,7 +302,7 @@ func (t *tape) dot(n, d *Node) {
 		if !t.active[x] {
 			return
 		}
-		p := g.Dot(d, y, seq(0, k), batchY, seq(other, len(freeY)), freeY, x.DT)
+		p := g.Dot(d, y, seq(0, k), batchY, seq(other, len(freeY)), freeY, x.DT, n.S)
 		sorted := slices.Sorted(slices.Values(overY)) // the axes of y left over, in y's order
 		order := slices.Concat(batchX, freeX)
 		for _, a := range sorted {
@@ -281,9 +317,9 @@ func (t *tape) dot(n, d *Node) {
 func (t *tape) conv(n, d *Node) {
 	g, c := t.g, n.Conv
 	a, b, k := n.In[0], n.In[1], len(n.Conv.Stride)
-	if c.short(b) && min(b.Dims[k], b.Dims[k+1]) >= many {
+	if !g.GPU && c.short(b) && min(b.Dims[k], b.Dims[k+1]) >= many {
 		x, w := g.Alias(a), g.Alias(b)
-		for i, p := range g.VJP([]*Node{g.product(x, w, *c)}, []*Node{d}, []*Node{x, w}) {
+		for i, p := range g.VJP([]*Node{g.product(x, w, *c, n.S)}, []*Node{d}, []*Node{x, w}) {
 			t.give(n.In[i], p)
 		}
 		return
@@ -300,7 +336,7 @@ func (t *tape) conv(n, d *Node) {
 			hi[i] = wideA + wideB - 1 - wideOut - lo[i]
 		}
 		flipped := g.Transpose(g.Reverse(b, space), append(seq(0, k), k+1, k))
-		t.give(a, g.Convolve(d, flipped, Conv{c.DilA, slices.Clone(lo), slices.Clone(hi), c.Stride, c.DilB}))
+		t.give(a, g.Convolve(d, flipped, Conv{c.DilA, slices.Clone(lo), slices.Clone(hi), c.Stride, c.DilB}, n.S))
 	}
 	if t.active[b] {
 		for i := range k {
@@ -310,7 +346,7 @@ func (t *tape) conv(n, d *Node) {
 		}
 		swap := slices.Concat([]int{k + 1}, seq(1, k), []int{0})
 		kernel := g.Transpose(d, slices.Concat(seq(1, k), []int{0, k + 1}))
-		p := g.Convolve(g.Transpose(a, swap), kernel, Conv{c.DilB, slices.Clone(lo), slices.Clone(hi), c.DilA, c.Stride})
+		p := g.Convolve(g.Transpose(a, swap), kernel, Conv{c.DilB, slices.Clone(lo), slices.Clone(hi), c.DilA, c.Stride}, n.S)
 		t.give(b, g.Transpose(p, slices.Concat(seq(1, k), []int{0, k + 1})))
 	}
 }
@@ -470,7 +506,7 @@ func (t *tape) while(w *Node, d []*Node) {
 		}
 	}
 	split := len(wrt)
-	grads := g.VJP(outs, seeds, append(wrt, outer...))
+	grads := g.vjp(outs, seeds, append(wrt, outer...), t.partial[w])
 
 	// Copy the backward body into a loop that counts down.
 	depth, up := w.Blk.depth, w.Blk
