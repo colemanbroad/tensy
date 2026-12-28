@@ -43,6 +43,11 @@ for callers.
 
 - In `examples/gpt2.tensy`, hover over `z` in `gptattn` to see the inferred
   tensor type, the contracted index `dim` and what the indices mean.
+- In `examples/unet.tensy`, hover over `b` in the signature of `unet` to see
+  which operation needs it, also inside the functions that `unet` calls. Over
+  `b` in the `index` block, you see that for every function of the file. An
+  index that nothing uses is only passed along. Then the function could take one
+  example, and its caller could write `for b.` in front.
 - In `examples/unet.tensy`, try Find References on `wa` in `DConvW`.
   Fields with the same name in other record types have separate identities.
 - Rename an index in a type. The rename follows it into every field,

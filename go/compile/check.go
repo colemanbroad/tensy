@@ -18,10 +18,11 @@ type Report struct {
 	Shown  map[string]string // the signature of each function by its Key
 	Calls  map[syntax.Expr]Inferred
 	Homes  syntax.Homes
+	Uses   map[string]map[string][]Use // of each index of a function, by the function's Key
 }
 
 func newReport(files []*syntax.File) *Report {
-	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Homes: syntax.FindHomes(files)}
+	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files)}
 }
 
 // Inferred holds the indices of a call that leaves them out.

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -139,8 +140,132 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 	default:
 		code, note = s.Name+" : "+typ+f.legend(typ, source, at.File, s.Def.File), fmt.Sprintf("%s of `%s`", s.Kind, s.Owner[strings.LastIndex(s.Owner, " ")+1:])
 	}
-	parts := []string{"```tensy\n" + code + "\n```", meaning, note, comment, f.compiled(s, at, source)}
+	parts := []string{"```tensy\n" + code + "\n```", meaning, note, comment, f.usage(s), f.compiled(s, at, source)}
 	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "\n\n")
+}
+
+// usage says which operations need an index, in a function or, for a letter of an index block, in each function of the file.
+func (f *folder) usage(s site) string {
+	if s.Kind != "index" {
+		return ""
+	}
+	uses, homes := f.report.Uses, f.report.Homes
+	if own, known := uses[s.Owner]; known {
+		if len(own[s.Name]) == 0 {
+			if !slices.ContainsFunc(f.function(s.Owner).Slots(), func(x syntax.Slot) bool { return x.Name == s.Name }) {
+				return ""
+			}
+			return fmt.Sprintf("Only passed along. Every `%s` is computed on its own, in the same way.", s.Name)
+		}
+		out := origins(own[s.Name])
+		if list := summary(own[s.Name], ""); list != "" {
+			out = "Used by\n" + list + "\n" + out
+		}
+		return strings.TrimSpace(out)
+	}
+	out, passed := "", false
+	for _, file := range f.files {
+		for _, fn := range file.Funcs {
+			if key := homes.Key(fn.Name); file.Path == s.Owner && uses[key] != nil {
+				passed = passed || slices.ContainsFunc(fn.Slots(), func(x syntax.Slot) bool { return syntax.Letter(x.Name) == s.Name })
+				here := slices.DeleteFunc(letter(uses[key], s.Name), func(u compile.Use) bool {
+					return slices.ContainsFunc(u.Calls, func(call syntax.Name) bool {
+						// A function of the same file lists its own uses.
+						return f.function(homes.Key(call)).File == s.Owner && len(letter(uses[homes.Key(call)], s.Name)) > 0
+					})
+				})
+				out += summary(here, "`"+fn.ID+"`: ")
+			}
+		}
+	}
+	switch {
+	case out != "":
+		return strings.TrimSpace("Used in\n" + out)
+	case passed:
+		return "Only passed along in this file."
+	}
+	return ""
+}
+
+// Uses that only say where an index comes from or goes to, or what it lines up with.
+var weak = []struct{ sign, text string }{{"by ", "Comes from "}, {"with ", "Lines up with "}, {"← ", "Renamed from "}, {"→ ", "Renamed to "}}
+
+func isWeak(u compile.Use) bool {
+	return slices.ContainsFunc(weak, func(w struct{ sign, text string }) bool { return strings.HasPrefix(u.Text, w.sign) })
+}
+
+// origins writes them as sentences. Next to operations, only the other names of an index are worth showing.
+func origins(uses []compile.Use) string {
+	busy := slices.ContainsFunc(uses, func(u compile.Use) bool { return !isWeak(u) })
+	var out []string
+	for i, w := range weak {
+		var names []string
+		for _, u := range uses {
+			if name, ok := strings.CutPrefix(u.Text, w.sign); ok && !slices.Contains(names, "`"+name+"`") {
+				names = append(names, "`"+name+"`")
+			}
+		}
+		if len(names) > 0 && (i > 1 || !busy) {
+			out = append(out, w.text+strings.Join(names, ", ")+".")
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// letter collects the uses of an index with and without primes, unless they only follow it.
+func letter(uses map[string][]compile.Use, name string) (out []compile.Use) {
+	for _, x := range slices.Sorted(maps.Keys(uses)) {
+		for _, u := range uses[x] {
+			if syntax.Letter(x) == name && !isWeak(u) {
+				out = append(out, u)
+			}
+		}
+	}
+	return out
+}
+
+// summary lists the operations by the function they are in, those closest first.
+func summary(uses []compile.Use, prefix string) string {
+	uses = slices.Clone(uses)
+	slices.SortStableFunc(uses, func(a, b compile.Use) int {
+		return cmp.Or(cmp.Compare(len(a.Calls), len(b.Calls)), cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Col, b.Col))
+	})
+	var where []string
+	texts, through := map[string][]string{}, map[string]string{}
+	for _, u := range uses {
+		if isWeak(u) {
+			continue
+		}
+		in, by := "", []string{}
+		for _, c := range u.Calls {
+			by = append(by, "`"+c.ID+"`")
+		}
+		if n := len(by); n > 0 {
+			in = " in " + by[n-1]
+			if texts[in] == nil && n > 1 {
+				through[in] = ", through " + strings.Join(by[:n-1], " → ")
+			}
+		}
+		text := "`" + u.Text + "`"
+		if name, ok := strings.CutSuffix(u.Text, " as a number"); ok {
+			text = "`" + name + "` as a number"
+		}
+		if texts[in] == nil {
+			where = append(where, in)
+		}
+		if !slices.Contains(texts[in], text) {
+			texts[in] = append(texts[in], text)
+		}
+	}
+	out := ""
+	for i, in := range where {
+		if i == 5 {
+			out += fmt.Sprintf("- %s%d more functions\n", prefix, len(where)-i)
+			break
+		}
+		out += "- " + prefix + strings.Join(texts[in], ", ") + in + through[in] + "\n"
+	}
+	return out
 }
 
 func (t *table) function(key string) *syntax.Func {

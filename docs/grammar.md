@@ -44,7 +44,8 @@ file. Functions and types can be used from every file that is compiled with it.
 
 Short names need an explanation. An `index` block gives one for each letter of a
 file. An editor shows it when you hover over the letter, or over a function or
-array that uses it.
+array that uses it. It also says which operations use the index, even inside the
+functions that are called, or that the index is only passed along.
 
 ```tensy
 index

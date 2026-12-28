@@ -149,7 +149,8 @@ class Source:
             return None
         _, code, rest = re.split(r"```\w*\n?", found["contents"]["value"], maxsplit=2)
         assert code.strip(), f"{self.name}:{row + 1}: {self.rows[row]!r} has a name without a type"
-        rest = "\n".join(" ".join(p.split()) for p in rest.replace("`", "").split("\n\n") if p.strip())
+        rest = re.sub(r"\n+- ", "\n\n• ", rest.replace("`", ""))
+        rest = "\n".join(" ".join(p.split()) for p in rest.split("\n\n") if p.strip())
         place = self.editor.ask("textDocument/definition", self.path, row, column)
         return re.sub(r"\bma\d\d\b", "main", code.strip()), rest, place
 

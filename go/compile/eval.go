@@ -27,6 +27,7 @@ type scope struct {
 	reduced []string      // indices of enclosing reductions, which may pair up freely
 	path    []string      // the functions and variables that led here, as in f/y/g
 	calls   []syntax.Name // the functions among them, each where it was called
+	trail   *trail
 	mode    precision.Mode
 }
 
@@ -196,6 +197,7 @@ func (s *scope) value(e syntax.Expr) *Val {
 	case *syntax.Name:
 		return s.name(e)
 	case *syntax.Len:
+		s.used(e.Pos, "|"+e.Index+"|", s.expand([]string{e.Index})...)
 		out := &Val{Node: s.g.Int(s.size(e.Pos, e.Index)), from: number(1)}
 		for _, a := range s.expand([]string{e.Index}) {
 			out.from = build("*", out.from, s.sample.formula(s.size(e.Pos, a)))
@@ -237,12 +239,16 @@ func (s *scope) value(e syntax.Expr) *Val {
 
 func (s *scope) name(e *syntax.Name) *Val {
 	if c := s.coords[e.ID]; c != nil && s.vars[e.ID] == nil {
+		s.used(e.Pos, e.ID+" as a number", e.ID)
 		if c.at != nil {
 			return &Val{Node: c.at}
 		}
 		return &Val{Node: s.g.Iota(s.size(e.Pos, e.ID)), Axes: []string{c.axis}}
 	}
 	if v := s.vars[e.ID]; v != nil {
+		if s.trail != nil && s.file(s.fn.File).vars[e.ID] == v {
+			s.used(e.Pos, e.ID, v.outer()...) // a constant can differ from position to position
+		}
 		return s.select_(v)
 	}
 	switch e.ID {
@@ -317,6 +323,13 @@ func (s *scope) field(e *syntax.Field) *Val {
 	i := slices.Index(v.Keys, e.Name)
 	if i < 0 {
 		s.fail(e.Pos, "%s has no field '%s'. It has %s", v.Rec, e.Name, strings.Join(v.Keys, ", "))
+	}
+	for _, x := range v.Items[i].leaves() {
+		for _, a := range x.Axes {
+			if hidden(a) && !hidden(a[1:]) {
+				s.used(e.Pos, "with "+source(e), a[1:])
+			}
+		}
 	}
 	return s.select_(s.reveal(e.Pos, v.Items[i]))
 }
@@ -544,6 +557,7 @@ func (s *scope) builtin(fn string, v *Val) *Val {
 
 // array is [i d: [a, b], [c, e]]. The items combine like operands, and the new indices lead.
 func (s *scope) array(e *syntax.Array) *Val {
+	s.used(e.Pos, "["+strings.Join(e.Over, " ")+": …]", e.Over...)
 	var items []*Val
 	for _, x := range e.Items {
 		v := s.eval(x)
@@ -613,6 +627,11 @@ func (s *scope) stack(e *syntax.Array, items []*Val) *Val {
 // product is x *d y.
 func (s *scope) product(e *syntax.Contract) *Val {
 	over := s.expand(e.Over)
+	text := "*" + e.Over[0]
+	if len(e.Over) > 1 {
+		text = "*{" + strings.Join(e.Over, " ") + "}"
+	}
+	s.used(e.Pos, text, over...)
 	in := s.without(over)
 	a, b := in.eval(e.L), in.eval(e.R)
 	if a.Node == nil && a.Rec == "" || b.Node == nil && b.Rec == "" {
@@ -830,6 +849,7 @@ func (s *scope) store(v *Val) *Val {
 // leaves index i on the values in its body, so sum{i} f(x) can pass all of x.
 func (s *scope) reduction(e *syntax.Reduce) *Val {
 	axes := s.expand(e.Over)
+	s.used(e.Pos, e.Op+"{"+strings.Join(e.Over, " ")+"}", axes...)
 	in := s.child()
 	in.reduced = append(slices.Clone(s.reduced), axes...)
 	for i, a := range axes {
@@ -968,6 +988,7 @@ func (s *scope) gather(e *syntax.Gather) *Val {
 		if slices.Contains(targets[:i], it.Index) {
 			s.fail(it.Pos, "index '%s' is selected twice", it.Index)
 		}
+		s.used(it.Pos, "["+it.Index+"=…]", it.Index)
 		targets[i], at[i] = it.Index, s.eval(it.X)
 		v := at[i]
 		if v.Node == nil || v.Node.DT != "i64" {
@@ -1071,6 +1092,21 @@ func (s *scope) swap(e *syntax.Rename) *Val {
 		s.ordered(it.Pos, from[len(from)-1])
 		s.ordered(it.Pos, to[len(to)-1])
 		gone = append(gone, from[len(from)-1]...)
+		if len(it.Old) == 1 && len(it.New) == 1 {
+			for i, a := range from[len(from)-1] {
+				if new := to[len(to)-1]; i < len(new) {
+					s.rename(it.Pos, a, new[i])
+				}
+			}
+		} else {
+			group := func(over []string) string {
+				if len(over) == 1 {
+					return over[0]
+				}
+				return "(" + strings.Join(over, " ") + ")"
+			}
+			s.used(it.Pos, "{"+group(it.Old)+" → "+group(it.New)+"}", slices.Concat(from[len(from)-1], to[len(to)-1])...)
+		}
 	}
 	v := s.without(gone).eval(e.X)
 	for i, it := range e.Items {

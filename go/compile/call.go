@@ -186,6 +186,9 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		groups: map[string][]string{}, coords: map[string]*coord{},
 		path: append(slices.Clone(s.path), f.ID), calls: append(slices.Clone(s.calls), syntax.Name{Pos: e.Pos, ID: f.ID})}
 	in.mode = s.prec.At(in.path, s.mode)
+	if s.trail != nil {
+		in.trail = s.follow()
+	}
 
 	// Match the caller's indices with the parameter's.
 	slots := f.Slots()
@@ -261,6 +264,19 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 				extra = append(extra, a)
 			}
 		}
+		if s.trail != nil {
+			for a, local := range to {
+				include(in.trail.outside, local, a)
+			}
+			// A record hides indices that the function sees once it reads a field.
+			for _, x := range v.leaves() {
+				for _, a := range x.Axes {
+					if hidden(a) {
+						include(in.trail.outside, plain(a), plain(a))
+					}
+				}
+			}
+		}
 		extras = append(extras, extra)
 		in.mode = s.prec.At(append(in.path, p.ID), in.mode)
 		v = v.rename(to)
@@ -316,6 +332,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	}
 
 	v := s.body(e, in)
+	s.leave(in.trail)
 	seen := map[string]string{}
 	v = v.each(func(x *Val) *Val {
 		clear(seen)
@@ -331,6 +348,15 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 			}
 			seen[b] = a
 			out.Axes[i] = b
+			if s.trail != nil && !hidden(a) && !bound(a) {
+				outside := in.trail.callers(a)
+				for _, outer := range outside {
+					s.rename(e.Pos, outer, b)
+				}
+				if len(outside) == 0 {
+					s.used(e.Pos, "by "+f.ID, b)
+				}
+			}
 		}
 		if b, ok := back[x.Index]; ok {
 			out.Index = b
@@ -404,6 +430,7 @@ func (s *scope) result(f *syntax.Func, v *Val) *Val {
 
 func (s *scope) loop(e *syntax.Loop) *Val {
 	n := s.size(e.Pos, e.Over)
+	s.used(e.Pos, map[bool]string{true: "scan ", false: "fold "}[e.Scan]+e.Over, e.Over)
 	state := make([]*Val, len(e.Vars))
 	modes := make([]precision.Mode, len(e.Vars))
 	for i, x := range e.Init {

@@ -532,6 +532,9 @@ scores.tensy:3:16: 'x' of softmax needs index 'd', but this is [i]float
 
 You get the same messages [in your editor](tree-sitter-tensy/README.md),
 along with the shape of any variable and the meaning of any index you hover over.
+It also says what an index is for. Hover over `b` in the signature of
+[`unet`](examples/unet.tensy), and you see that only batch norm needs it: `mean{i}`
+in `znorm`, through `unet_level` → `dconv` → `bnrelu`.
 
 The checker also works out which sizes a function takes and returns. Here are
 three of the lines it prints for U-Net and the standard library.

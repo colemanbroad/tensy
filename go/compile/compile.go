@@ -281,6 +281,9 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 	if f.ID != "" {
 		s.path, s.calls = []string{f.ID}, []syntax.Name{f.Name}
 	}
+	if s.trail = c.follow(); s.trail != nil {
+		c.report.Uses[c.homes.Key(f.Name)] = s.trail.uses
+	}
 	for k, v := range file.vars {
 		s.vars[k] = v
 	}
