@@ -163,16 +163,25 @@ func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, posi
 				s.fail(at, "%s should hold positions along '%s', but this is %s", what, plain(position), v)
 			}
 			out.Index = position
-			n := int64(math.MaxInt64) // unknown
-			if own, ok := s.sizes[position]; ok {
-				n = own
-			} else if all := s.inner[position]; len(all) == 1 {
-				n = all[0]
+			n, ok := s.span(position)
+			if !ok {
+				n = math.MaxInt64
 			}
 			s.reach(at, v.Node, position, n)
 		}
 	}
 	return &out
+}
+
+// span is the length of the index that some positions belong to, if there is only one.
+func (s *scope) span(index string) (int64, bool) {
+	if n, ok := s.sizes[index]; ok {
+		return n, true
+	}
+	if all := s.inner[index]; len(all) == 1 {
+		return all[0], true
+	}
+	return 0, false
 }
 
 // apply evaluates a function body with its own names for the caller's indices.
@@ -223,6 +232,17 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 				in.groups[slot.Name] = append(in.groups[slot.Name], name)
 			}
 			listed[a], back[name] = slot.Name, a
+		}
+	}
+	// If no parameter has index i itself, &i takes the index that the caller's positions belong to.
+	for i, p := range f.Params {
+		to, ok := strings.CutPrefix(typeElem(p.Type), "&")
+		if n, known := s.span(args[i].Index); ok && known && parts[to] == nil {
+			parts[to], back[to] = []string{args[i].Index}, args[i].Index
+			if own, ok := in.sizes[to]; ok && own != n && !s.unify(own, n) {
+				s.clash(e.Args[i].At(), to, own, n)
+			}
+			in.inner[to] = []int64{n}
 		}
 	}
 	var extras [][]string

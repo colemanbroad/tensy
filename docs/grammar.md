@@ -212,6 +212,18 @@ select along any index. So is the result of arithmetic on a position, but
 lookup(table[word dim], text : [t]&word) = table[word=text]
 ```
 
+An index can also occur only as `&i`. Then it is the one that the caller's positions
+belong to, with its name and length. Below, `votes(labels)` has the index `class`.
+
+```tensy
+count(x : [n]&i) → [i] = for i: sum{n} (x == i)
+
+votes(label : [n]&class) → [class] = count(label) / |n|
+```
+
+Plain integers belong to no index. So if you pass those, `count` gets the length of
+`i` from the caller only if that has an `i` of its own.
+
 ## Functions
 
 A call matches indices by name. Other names are fine too, if the arguments
@@ -538,7 +550,8 @@ constant  = length | assign
 param     = NAME [shape | ":" type]
 type      = shape [elem] | elem
 shape     = "[" (NAME | "(" NAME ")" | "...")* "]"
-elem      = "float" | "int" | "bool" | "&" NAME | NAME
+elem      = "float" | "int" | "bool" | "&" NAME | path
+path      = [NAME "."] NAME                    # muon.adam is the adam of another file
 
 body      = NEWLINE INDENT statement* values NEWLINE DEDENT
 statement = "assert" expr NEWLINE | length | assign
@@ -551,17 +564,19 @@ or, and, not, compare, sum, product            # as in Python, loosest first
 product   = unary (("*" | "/" | "//" | "%" | contract) unary)*
 contract  = "*" NAME | "*{" NAME+ "}"          # a space before, none after the star
 unary     = "-" unary | REDUCTION "{" NAME+ "}" product | postfix ["^" unary]
-postfix   = primary ("." NAME | "[" (NAME "=" expr)+ "]" | "{" names+ "→" names+ "}")*
+postfix   = primary ("." NAME | "[" (NAME "=" expr)+ "]" | "{" (names | slice)+ "→" names+ "}")*
+slice     = NAME "[" [expr] ":" [expr] "]"
 primary   = NUMBER | NAME | "|" NAME "|" | "(" values ")" | array | call | loop
 array     = "[" NAME+ ":" items "]"
 items     = item ("," item)* [","]
 item      = expr | "[" items "]"               # as many levels of brackets as there are names
-call      = NAME ["{" names* ["→" names*] "}"] "(" [arg ("," arg)*] ")"
-          | ("grad" | "value_and_grad") "{" NAME "}" "(" NAME ")" "(" [arg ("," arg)*] ")"
+call      = path ["{" names* ["→" names*] "}"] "(" [arg ("," arg)*] ")"
+          | ("grad" | "value_and_grad") "{" NAME "}" "(" path ")" "(" [arg ("," arg)*] ")"
 arg       = [NAME "="] expr                    # names are for the fields of a record
 names     = NAME | "(" NAME+ ")"
-loop      = "for" NAME+ "." (expr | body)
-          | ("fold" | "scan") NAME "with" NAME "=" expr ("," NAME "=" expr)* body
+loop      = "for" bounds ":" (expr | body)
+          | ("fold" | "scan") NAME ["<" sum] "with" NAME "=" expr ("," NAME "=" expr)* ":" (expr | body)
+bounds    = NAME+ ["<" sum ["," bounds]]       # the length belongs to the name in front
 ```
 
 A name starts with a letter and can end in primes, as in `p'`. Comments start

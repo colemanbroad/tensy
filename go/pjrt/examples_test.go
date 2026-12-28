@@ -252,6 +252,9 @@ var examples = []example{
 	{files: "mandel", fn: "mandelbrot"},
 	{files: "components", fn: "components", dims: "z=2 h=3 w=4", static: "steps=8"},
 	{files: "components", fn: "components2d", dims: "h=3 w=4", static: "steps=8"},
+	{files: "emevals", fn: "main"},
+	{files: "emevals", fn: "traced", grad: "place", dims: "v=8 e=7 k=3 t=3 s=4", given: map[string][]float64{"neuron": {1, 1, 1, 1, 2, 2, 2, 2}, "seg": {1, 1, 1, 2, 3, 3, 0, 3}, "a": {0, 1, 2, 4, 5, 6, 4}},
+		extra: "traced(place[v k], neuron : [v]&t, seg : [v]&s, a : [e]&v)\n    |t| = 3\n    |s| = 4\n    emevals.erl(emevals.overlap(neuron, seg, for v: 1), neuron, seg, place, a, a + 1, 0).nerl\n"},
 	{files: "patches", fn: "correlate_loss", grad: "kern", dims: "h=5 w=6 u=3 v=3"},
 	{files: "patches", fn: "pooled", grad: "x", dims: "h=5 w=6 u=3 v=2 u'=3 v'=5",
 		extra: "pooled(x[h w], kern[u v], wide[u' v']) = (sum{h w} (patches.local_max2d(x, 3, 3)^2 + patches.bandpass(x, kern, wide)^2)) + sum{h' w'} patches.strided2d(x, kern, 2)^2\n"},
@@ -313,6 +316,50 @@ forms(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k],
 		if !near(got[i], want[i]) {
 			t.Errorf("%s gives %v\nwant %v", name, got[i], want[i])
 		}
+	}
+}
+
+// Scores worked out by hand for two objects of four voxels, or two neurons of four nodes in a line.
+func TestSegmentationScores(t *testing.T) {
+	files := load(t, "emevals", `
+scores(truth : [p]&t, pred : [p]&s, spare)
+    |t| = 3
+    |s| = 4
+    n = emevals.overlap(truth, pred, for p: 1)
+    wrong = emevals.errors(n, spare)
+    split, merge = emevals.voi(n)
+    rand  = emevals.rand_error(n)
+    match = emevals.pq(n)
+    trace = emevals.erl(n, truth, pred, for p k < 1: p, [e: 2, 3, 4, 6, 7, 8], [e: 3, 4, 5, 7, 8, 9], spare)
+    [m: wrong.false_splits, wrong.false_merges, split, merge, rand, match.pq, match.sq, match.rq, trace.erl, trace.nerl, trace.splits, trace.mergers]
+
+classes(truth : [p]&t, pred : [p]&s)
+    |t| = 3
+    |s| = 3
+    c = emevals.semantic(emevals.overlap(truth, pred, for p: 1))
+    [m: c.iou, c.dice, c.accuracy]
+`)
+	o := compile.Options{Float: "f64", Dims: parseDims(t, "p=10")}
+	scores, classes := compiled(t, files, "scores", o), compiled(t, files, "classes", o)
+	truth := []float64{0, 0, 1, 1, 1, 1, 2, 2, 2, 2}
+	for _, c := range []struct {
+		name  string
+		pred  []float64
+		spare float64
+		want  []float64
+	}{
+		{"perfect", truth, 0, []float64{0, 0, 0, 0, 0, 1, 1, 1, 3, 1, 0, 0}},
+		{"a cut", []float64{0, 0, 1, 1, 3, 3, 2, 2, 2, 2}, 0, []float64{1, 0, 0.5, 0, 1. / 7, 0.4, 1, 0.4, 11. / 6, 11. / 18, 1, 0}},
+		{"a merger", []float64{0, 0, 1, 1, 1, 1, 1, 1, 1, 1}, 0, []float64{0, 1, 0, 1, 1. / 3, 0, 0, 0, 0, 0, 0, 2}},
+		{"a merger of two nodes", []float64{0, 0, 2, 2, 1, 1, 2, 2, 2, 2}, 2, []float64{0, 0, 0.5, 0.75*math.Log2(3) - 0.5, 1. / 3, 1. / 3, 4. / 6, 0.5, 11. / 6, 11. / 18, 1, 0}},
+	} {
+		if got := run(t, scores, map[string][]float64{"truth": truth, "pred": c.pred, "spare": {c.spare}})[0]; !near(got, c.want) {
+			t.Errorf("%s gives %v\nwant %v", c.name, got, c.want)
+		}
+	}
+	got := run(t, classes, map[string][]float64{"truth": truth, "pred": {0, 0, 1, 1, 2, 2, 2, 2, 2, 2}})[0]
+	if want := []float64{(1 + 1./2 + 4./6) / 3, (1 + 4./6 + 8./10) / 3, 0.8}; !near(got, want) {
+		t.Errorf("classes give %v\nwant %v", got, want)
 	}
 }
 

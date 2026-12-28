@@ -1,0 +1,156 @@
+# Scores a segmentation or a neuron tracing: false splits and merges, VOI, adapted
+# Rand error, panoptic quality, IoU and expected run length. `tensy run emevals.tensy`
+# shows what they make of thin outlines, a false split and a false merge.
+#
+# Ids count from 0, which is background. Most scores need only a table with the
+# number of voxels that object t shares with segment s.
+
+index
+    p    # voxel, or anything else with a true and a predicted id
+    t    # true object, class or neuron
+    s    # predicted segment or class
+    o    # true object, without the background
+    q    # pair of an object and a segment
+    v    # node of a skeleton
+    e    # edge of a skeleton, from node a to node b
+    k    # spatial coordinate
+    h w  # row and column of the picture
+    i    # neurite of the picture
+    m    # step along a neurite
+    x    # column of all three pictures
+    c    # mistake: thin outlines, a false split, a false merge
+
+# 0 if there is nothing to score.
+ratio(x, y) = x / y if y > 0 else 0
+
+# Adds up x where object t meets segment s. With x = 1 this counts their shared
+# voxels, and x = 0 leaves out a voxel. Compiles to one scatter over p.
+overlap(truth : [(p)]&t, pred : [(p)]&s, x[(p)]) → [t s]
+    |q|  = |t| * |s|
+    pair = truth * |s| + pred
+    (for q: sum{p} x * (pair == q)){q → (t s)}
+
+# ---- objects ----
+
+type Errors
+    false_splits false_merges : int
+
+# An object in 3 segments has 2 false splits, and a segment with 3 objects has 2 false
+# merges. Overlaps of up to `spare` voxels don't count, and neither does background.
+errors(n : [t s]int, spare) → Errors
+    meet   = for t s: t > 0 and s > 0 and n > spare
+    pieces = sum{s} meet
+    inside = sum{t} meet
+    Errors(
+        false_splits = sum{t} (pieces - 1 if pieces > 1 else 0),
+        false_merges = sum{s} (inside - 1 if inside > 1 else 0)
+    )
+
+# Variation of information in bits. `split` says how uncertain the segment of a
+# voxel is once you know its object, so false splits raise it. False merges raise `merge`.
+voi(n : [t s]int)
+    m     = n{t[1:] → o}
+    split = sum{o s} (m * log((sum{s} m) / m) if m > 0 else 0)
+    merge = sum{o s} (m * log((sum{o} m) / m) if m > 0 else 0)
+    bits  = log(2) * sum{o s} m
+    ratio(split, bits), ratio(merge, bits)
+
+# Adapted Rand error (SNEMI3D): 1 - F-score for finding the pairs of voxels in one object.
+rand_error(n : [t s]int)
+    m = n{t[1:] → o}
+    1 - ratio(2 * sum{o s} m^2, (sum{o} (sum{s} m)^2) + sum{s} (sum{o} m)^2)
+
+type Matches
+    pq sq rq : float
+
+# Panoptic quality (Kirillov et al.) is sq * rq. A segment matches an object if
+# their IoU is above 0.5. sq is the mean IoU of the matches, and rq their F-score.
+pq(n : [t s]int) → Matches
+    real  = sum{s} n
+    found = sum{t} n
+    iou   = for t s: ratio(n, real + found - n)
+    match = for t s: t > 0 and s > 0 and iou > 0.5
+    hits  = sum{t s} match
+    count = (sum{t} for t: t > 0 and real > 0) + sum{s} for s: s > 0 and found > 0
+    sq    = ratio(sum{t s} iou * match, hits)
+    rq    = ratio(2 * hits, count)
+    Matches(pq=sq * rq, sq=sq, rq=rq)
+
+# ---- classes ----
+
+type Classes
+    iou dice accuracy : float
+
+# Mean IoU and Dice of the classes that occur, and the share of correct voxels.
+semantic(n : [t s]int) → Classes
+    assert |t| == |s|
+    real  = sum{s} n
+    found = sum{t} n
+    hit   = for t: n[s=t]
+    both  = for t: real + found[s=t]
+    seen  = real > 0
+    iou   = ratio(sum{t} seen * ratio(hit, both - hit), sum{t} seen)
+    dice  = ratio(sum{t} seen * ratio(2 * hit, both), sum{t} seen)
+    Classes(iou=iou, dice=dice, accuracy=ratio(sum{t} hit, sum{t} real))
+
+# ---- skeletons ----
+
+type Tracing
+    erl nerl       : float  # nerl is 1 for a perfect segmentation
+    splits mergers : int    # edges between two segments, and neurons in each shared segment
+
+# Expected run length (Januszewski et al.): how far you get along a neuron, on
+# average, before an error. An edge counts if both of its nodes are in one segment that
+# belongs to no other neuron. Neurons with up to `spare` nodes in a segment don't merge it.
+# n = overlap(neuron, seg, for v: 1) counts nodes. voi(n) and errors(n, spare) score those too.
+erl(n : [t s]int, neuron : [v]&t, seg : [v]&s, place[v k], a : [e]&v, b : [e]&v, spare) → Tracing
+    inside  = n > spare
+    shared  = (sum{t} inside) > 1
+    merger  = inside and shared
+    wrong   = for t s: shared and any{s} merger
+    length  = sqrt(sum{k} (place[v=a] - place[v=b])^2)
+    here    = seg[v=a]
+    there   = seg[v=b]
+    owner   = neuron[v=a]
+    good    = here == there and here > 0 and not wrong[t=owner s=here]
+    run     = overlap(owner, here, length * good)
+    full    = for t: sum{e} length * (owner == t)
+    squares = sum{t s} run^2
+    Tracing(
+        erl     = ratio(squares, sum{e} length),
+        nerl    = ratio(squares, sum{t} full^2),
+        splits  = sum{e} (here ≠ there and here > 0 and there > 0),
+        mergers = sum{t s} for t s: merger and s > 0
+    )
+
+# ---- four neurites with three mistakes ----
+
+main()
+    |h|   = 40
+    |w|   = 60
+    |m|   = 12
+    line  = for i < 4, w: 10 * i + 5 + 2 * sin(w / 6)
+    dist  = for i h w: abs(h - line)
+    id    = 1 + argmin{i} dist
+    truth = id if min{i} dist < 4 else 0
+    thin  = id if min{i} dist < 2 else 0
+    cut   = for h w: 5 if truth == 2 and w ≥ 30 else truth
+    fused = 2 if truth == 3 else truth
+    pred  = for h w: [c: thin, cut, fused]
+
+    # Trace each neurite with a node in every fifth column.
+    neuron = (for i m: i + 1){(i m) → v}
+    place  = (for i m: [k: line[w=5 * m], 5 * m]){(i m) → v}
+    a      = (for i r < |m| - 1: i * |m| + r){(i r) → e}
+    seg    = for v: pred[h=round(place[k=0]) w=round(place[k=1])]
+
+    |t|          = 5
+    |s|          = 6
+    n            = for c: overlap(truth, pred, for h w: 1)
+    wrong        = for c: errors(n, 0)
+    split, merge = for c: voi(n)
+    rand         = for c: rand_error(n)
+    match        = for c: pq(n)
+    trace        = for c: erl(overlap(neuron, seg, for v: 1), neuron, seg, place, a, a + 1, 0)
+    picture      = (for h c w: pred){(c w) → x}
+    picture, wrong, split, merge, rand, match, trace

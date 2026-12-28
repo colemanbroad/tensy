@@ -297,12 +297,21 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 		s.bindParam(p, s.input(p))
 		s.mode = saved
 	}
-	// An index that only the result has gets its length from the caller.
+	// An index that only the result or a type &i has gets its length from the caller.
+	var open []string
+	for _, p := range f.Params {
+		if i, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok {
+			open = append(open, i)
+		}
+	}
 	if f.Result != nil {
 		for _, slot := range f.Result.Slots {
-			if n := s.length(f.Result.Pos, "", "", slot.Name); n >= 0 && s.sizes[slot.Name] == 0 && s.groups[slot.Name] == nil {
-				s.inner[slot.Name] = []int64{n}
-			}
+			open = append(open, slot.Name)
+		}
+	}
+	for _, i := range open {
+		if n := s.length(f.Pos, "", "", i); n >= 0 && s.sizes[i] == 0 && s.groups[i] == nil {
+			s.inner[i] = []int64{n}
 		}
 	}
 	v := s.result(f, s.block(f.Body))

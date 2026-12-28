@@ -67,7 +67,7 @@ HOME = ["The bug you've already written", "Where to next"]  # sections of the RE
 EXAMPLES = {
     "Language and sequences": dict(gpt2="GPT-2", moe="Mixture of experts", attention="Four kinds of attention", csa="Compressed sparse attention", sequences="Padded sequences"),
     "Images and volumes": dict(unet="U-Net", unetr="UNETR", vit3d="3D vision transformer", patches="Sliding windows", components="Connected regions",
-                               lsd="Local shape descriptors", radiance="Splats and radiance fields"),
+                               lsd="Local shape descriptors", emevals="Scores for segmentations", radiance="Splats and radiance fields"),
     "Generating and representing": dict(flow="Flow matching", diffusion="Diffusion", vae="Variational autoencoder", mae="Masked autoencoder", lejepa="LeJEPA",
                                         jem="JEM", jem2="JEM, sharing encoder streams", jem_train="A JEM training step"),
     "Training and fitting": dict(spiral="Two spirals", sweep="Eight learning rates", muon="Muon and NorMuon", dqn="Deep Q-learning", gmm="Gaussian mixtures"),

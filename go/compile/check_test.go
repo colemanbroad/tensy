@@ -121,6 +121,7 @@ func TestRejects(t *testing.T) {
 		{"f(x[p])\n    |q| = |p| - |p| - 1\n    for q: 1.0", "2", "always negative"},
 		{"f(at : [p]&n, y[q]) = y[q=max{p} at]", "1", "not 'q'"},
 		{"f(a : [p]&n, b : [p]&m) = a if a > b else b", "1", "mixes positions along 'n' and 'm'"},
+		{"same(a : [p]&i, b : [p]&i) = sum{p} (a == b)\nf(a : [p]&n, b : [p]&m) = same(a, b)", "2", "'b' should hold positions along 'n', but this is [p]&m"},
 		{"f(a : [p]&n, b[m])\n    best = fold p with best = 0:\n        a if a > best else best\n    b[m=best]", "4", "not 'm'"},
 		{"f(x[p], a[...]) = x * a", "1", "write `for p:` in front"},
 		{"f(x[p])\n    assert x > 0\n    x", "2", "depends on data"},
@@ -193,6 +194,9 @@ func TestAccepts(t *testing.T) {
 		"f(x[p], from : int, to : int) = x{p[from:to] → q}",
 		"f(x : [b]Lev) = [i: x, 2 * x].data[i=0]",
 		"best(x[p ...]) = argmax{p} x\nf(x[p], y[q]) = y[q=best{q}(y)]",
+		"count(x : [p]&i) → [i] = for i: sum{p} (x == i)\nf(at : [q]&k, y[k]) = count(at) * y",
+		"last(x : [...]&i) = |i| - 1 - x\nf(at : [q]&k, y[k]) = y[k=last(at)]",
+		"pairs(a : [p]&i, b : [p]&j) → [i j] = for i j: sum{p} (a == i) * (b == j)\nf(at : [q]&k) → [k k'] = pairs{→ k k'}(at, at)",
 	} {
 		if errs := Check([]*syntax.File{syntax.Parse(syntax.Library, helpers), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
 			t.Errorf("%s\n  %s", src, errs[0])
@@ -414,6 +418,7 @@ func TestRejectsLengths(t *testing.T) {
 		{"f(x[p], y[q]) = x[p=|q|] + sum{q} y", map[string]int64{"p": 2, "q": 3}, "position 3 is outside index 'p' of length 2"},
 		{"f(x[p]) = x[p=0]", map[string]int64{"p": 0}, "index 'p' is empty"},
 		{"f(x[p], at : &p) = x[p=at]", map[string]int64{"p": 0}, "index 'p' is empty"},
+		{"half(at : [q]&i)\n    assert |i| % 2 == 0\n    at // 2\nf(at : [p]&k) = half(at)", map[string]int64{"p": 2, "k": 5}, "in half, this assertion fails: 1 is not 0"},
 	} {
 		files := []*syntax.File{syntax.Parse("a", c.src+"\n")}
 		if errs := Check(files).Errors; len(errs) > 0 {
