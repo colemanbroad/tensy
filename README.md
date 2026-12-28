@@ -684,6 +684,7 @@ prebuilt downloads yet. It's ready for you to play with and argue about, under t
   [DQN](examples/dqn.tensy).
 - **Read something newer**, like [Muon](examples/muon.tensy), which trains the spiral
   network in half of Adam's steps, [DeepSeek's sparse attention](examples/csa.tensy),
-  [Gated DeltaNet-2](examples/delta.tensy) or [LeJEPA](examples/lejepa.tensy).
+  [linear attention, Mamba and Gated DeltaNet-2](examples/attention.tensy) in one file, or
+  [LeJEPA](examples/lejepa.tensy).
 - **[Tell us what confused you](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md)**,
   or what you wanted to write and couldn't.

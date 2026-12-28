@@ -1,0 +1,83 @@
+# Four ways for a token to look back. Each compares its query with the keys of earlier
+# tokens and returns their values. Softmax attention keeps every key and value. The
+# others keep one memory of fixed size, and differ in how a token changes it.
+# Written from the papers:
+#   softmax  Vaswani et al. 2017,        https://arxiv.org/abs/1706.03762
+#   linear   Katharopoulos et al. 2020,  https://arxiv.org/abs/2006.16236
+#   mamba    Gu and Dao 2023,            https://arxiv.org/abs/2312.00752
+#   delta2   Hatamizadeh et al. 2026,    https://arxiv.org/abs/2605.22791
+# The layers around them are left out: the weights that make queries, keys, values
+# and gates from a token, and the short convolutions of mamba and delta2.
+# Uses attn_masked of stdlib.tensy and uniform of flow.tensy.
+# Watch who reads what with `tensy run attention.tensy`.
+
+index
+    t   : Position  # token
+    k   : Channel   # feature of queries and keys, a row of the memory
+    v   : Channel   # feature of the values, a column of the memory
+    rgb             # red, green and blue
+
+# Keeps every token and weighs them all again for each query.
+softmax_attention(q[t k ...], key[t k ...], value[t v ...]) → [t v ...]
+    |t'| = |t|
+    past = for t t'. t' ≤ t
+    attn_masked(q, key{t → t'}, value{t → t'}, past)
+
+# Adds every token to the memory and forgets nothing. The features are positive, so
+# that dividing by their total gives an average.
+linear_attention(q[t k ...], key[t k ...], value[t v ...]) → [t v ...]
+    ask  = elu(q) + 1
+    mark = elu(key) + 1
+    memory, total, read = scan t with memory = 0, total = 0, read = 0
+        memory' = for k v. memory + mark * value
+        total'  = total + mark
+        memory', total', ask *k memory' / (ask *k total')
+    read
+
+elu(x[...]) = x if x > 0 else exp(x) - 1
+
+# Lets each entry of the memory fade at its own rate. A token chooses its step, the time
+# that passes for a feature: a long one stores more of the token and fades the past.
+# The paper calls the arguments C, B, x, Δ and -A. As in the authors' code, key * step
+# stands for the exact key * (1 - exp(-step * rate)) / rate.
+mamba(q[t k ...], key[t k ...], value[t v ...], step[t v ...], rate[k v ...]) → [t v ...]
+    memory, read = scan t with memory = 0, read = 0
+        memory' = for k v. exp(-step * rate) * memory + key * step * value
+        memory', q *k memory'
+    read
+
+# Replaces what the memory holds for a key. Queries and keys have length 1. Gates between
+# 0 and 1 choose the key features to keep and to erase, and the value features to write.
+# The paper calls the gates α, b and w.
+delta2(q[t k ...], key[t k ...], value[t v ...], keep[t k ...], erase[t k ...], write[t v ...]) → [t v ...]
+    memory, read = scan t with memory = 0, read = 0
+        kept    = keep * memory
+        old     = (erase * key) *k kept
+        memory' = for k v. kept + key * (write * value - old)
+        memory', q *k memory'
+    read
+
+# A text that changes its topic every few tokens. The key of a token is its topic, and
+# its value has a 1 in a place of its own, so row t shows how much token t reads of
+# each token before it. Softmax reads its whole topic and linear attention blurs the
+# topics. Mamba forgets with time, delta2 only when a topic returns: orange erases
+# nothing, blue a quarter of what is there, and green all of it.
+main()
+    |t|   = 48
+    |v|   = |t|
+    |k|   = 3
+    topic = for t. floor(3 * uniform(t // 3 + 90))
+    key   = for t k. 1.0 if topic == k else 0
+    value = for t v. 1.0 if t == v else 0
+    erase = for t. [k: 0, 0.25, 1]
+
+    softmax = shade(softmax_attention(8 * key, key, value), key)
+    linear  = shade(linear_attention(key, key, value), key)
+    mamba   = shade(mamba(key, key, value, for t v. 1.0, for k v. 0.1), key)
+    delta2  = shade(delta2(key, key, value, for t k. 1.0, erase, for t v. 1.0), key)
+    softmax, linear, mamba, delta2
+
+# Colors what token t reads by the topic of the token that it reads.
+shade(read[t v], key[t k]) → [t v rgb]
+    color = [k rgb: [1, 0.5, 0], [0, 0.5, 1], [0.3, 0.9, 0.3]]
+    for t rgb. read / (max{v} read) * (key *k color){t → v}

@@ -22,6 +22,7 @@ RUNS = {
     "motion": "examples/motion.tensy",
     "beam": "examples/elasticity.tensy",
     "mandel": "examples/mandel.tensy",
+    "attention": "examples/attention.tensy",
 }
 PAUSE = {"spiral": 2, "flow": 2, "beam": 1, "mandel": 2}  # seconds before a film starts again
 DOTS = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]  # x and y for each bit of a braille sign

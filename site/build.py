@@ -65,7 +65,7 @@ MENU = {
 }
 HOME = ["The bug you've already written", "Where to next"]  # sections of the README on the first page
 EXAMPLES = {
-    "Language and sequences": dict(gpt2="GPT-2", moe="Mixture of experts", csa="Compressed sparse attention", delta="Gated DeltaNet-2", sequences="Padded sequences"),
+    "Language and sequences": dict(gpt2="GPT-2", moe="Mixture of experts", attention="Four kinds of attention", csa="Compressed sparse attention", sequences="Padded sequences"),
     "Images and volumes": dict(unet="U-Net", unetr="UNETR", vit3d="3D vision transformer", patches="Sliding windows", components="Connected regions",
                                lsd="Local shape descriptors", radiance="Splats and radiance fields"),
     "Generating and representing": dict(flow="Flow matching", diffusion="Diffusion", vae="Variational autoencoder", mae="Masked autoencoder", lejepa="LeJEPA",
@@ -74,7 +74,7 @@ EXAMPLES = {
     "Graphs, meshes and physics": dict(graph="Graph networks", poisson="Poisson's equation", elasticity="A rubber beam", motion="Orbits and throws", mandel="Mandelbrot"),
 }
 TITLES = {name: title for group in EXAMPLES.values() for name, title in group.items()} | {"stdlib": "Standard library"}
-FILMS = dict(spiral="spiral", flow="flow", motion="motion", elasticity="beam", mandel="mandel")  # pictures of whole examples
+FILMS = dict(spiral="spiral", flow="flow", motion="motion", elasticity="beam", mandel="mandel", attention="attention")  # pictures of whole examples
 GALLERY = dict(flow="flow", motion="motion", elements="beam", mandelbrot="mandel")  # films on the first page, below the spirals
 # One line of the README for each page of a group
 LINES = {

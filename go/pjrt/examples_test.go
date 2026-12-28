@@ -208,8 +208,8 @@ var examples = []example{
 	{files: "sequences", fn: "pool_loss", grad: "q", dims: "b=3 t=4 d=2", given: map[string][]float64{"lengths": {1, 4, 2}}},
 	{files: "sequences", fn: "rnn_loss", grad: "u", dims: "b=3 t=4 d=2 h=3 h'=3", given: map[string][]float64{"lengths": {1, 4, 2}}},
 	{files: "lejepa", fn: "lejepa", grad: "x", dims: "v=2 b=7 d=5 r=11", given: map[string][]float64{"mix": {0.15}}},
-	{files: "delta", fn: "delta_loss", grad: "key", dims: "b=2 h=3 t=5 k=4 v=6",
-		extra: "delta_loss(q[b h t k], key[b h t k], value[b h t v], decay[b h t k], erase[b h t k], write[b h t v]) = sum{b h t v} delta2(q, key, value, decay, erase, write)^2\n"},
+	{files: "spiral muon flow attention", fn: "attention_loss", grad: "key", dims: "b=2 h=3 t=5 k=4 v=6",
+		extra: "attention_loss(q[b h t k], key[b h t k], value[b h t v], step[b h t v], rate[k v], keep[b h t k], erase[b h t k], write[b h t v])\n    kept = softmax_attention(q, key, value) * linear_attention(q, key, value)\n    sum{b h t v} (kept + mamba(q, key, value, step, rate) + delta2(q, key, value, keep, erase, write))^2\n"},
 	{files: "sequences", fn: "mean_and_last", grad: "x", dims: "b=3 t=4 d=2", given: map[string][]float64{"lengths": {1, 4, 2}},
 		extra: "mean_and_last(x[b t d], lengths : [b]int) = sum{b d} masked_mean(x, lengths) * last_step(x, lengths)\n"},
 	{files: "diffusion", fn: "ddpm", grad: "w", dims: "b=3 t=6 d=4 k=5 f=3",
@@ -278,6 +278,40 @@ func with(m map[string][]float64, k string, xs ...float64) map[string][]float64 
 		out[k] = v
 	}
 	return out
+}
+
+// The loops over tokens give what the papers' other forms do: sums over all pairs of tokens, and a product with an erasing matrix.
+func TestAttentionForms(t *testing.T) {
+	files := load(t, "spiral muon flow attention", `
+loops(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k], write[t v])
+    linear_attention(q, key, value), mamba(q, key, value, step, rate), delta2(q, key, value, keep, erase, write)
+
+forms(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k], write[t v])
+    |t'|   = |t|
+    |k'|   = |k|
+    score  = (elu(q) + 1) *k (elu(key) + 1){t → t'}
+    past   = for t t'. score if t' ≤ t else 0
+    linear = (past *t' value{t → t'}) / sum{t'} past
+
+    clock = scan t with s = 0
+        s + step
+    fade  = for t t' k v. exp(-rate * (clock - clock{t → t'})) if t' ≤ t else 0
+    pairs = for t t' k v. q * key{t → t'} * (step * value){t → t'} * fade
+
+    memory = scan t with m = 0
+        hold = for k k'. (1 if k == k' else 0) - key * (erase * key){k → k'}
+        for k v. (hold *k' (keep * m){k → k'}) + key * write * value
+    linear, sum{t' k} pairs, q *k memory
+`)
+	o := compile.Options{Float: "f64", Dims: parseDims(t, "t=7 k=3 v=4")}
+	loops := compiled(t, files, "loops", o)
+	in := random(loops, nil, nil)
+	got, want := run(t, loops, in), run(t, compiled(t, files, "forms", o), in)
+	for i, name := range []string{"linear_attention", "mamba", "delta2"} {
+		if !near(got[i], want[i]) {
+			t.Errorf("%s gives %v\nwant %v", name, got[i], want[i])
+		}
+	}
 }
 
 // Picking blocks gives what masking the others does, and no token changes the outputs before it.
