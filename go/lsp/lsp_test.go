@@ -212,10 +212,10 @@ eps = 0.5
 loss(x : [n i]float, w : Layer, t : [n]&o)
     y = dense(x, w)
     v = y + eps
-    z = for n. v[o=t]
-    acc = fold i with s = 0
+    z = for n: v[o=t]
+    acc = fold i with s = 0:
         s + sum{n} z *n x
-    acc + sum{j} for j. j * eps
+    acc + sum{j} for j: j * eps
 
 size(w : Layer) = square(w.b)
 `
@@ -238,7 +238,7 @@ func TestEditor(t *testing.T) {
 		{"hover", "sum{‸j}", []string{"|j| = 3"}},
 		{"hover", "+ e‸ps", []string{"eps = 0.5", "eps : float"}},
 		{"definition", "de‸nse(x, w)", []string{"lib.tensy", `"line":6`}},
-		{"definition", "for n. ‸v[", []string{`"line":5`}},
+		{"definition", "for n: ‸v[", []string{`"line":5`}},
 		{"definition", "v = ‸y + eps", []string{`"line":4`}},
 		{"definition", "sum{‸j}", []string{`"character":1,"line":0`}},
 		{"definition", "    ‸s + sum", []string{`"character":22,"line":7`}},
@@ -371,7 +371,9 @@ const letters = `index
 
 pool(x[b p c]) → [b p' c]
     |p'| = |p| // 2
-    for p'. x[p=2 * p']
+    for p': x[p=2 * p']
+
+halves(x[b p c]) = mean{k} for p' < |p| // 2, k < 2: x[p=2 * p' + k]
 
 self(x[b p c], w[c k]) = attn(x, x{p → p'}, x{p → p'}) *c w
 `
@@ -401,8 +403,11 @@ func TestIndices(t *testing.T) {
 		{"hover", "x{p → ‸p'}, x", "", []string{"Used by\n- `*s` in `attn`\n- `max{i}`, `sum{i}` in `softmax`, through `attn`\n\nRenamed from `p`."}},
 		{"hover", "‸b   : B", "", []string{"Only passed along in this file."}},
 		{"hover", "‸p   : P", "", []string{"Used in\n- `pool`: `|p|`, `[p=…]`", "\n- `self`: `*s` in `attn`\n"}},
-		{"definition", "for ‸p'.", "", []string{`"line":2`}},
-		{"references", "‸k   #", "", []string{`"line":10`}},
+		{"hover", "for ‸p' <", "", []string{"index p' : Position\n|p'| = |p| // 2", "\n\nplace", "Used by\n- `p'` as a number"}},
+		{"hover", "* p' + ‸k", "", []string{"index k\n|k| = 2", "`mean{k}`"}},
+		{"definition", "* p' + ‸k", "", []string{`"line":4`}},
+		{"definition", "for ‸p':", "", []string{`"line":2`}},
+		{"references", "‸k   #", "", []string{`"line":10`, `"line":12`}},
 		{"rename", "w[c ‸k]", "q", []string{"newText"}},
 		{"rename", "x[b p ‸c], w", "m", []string{"newText"}},
 		{"rename", "x[b p ‸c], w", "q", []string{"'c' and 'q' need the same tag in the index block of a.tensy"}},

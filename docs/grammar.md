@@ -7,7 +7,7 @@ this page can't drift from the compiler.
 ```tensy
 # Average the values y, giving more weight to points x close to each query.
 smooth(x[n d], y[n], at[m d], width) → [m]
-    dist = for m n. sum{d} (at - x)^2
+    dist = for m n: sum{d} (at - x)^2
     w    = softmax{n}(-dist / width)
     w *n y
 ```
@@ -24,18 +24,24 @@ same index, and a tensor uses each of its indices once.
 | Write | Meaning |
 | --- | --- |
 | `\|i\|` | the length of `i` |
-| `i` | the position along `i`, inside `for i.` or a loop over `i` |
-| `\|i\| = 3` | sets the length of an index that no argument has |
+| `i` | the position along `i`, inside `for i:` or a loop over `i` |
+| `for i < 3:` | a new index of length 3 |
+| `\|i\| = 3` | the same, on a line of its own |
 
 Parameters bring their indices with them. Any other index needs a length
 before you use it. The length must be an integer known when compiling, such as
 `|p| // 2` or an `int` parameter passed with `--static`.
 
 ```tensy
-ramp(n : int)
-    |i| = n
-    for i. i / |i|
+ramp(n : int) = for i < n: i / |i|
+
+halve(x[p]) = mean{r} for q < |p| // 2, r < 2: x[p=2 * q + r]
 ```
+
+The `<` belongs to the name in front of it, and a comma ends the length. So
+`for i j < 3:` gives a length only to `j`. The index keeps its length for the rest of
+the function. Write `|i| = n` on its own line if several loops use the index, or
+if its length is needed before the first one.
 
 A line such as `|j| = 3` or `eps = 1e-5` at the top of a file holds for that
 file. Functions and types can be used from every file that is compiled with it.
@@ -74,12 +80,12 @@ center(x[n d]) = x - mean{n} x
 If neither side has every index, say that you want all pairs.
 
 ```tensy
-outer(x[i], y[j]) = for i j. x * y
+outer(x[i], y[j]) = for i j: x * y
 ```
 
 | Write | Result |
 | --- | --- |
-| `for i j. x` | one entry per pair, with `i` and `j` readable as positions |
+| `for i j: x` | one entry per pair, with `i` and `j` readable as positions |
 | `x *d y` | every product of entries of `x` and `y`, summed over `d` |
 | `x *{h c} y` | the same over two indices |
 | `sum{i j} x` | `sum`, `prod`, `mean`, `max`, `min`, `any` or `all` over one or more indices |
@@ -88,13 +94,13 @@ outer(x[i], y[j]) = for i j. x * y
 
 Unlike `x * y`, a contraction needs no `for`, even if neither side has every
 index. If `x[i d]` and `y[d k]` share only `d`, `x *d y` is short for
-`for i k. sum{d} x * y`. Indices that both sides have still match.
+`for i k: sum{d} x * y`. Indices that both sides have still match.
 
 A reduction takes the whole product after it. So `sum{i} x * y + 1` adds 1
 to the sum of `x * y`. Put a space after the brace.
 
 A reduction works on whole tensors, so `mean{i} (x - mean{i} x)^2` is the variance.
-To use the position `i` in it, add a `for`, as in `sum{i} for i. i * x`.
+To use the position `i` in it, add a `for`, as in `sum{i} for i: i * x`.
 
 The indices of a function's result come from its body. A declared result such
 as `→ [m]` must list exactly those, and sets their order for the caller.
@@ -150,11 +156,11 @@ another value there. It is an error if all the positions are known to be
 outside, or if the index is empty.
 
 ```tensy
-diagonal(m[i j]) = for i. m[j=i]
+diagonal(m[i j]) = for i: m[j=i]
 
 blur(x[p], k[u])
     r   = |u| // 2
-    win = for p u. x[p=p + u - r] if 0 ≤ p + u - r < |p| else 0
+    win = for p u: x[p=p + u - r] if 0 ≤ p + u - r < |p| else 0
     win *u k
 ```
 
@@ -222,9 +228,7 @@ The names after `→` in a call rename the result. They follow the order of the
 declared result.
 
 ```tensy
-half(x[p ...]) → [q ...]
-    |q| = |p| // 2
-    for q. x[p=2 * q]
+half(x[p ...]) → [q ...] = for q < |p| // 2: x[p=2 * q]
 
 quarter(x[h w]) = half{w → w'}(half{h → h'}(x))
 ```
@@ -242,20 +246,24 @@ function, its untyped parameters are `float` inputs.
 
 ## Loops
 
-`for i.` treats every position on its own. A loop goes through them in order and
+`for i:` treats every position on its own. A loop goes through them in order and
 carries values from one step to the next. `fold i with` returns the last value, and
 `scan i with` returns the value after every step, along `i`.
 
 ```tensy
-newton(a[...])
-    |s| = 6
-    fold s with x = 1
-        (x + a / x) / 2
+newton(a[...]) = fold s < 6 with x = 1: (x + a / x) / 2
 
-balance(gain[t], start)
-    scan t with total = start
-        total + gain
+balance(gain[t], start) = scan t with total = start: total + gain
+
+fibonacci(n : int)
+    a, b = fold s < n with a = 0, b = 1:
+        next = a + b
+        b, next
+    a
 ```
+
+After the colon comes one expression, or indented lines like those of a function. On
+the same line, put several values in parentheses, as in `(b, a + b)`.
 
 Inside `for` or a loop, a tensor with index `t` reads its entry for this step.
 Write `gain[t=t - 1]` to read another one.
@@ -301,7 +309,7 @@ unetr_up(x : FeatureMap, skip : FeatureMap, w : UnetrUpW) → FeatureMap
 The call `y3 = unetr_up(y4, skip3, w.u4)` tells you which skip the decoder
 uses. Each map has its own `p` and `c`, so `y4` can have 32 positions while
 `skip3` has 64. No function mentions a batch, since the network treats each
-example on its own. The loss runs it with `for b. unetr(x, w)`.
+example on its own. The loss runs it with `for b: unetr(x, w)`.
 
 Keep the renames where the tensors meet. Here `upconv` doubles the resolution,
 giving `fine` the indices `[p' c']`. Naming the skip's positions `p'` requires
@@ -319,11 +327,11 @@ the pair of value and gradient.
 loss(w[i], x[i], y) = (x *i w - y)^2
 
 step(w[i], x[b i], y[b])
-    g = for b. grad{w}(loss)(w, x, y)
+    g = for b: grad{w}(loss)(w, x, y)
     w - 0.1 * mean{b} g
 ```
 
-`for b.` gives a gradient per example. `stopgrad(x)` is `x` with a
+`for b:` gives a gradient per example. `stopgrad(x)` is `x` with a
 gradient of zero.
 
 A value that the result does not use has a gradient of zero, even where its
@@ -436,7 +444,7 @@ keeps using the one it was written with. A type needs a name that nothing else h
 ```tensy
 main(x[i d])
     y = x{i → j}
-    sqrt(for i j. sum{d} (x - y)^2)
+    sqrt(for i j: sum{d} (x - y)^2)
 ```
 
 ```sh
@@ -475,7 +483,7 @@ loss, grads = jax.jit(jax.value_and_grad(unet.unet_loss))(params, x, y)
 A record is a dict with one entry per field, and several results are a tuple.
 A Python integer passed for an `int` can set lengths. Tensy compiles the
 function again for new shapes, and writes its gradient. Instead of `jax.vmap`,
-put `for b.` in the program.
+put `for b:` in the program.
 
 `tensy.load(file, precision="fast.prec")` sets [formats](precision.md) inside
 the functions. On a GPU, Tensy's products use all bits of `f32`. Those of JAX

@@ -231,7 +231,7 @@ var examples = []example{
 	{files: "spiral muon", fn: "updates", grad: "g", dims: "i=3 o=5", given: map[string][]float64{"v": repeat(5, 0.3)},
 		extra: "updates(g[i o], m[i o], v[o], target[i o])\n    x, m' = muon(g, m)\n    y, v' = normuon(x, v)\n    (sum{i o} target * y * x) + sum{o} v'\n"},
 	{files: "spiral muon", fn: "raced", dims: "c=2 n=5 d=2 h=3 h'=4 rule=3",
-		extra: "raced(p : Net, x[c n d], rate[rule]) = for rule. race(p, x, rule, 0.1 * rate^2)\n"},
+		extra: "raced(p : Net, x[c n d], rate[rule]) = for rule: race(p, x, rule, 0.1 * rate^2)\n"},
 	{files: "spiral muon flow", fn: "flow_loss", grad: "p", dims: "c=2 n=4 d=2 k=5 k'=5 f=3"},
 	{files: "spiral muon flow csa", fn: "csa_loss", grad: "p", dims: "t=11 m=4 h=2 g=2 c=3 j=2 u=2", static: "k=2 back=3",
 		extra: "csa_loss(p : SparseW, x[t m], y[t m], k : int, back : int) = mse(csa(x, p, k, back), y)\n"},
@@ -258,18 +258,18 @@ var examples = []example{
 	{files: "lsd", fn: "lsd3d", dims: "z=4 y=6 x=5 lb=4", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, 0, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}}},
 	{files: "lsd", fn: "lsd_misfit", grad: "sv", dims: "z=4 y=6 x=5 lb=3", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}},
 		extra: "|d| = 3\nlsd_misfit(sv[d], seg : [z y x]int, lbs : [lb]int, vs[d], nz : int, ny : int, nx : int)\n    l = lsd3d(seg, lbs, sv, vs, nz, ny, nx)\n    (sum{z y x d} (l.off^2 + l.va^2)) + sum{z y x} (l.zy^2 + l.zx^2 + l.yx^2)\n"},
-	{fn: "solved", grad: "a", dims: "i=4 j=4", extra: "solved(a[i j], b[i])\n    |i'| = |i|\n    m = a *j a{i → i'} + for i i'. 2 if i == i' else 0\n    l = cholesky{i i'}(m)\n    sum{i} tril_solve{i i'}(l, b)^2\n"},
+	{fn: "solved", grad: "a", dims: "i=4 j=4", extra: "solved(a[i j], b[i])\n    |i'| = |i|\n    m = a *j a{i → i'} + for i i': 2 if i == i' else 0\n    l = cholesky{i i'}(m)\n    sum{i} tril_solve{i i'}(l, b)^2\n"},
 	{fn: "activations", grad: "x", dims: "n=7", extra: "activations(x[n]) = sum{n} (relu(x) + lrelu(x, 0.1) + sigmoid(x) + silu(x) + gelu(x) + gelutanh(x) + clamp(x, -0.2, 0.3) + affine01{n}(x) * x)\n"},
 	{fn: "norms", grad: "x", dims: "b=3 n=5",
 		extra: "norms(x[b n], g[n], y : [b]&n)\n    a = softmax{n}(x) * logsoftmax{n}(x) + l2norm{n}(x, 1e-6) + rmsnorm{n}(x, g, 1e-5)\n    (sum{b n} a * g) + (sum{b} (var{n}(x) + xent{n}(x, y))) + wmean{(b n)}(x, x^2)\n"},
 	{fn: "nested", grad: "x", dims: "i=3",
-		extra: "nested(x[i])\n    |r| = 2\n    |s| = 3\n    |t| = 2\n    y, z = fold r with y = x, z = 0\n        a = scan s with u = y\n            b = scan t with v = u\n                sin(v) + 0.1 * u * s\n            b[t=1] * u\n        a[s=1], z + (sum{s} a) * y\n    sum{i} y * z\n"},
+		extra: "nested(x[i])\n    |r| = 2\n    |s| = 3\n    |t| = 2\n    y, z = fold r with y = x, z = 0:\n        a = scan s with u = y:\n            b = scan t with v = u:\n                sin(v) + 0.1 * u * s\n            b[t=1] * u\n        a[s=1], z + (sum{s} a) * y\n    sum{i} y * z\n"},
 	{fn: "readout", grad: "w", dims: "t=4 i=3 h=5 o=2",
-		extra: "readout(w[h o], x[t i], u[i h], y[t o])\n    s, r = scan t with s = 0, r = 0\n        s' = tanh(x *i u + s)\n        s', s' *h w\n    sum{t o} (r - y)^2\n"},
+		extra: "readout(w[h o], x[t i], u[i h], y[t o])\n    s, r = scan t with s = 0, r = 0:\n        s' = tanh(x *i u + s)\n        s', s' *h w\n    sum{t o} (r - y)^2\n"},
 	{fn: "readouts", grad: "u", dims: "e=2 t=4 i=3 h=5 o=2",
-		extra: "readouts(u[i h], x[e t i], w[h o])\n    s, r = scan e with s = 0, r = 0\n        s', r' = scan t with s = s, r = 0\n            s\" = tanh(x *i u + s)\n            s\", s\" *h w\n        s'[t=|t| - 1], r' * r'[t=0]\n    sum{e t o} r^3\n"},
+		extra: "readouts(u[i h], x[e t i], w[h o])\n    s, r = scan e with s = 0, r = 0:\n        s', r' = scan t with s = s, r = 0:\n            s\" = tanh(x *i u + s)\n            s\", s\" *h w\n        s'[t=|t| - 1], r' * r'[t=0]\n    sum{e t o} r^3\n"},
 	{fn: "pieces", grad: "x", dims: "n=5 m=3",
-		extra: "pieces(x[n m], w[n m])\n    s = smallest{n → k}(x, 2)\n    top = for k. x[n=s]\n    g = gram{n m → n n'}(x)\n    (sum{k m} top^2) + (sum{n n'} pairmask{n → n n'}(x[m=0]) * g) + (sum{n m} rank{n}(x) * x) + mse{(n m)}(matmul{m n'}(x, w{n → n'}) *n' x{n → n'}, x)\n"},
+		extra: "pieces(x[n m], w[n m])\n    s = smallest{n → k}(x, 2)\n    top = for k: x[n=s]\n    g = gram{n m → n n'}(x)\n    (sum{k m} top^2) + (sum{n n'} pairmask{n → n n'}(x[m=0]) * g) + (sum{n m} rank{n}(x) * x) + mse{(n m)}(matmul{m n'}(x, w{n → n'}) *n' x{n → n'}, x)\n"},
 }
 
 func with(m map[string][]float64, k string, xs ...float64) map[string][]float64 {
@@ -290,17 +290,17 @@ forms(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k],
     |t'|   = |t|
     |k'|   = |k|
     score  = (elu(q) + 1) *k (elu(key) + 1){t → t'}
-    past   = for t t'. score if t' ≤ t else 0
+    past   = for t t': score if t' ≤ t else 0
     linear = (past *t' value{t → t'}) / sum{t'} past
 
-    clock = scan t with s = 0
+    clock = scan t with s = 0:
         s + step
-    fade  = for t t' k v. exp(-rate * (clock - clock{t → t'})) if t' ≤ t else 0
-    pairs = for t t' k v. q * key{t → t'} * (step * value){t → t'} * fade
+    fade  = for t t' k v: exp(-rate * (clock - clock{t → t'})) if t' ≤ t else 0
+    pairs = for t t' k v: q * key{t → t'} * (step * value){t → t'} * fade
 
-    memory = scan t with m = 0
-        hold = for k k'. (1 if k == k' else 0) - key * (erase * key){k → k'}
-        for k v. (hold *k' (keep * m){k → k'}) + key * write * value
+    memory = scan t with m = 0:
+        hold = for k k': (1 if k == k' else 0) - key * (erase * key){k → k'}
+        for k v: (hold *k' (keep * m){k → k'}) + key * write * value
     linear, sum{t' k} pairs, q *k memory
 `)
 	o := compile.Options{Float: "f64", Dims: parseDims(t, "t=7 k=3 v=4")}

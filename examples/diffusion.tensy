@@ -23,14 +23,13 @@ type DenW
     om : [f]float
 
 # Noise added at each step t.
-beta() → [t] = for t. b1 + (b2 - b1) * t / (|t| - 1)
+beta() → [t] = for t: b1 + (b2 - b1) * t / (|t| - 1)
 
 # Fraction of the signal left after step t.
 abar(be[t]) → [t]
-    scan t with left = 1
-        left * (1 - be)
+    scan t with left = 1: left * (1 - be)
 
-temb(tv[...], om[f]) → [j f ...] = for f. [j: sin(tv * om), cos(tv * om)]
+temb(tv[...], om[f]) → [j f ...] = for f: [j: sin(tv * om), cos(tv * om)]
 
 # Predicts the noise in x at time tv.
 eps(x[d ...], tv[...], w : DenW) → [d ...]
@@ -44,7 +43,7 @@ dloss(w : DenW, x0[b d], ep[b d], tt : [b]&t, ab[t])
 # Turns noise into samples. Step s runs from 0 while time runs down.
 ddpm_sample(x[b d], z[s b d], be[t], w : DenW) → [b d]
     ab = abar(be)
-    fold s with x = x
+    fold s with x = x:
         tv    = |s| - 1 - s
         bt    = be[t=tv]
         at    = ab[t=tv]

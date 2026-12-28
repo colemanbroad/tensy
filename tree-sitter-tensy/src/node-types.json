@@ -24,6 +24,10 @@
           "named": true
         },
         {
+          "type": "fold",
+          "named": true
+        },
+        {
           "type": "for_expression",
           "named": true
         },
@@ -108,6 +112,10 @@
         },
         {
           "type": "contraction",
+          "named": true
+        },
+        {
+          "type": "fold",
           "named": true
         },
         {
@@ -199,6 +207,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -385,6 +397,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -710,6 +726,104 @@
     }
   },
   {
+    "type": "bound",
+    "named": true,
+    "fields": {
+      "length": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "array",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "call",
+            "named": true
+          },
+          {
+            "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
+            "named": true
+          },
+          {
+            "type": "for_expression",
+            "named": true
+          },
+          {
+            "type": "gradient",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "length",
+            "named": true
+          },
+          {
+            "type": "member",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized",
+            "named": true
+          },
+          {
+            "type": "power",
+            "named": true
+          },
+          {
+            "type": "reduction",
+            "named": true
+          },
+          {
+            "type": "rename",
+            "named": true
+          },
+          {
+            "type": "selection",
+            "named": true
+          },
+          {
+            "type": "tuple",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "index",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "call",
     "named": true,
     "fields": {
@@ -782,6 +896,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -860,6 +978,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -967,36 +1089,6 @@
         "required": true,
         "types": [
           {
-            "type": "block",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "index",
-          "named": true
-        },
-        {
-          "type": "loop_variable",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "for_expression",
-    "named": true,
-    "fields": {
-      "body": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
             "type": "array",
             "named": true
           },
@@ -1014,6 +1106,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -1079,6 +1175,120 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "bound",
+          "named": true
+        },
+        {
+          "type": "index",
+          "named": true
+        },
+        {
+          "type": "loop_variable",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "for_expression",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "array",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "block",
+            "named": true
+          },
+          {
+            "type": "call",
+            "named": true
+          },
+          {
+            "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
+            "named": true
+          },
+          {
+            "type": "for_expression",
+            "named": true
+          },
+          {
+            "type": "gradient",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "if_expression",
+            "named": true
+          },
+          {
+            "type": "length",
+            "named": true
+          },
+          {
+            "type": "member",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized",
+            "named": true
+          },
+          {
+            "type": "power",
+            "named": true
+          },
+          {
+            "type": "reduction",
+            "named": true
+          },
+          {
+            "type": "rename",
+            "named": true
+          },
+          {
+            "type": "selection",
+            "named": true
+          },
+          {
+            "type": "tuple",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "bound",
+          "named": true
+        },
         {
           "type": "index",
           "named": true
@@ -1304,6 +1514,10 @@
             "named": true
           },
           {
+            "type": "fold",
+            "named": true
+          },
+          {
             "type": "for_expression",
             "named": true
           },
@@ -1382,6 +1596,10 @@
             "named": true
           },
           {
+            "type": "fold",
+            "named": true
+          },
+          {
             "type": "for_expression",
             "named": true
           },
@@ -1457,6 +1675,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -1645,6 +1867,10 @@
             "named": true
           },
           {
+            "type": "fold",
+            "named": true
+          },
+          {
             "type": "for_expression",
             "named": true
           },
@@ -1736,6 +1962,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -1833,6 +2063,10 @@
             "named": true
           },
           {
+            "type": "fold",
+            "named": true
+          },
+          {
             "type": "for_expression",
             "named": true
           },
@@ -1924,6 +2158,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -2052,6 +2290,10 @@
           "named": true
         },
         {
+          "type": "fold",
+          "named": true
+        },
+        {
           "type": "for_expression",
           "named": true
         },
@@ -2151,6 +2393,10 @@
             "named": true
           },
           {
+            "type": "fold",
+            "named": true
+          },
+          {
             "type": "for_expression",
             "named": true
           },
@@ -2226,6 +2472,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -2467,6 +2717,10 @@
             "named": true
           },
           {
+            "type": "fold",
+            "named": true
+          },
+          {
             "type": "for_expression",
             "named": true
           },
@@ -2548,6 +2802,10 @@
         },
         {
           "type": "contraction",
+          "named": true
+        },
+        {
+          "type": "fold",
           "named": true
         },
         {
@@ -2635,6 +2893,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -2729,6 +2991,10 @@
           },
           {
             "type": "contraction",
+            "named": true
+          },
+          {
+            "type": "fold",
             "named": true
           },
           {
@@ -2897,6 +3163,10 @@
           "named": true
         },
         {
+          "type": "fold",
+          "named": true
+        },
+        {
           "type": "for_expression",
           "named": true
         },
@@ -3048,6 +3318,10 @@
         },
         {
           "type": "contraction",
+          "named": true
+        },
+        {
+          "type": "fold",
           "named": true
         },
         {

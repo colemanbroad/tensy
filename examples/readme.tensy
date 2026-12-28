@@ -41,7 +41,7 @@ attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     q    = z[j=0]
     k    = z[j=1]{t → t'}
     v    = z[j=2]{t → t'}
-    mask = for t t'. t' ≤ t
+    mask = for t t': t' ≤ t
     a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)
     a *t' v *{head d} out
 
@@ -58,34 +58,33 @@ video_block(x[b t h w d]) → [b t h w d]
 sq_err(w[d], x[d], y) = (x *d w - y)^2
 
 clipped_grad(w[d], x[b d], y[b]) → [d]
-    g    = for b. grad{w}(sq_err)(w, x, y)
+    g    = for b: grad{w}(sq_err)(w, x, y)
     size = sqrt(sum{d} g^2)
     mean{b} g / (size if size > 1 else 1)
 
 # Every edge e carries a message from node src[e] to node dst[e].
 neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
-    total = for v. sum{e} x[v=src] * (dst == v)
-    count = for v. sum{e} (dst == v)
+    total = for v: sum{e} x[v=src] * (dst == v)
+    count = for v: sum{e} (dst == v)
     total / (count if count > 0 else 1)
 
 # The distance between every pair of points.
 distances(x[i d])
     y = x{i → j}
-    sqrt(for i j. sum{d} (x - y)^2)
+    sqrt(for i j: sum{d} (x - y)^2)
 
 # A convolution from its definition. It compiles to a single XLA convolution.
 conv2d(x[h w c], kernel[kh kw c c']) → [h' w' c']
     |h'| = |h| - |kh| + 1
     |w'| = |w| - |kw| + 1
-    (for h' w' kh kw. x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel
+    (for h' w' kh kw: x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel
 
 # Shortest distance between all towns. road is 0 from a town to itself and inf where there is no road.
 shortest(road[i j]) → [i j]
-    |hop| = 3
-    fold hop with best = road
+    fold hop < 3 with best = road:
         first = best{j → mid}
         rest  = best{i → mid}
-        min{mid} for i j mid. first + rest
+        min{mid} for i j mid: first + rest
 
 # LoRA: a trainable low-rank update to frozen weights.
 lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank head d]) → [b t dim]
@@ -95,23 +94,21 @@ lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank h
 rope(x[t d ...]) → [t d ...]
     |p|   = 2
     pairs = x{d → (k p)}
-    angle = for t k. t / 10000^(k / |k|)
+    angle = for t k: t / 10000^(k / |k|)
     turn  = [p p': [cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
     (pairs *p turn){(k p') → d}
 
 # CLIP: image b belongs to text b.
 clip_loss(image[b d], text[b d], scale)
     z    = scale * image *d text{b → b'}
-    pair = for b b'. b == b'
+    pair = for b b': b == b'
     -mean{b} sum{b'} pair * (logsoftmax{b'}(z) + logsoftmax{b}(z)) / 2
 
 # Learning to learn: how well w does on each task after five steps of training.
 error(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
 adapt(w[d], x[i d], y[i]) → [d]
-    |step| = 5
-    fold step with w = w
-        w - 0.1 * grad{w}(error)(w, x, y)
+    fold step < 5 with w = w: w - 0.1 * grad{w}(error)(w, x, y)
 
 after_adapting(w[d], x[task i d], y[task i], x_new[task i d], y_new[task i])
-    mean{task} for task. error(adapt(w, x, y), x_new, y_new)
+    mean{task} for task: error(adapt(w, x, y), x_new, y_new)

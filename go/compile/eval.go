@@ -165,7 +165,7 @@ func (s *scope) spread(at syntax.Pos, vs ...*Val) {
 				}
 			}
 			named := slices.DeleteFunc(names(all), func(a string) bool { return a == "..." })
-			advice := fmt.Sprintf("To pair all positions, write `for %s.` in front", strings.Join(named, " "))
+			advice := fmt.Sprintf("To pair all positions, write `for %s:` in front", strings.Join(named, " "))
 			for _, a := range all {
 				if strings.HasPrefix(a, "…") && slices.Contains(named, plain(a)) {
 					advice = fmt.Sprintf("The ... includes an index '%s' of the caller. List it in the signature to match it", plain(a))
@@ -260,7 +260,7 @@ func (s *scope) name(e *syntax.Name) *Val {
 		return &Val{Node: s.g.Bool(e.ID == "true")}
 	}
 	if _, known := s.sizes[e.ID]; known || s.inner[e.ID] != nil || s.groups[e.ID] != nil {
-		s.fail(e.Pos, "'%s' is an index. Write |%s| for its length, or use it inside `for %s.`", e.ID, e.ID, e.ID)
+		s.fail(e.Pos, "'%s' is an index. Write |%s| for its length, or use it inside `for %s:`", e.ID, e.ID, e.ID)
 	}
 	if s.funcs[s.homes.Key(*e)] != nil {
 		s.fail(e.Pos, "'%s' is a function. Call it as %s(…)", e.ID, e.ID)
@@ -677,7 +677,7 @@ func (s *scope) bind(at syntax.Pos, over []string) (*scope, map[string]string) {
 	return in, back
 }
 
-// each is `for i j. body`. The named axes lead the result.
+// each is `for i j: body`. The named axes lead the result.
 func (s *scope) each(at syntax.Pos, over []string, body func(*scope) *Val) *Val {
 	in, back := s.bind(at, over)
 	v := body(in)
@@ -712,13 +712,13 @@ func (s *scope) statement(st syntax.Stmt) {
 			n, ok = v.Node.I, true
 		}
 		if !ok {
-			s.fail(st.Pos, "the length of '%s' must be an integer known when compiling. Pass integer arguments with --static", st.Index)
+			s.fail(st.Pos, "the length of '%s' must be an integer known when compiling. Pass integer arguments with --static", st.Index.ID)
 		}
 		if n < 0 && s.sample != nil {
-			s.never(st.Pos, n, "the length of '%s' is always negative", st.Index)
+			s.never(st.Pos, n, "the length of '%s' is always negative", st.Index.ID)
 			n = s.sample.length(fmt.Sprint(n)) // made-up lengths can come in the wrong order
 		} else if n < 0 {
-			s.fail(st.Pos, "the length of '%s' would be %d", st.Index, n)
+			s.fail(st.Pos, "the length of '%s' would be %d", st.Index.ID, n)
 		}
 		if t := s.sample; t != nil && t.tracer != nil && v.from != nil {
 			if v.from.branches() {
@@ -726,10 +726,10 @@ func (s *scope) statement(st syntax.Stmt) {
 			}
 			t.learn(n, v.from)
 		}
-		if old, ok := s.sizes[st.Index]; ok && old != n && !s.unify(old, n) {
-			s.clash(st.Pos, st.Index, old, n)
+		if old, ok := s.sizes[st.Index.ID]; ok && old != n && !s.unify(old, n) {
+			s.clash(st.Pos, st.Index.ID, old, n)
 		}
-		s.sizes[st.Index] = n
+		s.sizes[st.Index.ID] = n
 	case *syntax.Assert:
 		s.assert(st.Cond)
 	case *syntax.Assign:

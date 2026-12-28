@@ -47,7 +47,13 @@ func show(e Expr) string {
 	case *Reduce:
 		return e.Op + "{" + strings.Join(e.Over, " ") + "}" + show(e.X)
 	case *For:
-		return "for " + strings.Join(e.Over, " ") + "." + show(e.Body.Result)
+		return "for " + strings.Join(e.Over, " ") + ": " + show(e.Body.Result)
+	case *Loop:
+		var from []string
+		for i, v := range e.Vars {
+			from = append(from, v.ID+" = "+show(e.Init[i]))
+		}
+		return map[bool]string{false: "fold ", true: "scan "}[e.Scan] + e.Over + " with " + strings.Join(from, ", ") + ": " + show(e.Body.Result)
 	case *Gather:
 		out := show(e.X) + "["
 		for _, it := range e.Items {
@@ -68,34 +74,38 @@ func show(e Expr) string {
 
 func TestExpressions(t *testing.T) {
 	for src, want := range map[string]string{
-		"a + b * c - d":             "((a + (b * c)) - d)",
-		"-x^2":                      "(- (x ^ 2))",
-		"x^-1":                      "(x ^ (- 1))",
-		"x^y^z":                     "(x ^ (y ^ z))",
-		"a *i b *{j k} c":           "((a *{i} b) *{j k} c)",
-		"a * i":                     "(a * i)",
-		"sum{i} a * b + c":          "(sum{i}(a * b) + c)",
-		"sum{i j} (a + b)":          "sum{i j}(a + b)",
-		"2 * sum{i} a / n":          "(2 * sum{i}(a / n))",
-		"for i j. a + b":            "for i j.(a + b)",
-		"p + for i. a + b":          "(p + for i.(a + b))",
-		"a if b else c if d else e": "(a if b else (c if d else e))",
-		"not a and b or c":          "(((not a) and b) or c)",
-		"0 ≤ i < n":                 "((0 <= i) and (i < n))",
-		"x[i=a + 1 j=b]":            "x[i=(a + 1) j=b]",
-		"x{j → i}":                  "x{[j]→[i]}",
-		"x{(f g) → e}{e → (f g)}":   "x{[f g]→[e]}{[e]→[f g]}",
-		"f{a (h w) → c}(x, y)":      "f{a; h w → c}(x, y)",
-		"f{→ t}()":                  "f{ → t}()",
-		"grad{w}(f)(w, x)":          "grad{w}(f)(w, x)",
-		"value_and_grad{w}(f)(w)":   "value_and_grad{w}(f)(w)",
-		"p.a.b[i=0]":                "p.a.b[i=0]",
-		"|i| - 1":                   "(|i| - 1)",
-		"a // b % c":                "((a // b) % c)",
-		"[d: 1, -x] * 2":            "([d[2]: 1, (- x)] * 2)",
-		"[i d: [1, 2], [3, 4],]":    "[i d[2×2]: 1, 2, 3, 4]",
-		"[i: [d: 1, 2], y][i=0]":    "[i[2]: [d[2]: 1, 2], y][i=0]",
-		"x' + x\"":                  "(x' + x\")",
+		"a + b * c - d":                    "((a + (b * c)) - d)",
+		"-x^2":                             "(- (x ^ 2))",
+		"x^-1":                             "(x ^ (- 1))",
+		"x^y^z":                            "(x ^ (y ^ z))",
+		"a *i b *{j k} c":                  "((a *{i} b) *{j k} c)",
+		"a * i":                            "(a * i)",
+		"sum{i} a * b + c":                 "(sum{i}(a * b) + c)",
+		"sum{i j} (a + b)":                 "sum{i j}(a + b)",
+		"2 * sum{i} a / n":                 "(2 * sum{i}(a / n))",
+		"for i j: a + b":                   "for i j: (a + b)",
+		"p + for i: a + b":                 "(p + for i: (a + b))",
+		"for i: for j: x, y":               "(for i: for j: x, y)",
+		"fold i with a = 0: a + x":         "fold i with a = 0: (a + x)",
+		"scan i with a = 0, b = c: (b, a)": "scan i with a = 0, b = c: (b, a)",
+		"[d: for i: x, y]":                 "[d[2]: for i: x, y]",
+		"a if b else c if d else e":        "(a if b else (c if d else e))",
+		"not a and b or c":                 "(((not a) and b) or c)",
+		"0 ≤ i < n":                        "((0 <= i) and (i < n))",
+		"x[i=a + 1 j=b]":                   "x[i=(a + 1) j=b]",
+		"x{j → i}":                         "x{[j]→[i]}",
+		"x{(f g) → e}{e → (f g)}":          "x{[f g]→[e]}{[e]→[f g]}",
+		"f{a (h w) → c}(x, y)":             "f{a; h w → c}(x, y)",
+		"f{→ t}()":                         "f{ → t}()",
+		"grad{w}(f)(w, x)":                 "grad{w}(f)(w, x)",
+		"value_and_grad{w}(f)(w)":          "value_and_grad{w}(f)(w)",
+		"p.a.b[i=0]":                       "p.a.b[i=0]",
+		"|i| - 1":                          "(|i| - 1)",
+		"a // b % c":                       "((a // b) % c)",
+		"[d: 1, -x] * 2":                   "([d[2]: 1, (- x)] * 2)",
+		"[i d: [1, 2], [3, 4],]":           "[i d[2×2]: 1, 2, 3, 4]",
+		"[i: [d: 1, 2], y][i=0]":           "[i[2]: [d[2]: 1, 2], y][i=0]",
+		"x' + x\"":                         "(x' + x\")",
 	} {
 		f := Parse("a", "f() = "+src+"\n")
 		if len(f.Errors) > 0 {
@@ -104,6 +114,61 @@ func TestExpressions(t *testing.T) {
 			t.Errorf("%s parses as %s, want %s", src, got, want)
 		}
 	}
+}
+
+// A bound sets a length in front of the statement, as a line |i| = n would.
+func TestBounds(t *testing.T) {
+	for short, long := range map[string]string{
+		"f(x[p]) = max{r} for q < |p| // 2, r < 2: x[p=2 * q + r]\n":  "f(x[p])\n    |q| = |p| // 2\n    |r| = 2\n    max{r} for q r: x[p=2 * q + r]\n",
+		"f(x[p])\n    y = for p k < 3: x\n    y\n":                    "f(x[p])\n    |k| = 3\n    y = for p k: x\n    y\n",
+		"f(a) = fold s < 6 with x = 1: (x + a / x) / 2\n":             "f(a)\n    |s| = 6\n    fold s with x = 1:\n        (x + a / x) / 2\n",
+		"f(a)\n    for i < 2:\n        y = for j < 3: i\n        y\n": "f(a)\n    |i| = 2\n    for i:\n        |j| = 3\n        y = for j: i\n        y\n",
+		"k = for i < 3: i\n": "|i| = 3\nk = for i: i\n",
+	} {
+		var texts [2]string
+		for i, src := range []string{short, long} {
+			f := Parse("a", src)
+			if len(f.Errors) > 0 {
+				t.Fatalf("%s: %s", src, f.Errors[0])
+			}
+			texts[i] = statements(f.Consts)
+			for _, fn := range f.Funcs {
+				texts[i] += body(fn.Body)
+			}
+			for _, tok := range f.Tokens {
+				if at, ok := f.Lengths[tok.Pos]; ok {
+					texts[i] += fmt.Sprintf(" %s has %q", tok.Text, string([]rune(strings.Split(src, "\n")[at.Line-1])[at.Col:at.End]))
+				}
+			}
+		}
+		if texts[0] != texts[1] {
+			t.Errorf("%s\n  gives %s\n  want  %s", short, texts[0], texts[1])
+		}
+	}
+}
+
+func statements(all []Stmt) string {
+	out := ""
+	for _, st := range all {
+		switch st := st.(type) {
+		case *SetLen:
+			out += "|" + st.Index.ID + "| = " + show(st.Value) + "; "
+		case *Assign:
+			out += st.Targets[0].ID + " = "
+			if loop, ok := st.Value.(*For); ok {
+				out += fmt.Sprint(loop.Over) + body(loop.Body)
+			}
+			out += "; "
+		}
+	}
+	return out
+}
+
+func body(b *Block) string {
+	if loop, ok := b.Result.(*For); ok {
+		return statements(b.Stmts) + fmt.Sprint(loop.Over) + body(loop.Body)
+	}
+	return statements(b.Stmts) + show(b.Result)
 }
 
 // A letter speaks for its primes, and one tag can cover several letters.

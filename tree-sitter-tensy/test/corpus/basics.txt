@@ -132,16 +132,16 @@ Blocks end where their indentation does
 
 f(x)
     assert |i| > 1
-    a, y = x, for i j. i - j if i > j else 0
-    z = for i.
+    a, y = x, for i j: i - j if i > j else 0
+    z = for i:
         q = x[p=i]
         q * 2
-    fold l with s = z, t = 0
+    fold l with s = z, t = 0:
 
         # a comment inside
         s + 1, t
   # still inside
-    sum{i} for i.
+    sum{i} for i:
         x
 # a comment outside
 g(x) = x
@@ -180,7 +180,7 @@ f(a)
         [1, a],
         [a, 0],
     ]
-    k{i → j} *d [d: for i. a, 2]
+    k{i → j} *d [d: for i: a, 2]
 
 ---
 
@@ -197,3 +197,31 @@ f(a)
           (row (identifier) (number))))
       (contraction (rename (identifier) (index_list (index) (index))) (contract_operator)
         (array (index) (for_expression (index) (identifier)) (number))))))
+
+==================
+Bounds and loops on one line
+==================
+
+f(x[p]) = max{r} for q < |p| // 2, r < 2: x[p=q + r]
+
+g(a)
+    y = fold s < 6 with x = 1, z = a: (x + 1, z)
+    for i j < 3:
+        i < j
+
+---
+
+(source_file
+  (function_definition (identifier) (parameter_list (parameter (identifier) (type (shape (index)))))
+    (reduction (index)
+      (for_expression
+        (bound (index) (binary_expression (length (index)) (number)))
+        (bound (index) (number))
+        (selection (identifier) (select (index) (binary_expression (identifier) (identifier)))))))
+  (function_definition (identifier) (parameter_list (parameter (identifier)))
+    (block
+      (assignment (target (identifier))
+        (fold (bound (index) (number)) (loop_variable (identifier) (number)) (loop_variable (identifier) (identifier))
+          (tuple (binary_expression (identifier) (number)) (identifier))))
+      (for_expression (index) (bound (index) (number))
+        (block (binary_expression (identifier) (identifier)))))))

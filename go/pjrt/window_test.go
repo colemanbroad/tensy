@@ -15,19 +15,19 @@ func TestWindows(t *testing.T) {
 		body    string
 		gathers int // reads of the padded signal, which are not windows
 	}{
-		{body: "max{k} for p k. x[p=T] if 0 ≤ T < |p| else -inf"},
-		{body: "max{k} for p k. x[p=T] if 0 ≤ T < |p| else 0.5"},
-		{body: "min{k} for p k. x[p=T] if |p| > T and not T < 0 else inf"},
-		{body: "max{k} for p k. x[p=T]", gathers: 1}, // repeats the edges
-		{body: "mean{k} for p k. x[p=T] if 0 ≤ T < |p| else 0"},
-		{body: "sum{k} for p k. x[p=T] if 2 ≤ T < 5 else 0"},
-		{body: "sum{k} for p k. x[p=T] * (0 ≤ T < |p|)", gathers: 1},
-		{body: "sum{k} (for p k. x[p=T] if 0 ≤ T < |p| else 0)^2"},
-		{body: "max{k} (2 * exp(-(for p k. x[p=T] if 0 ≤ T < |p| else inf)) + 1)"},
-		{body: "x if any{k} ((for p k. x[p=T] if 0 ≤ T < |p| else 0) > 0.3) else 0"},
-		{body: "x * max{p k} for p k. x[p=T] if 0 ≤ T < |p| else -inf"},
-		{body: "max{k l} for p b k l. x[p=T b=b + l - 1] if 0 ≤ T < |p| and 0 ≤ b + l - 1 < |b| else -inf"},
-		{body: "max{k l} for b l. (for p k. x[p=T] if 0 ≤ T < |p| else -inf)[b=b + l - 1] if 0 ≤ b + l - 1 < |b| else -inf"},
+		{body: "max{k} for p k: x[p=T] if 0 ≤ T < |p| else -inf"},
+		{body: "max{k} for p k: x[p=T] if 0 ≤ T < |p| else 0.5"},
+		{body: "min{k} for p k: x[p=T] if |p| > T and not T < 0 else inf"},
+		{body: "max{k} for p k: x[p=T]", gathers: 1}, // repeats the edges
+		{body: "mean{k} for p k: x[p=T] if 0 ≤ T < |p| else 0"},
+		{body: "sum{k} for p k: x[p=T] if 2 ≤ T < 5 else 0"},
+		{body: "sum{k} for p k: x[p=T] * (0 ≤ T < |p|)", gathers: 1},
+		{body: "sum{k} (for p k: x[p=T] if 0 ≤ T < |p| else 0)^2"},
+		{body: "max{k} (2 * exp(-(for p k: x[p=T] if 0 ≤ T < |p| else inf)) + 1)"},
+		{body: "x if any{k} ((for p k: x[p=T] if 0 ≤ T < |p| else 0) > 0.3) else 0"},
+		{body: "x * max{p k} for p k: x[p=T] if 0 ≤ T < |p| else -inf"},
+		{body: "max{k l} for p b k l: x[p=T b=b + l - 1] if 0 ≤ T < |p| and 0 ≤ b + l - 1 < |b| else -inf"},
+		{body: "max{k l} for b l: (for p k: x[p=T] if 0 ≤ T < |p| else -inf)[b=b + l - 1] if 0 ≤ b + l - 1 < |b| else -inf"},
 	} {
 		for _, at := range []string{"p + k - 1", "p + 2 * k - 3", "p - k + 1", "|p| - p + k - 2"} {
 			program := func(at string) *Program {
@@ -54,20 +54,20 @@ func TestWindows(t *testing.T) {
 // with the same program after adding zeros from an input to T, which hides it.
 func TestConvolutions(t *testing.T) {
 	for _, body := range []string{
-		"(for p u. x[p=T] if 0 ≤ T < |p| else 0) *{u c} w",
-		"(for u p. x[p=T] if |p| > T and not T < 0 else 0) *{u c} w",
-		"for p b d. sum{u c} for u. (x[p=T] * w if 0 ≤ T < |p| else 0)",
-		"for p b d. sum{u c} for u. x[p=T] * w * (0 ≤ T < |p|)",
-		"for p b d. sum{u c} for u. x[p=T] * w * (0 ≤ T < |p|) * (u ≠ 1) * m",
-		"(for p u. x[p=T] if 0 ≤ T < |p| else 1) *{u c} w",
-		"(for p u. x[p=T] if 2 ≤ T < |p| - 1 else 0) *{u c} w",
-		"(for p u. x[p=T]) *{u c} w",
-		"exp(for p u. x[p=T] if 0 ≤ T < |p| else -inf) *{u c} w",
-		"for p b d. sum{u c} for u. (x[p=T] if 0 ≤ T < |p| else 0) * w[c=0]",
-		"for p b d. sum{u c} for u. (x[p=T b=1 - b] if 0 ≤ T < |p| else 0) * w",
-		"for p b d. sum{u c} for u. (x[p=T c=1] if 0 ≤ T < |p| else 0) * w",
-		"for p b d. sum{u c} for u. (x[p=T] * m[p=T] * w if 0 ≤ T < |p| else 0)",
-		"for p. ((for q u. x[p=2 * q + T] if 0 ≤ 2 * q + T < |p| else 0) *{u c} w)[q=p // 2]",
+		"(for p u: x[p=T] if 0 ≤ T < |p| else 0) *{u c} w",
+		"(for u p: x[p=T] if |p| > T and not T < 0 else 0) *{u c} w",
+		"for p b d: sum{u c} for u: (x[p=T] * w if 0 ≤ T < |p| else 0)",
+		"for p b d: sum{u c} for u: x[p=T] * w * (0 ≤ T < |p|)",
+		"for p b d: sum{u c} for u: x[p=T] * w * (0 ≤ T < |p|) * (u ≠ 1) * m",
+		"(for p u: x[p=T] if 0 ≤ T < |p| else 1) *{u c} w",
+		"(for p u: x[p=T] if 2 ≤ T < |p| - 1 else 0) *{u c} w",
+		"(for p u: x[p=T]) *{u c} w",
+		"exp(for p u: x[p=T] if 0 ≤ T < |p| else -inf) *{u c} w",
+		"for p b d: sum{u c} for u: (x[p=T] if 0 ≤ T < |p| else 0) * w[c=0]",
+		"for p b d: sum{u c} for u: (x[p=T b=1 - b] if 0 ≤ T < |p| else 0) * w",
+		"for p b d: sum{u c} for u: (x[p=T c=1] if 0 ≤ T < |p| else 0) * w",
+		"for p b d: sum{u c} for u: (x[p=T] * m[p=T] * w if 0 ≤ T < |p| else 0)",
+		"for p: ((for q u: x[p=2 * q + T] if 0 ≤ 2 * q + T < |p| else 0) *{u c} w)[q=p // 2]",
 	} {
 		for _, at := range []string{"p + u - 1", "p + 2 * u - 3", "p - u + 1", "|p| - p + u - 2"} {
 			if strings.Contains(body, "q u") {
@@ -105,8 +105,8 @@ func TestConvolutions(t *testing.T) {
 // products of matrices, at least in the backward pass. They must agree with the
 // same program after adding zeros from an input to T, which hides them.
 func TestProducts(t *testing.T) {
-	const line = "(for p u. x[p=T] if 0 ≤ T < |p| else 0) *{u c} w[v=0]"
-	const image = "(for p q u v. x[p=T q=q + v - 1] if 0 ≤ T < |p| and 0 ≤ q + v - 1 < |q| else 0) *{u v c} w"
+	const line = "(for p u: x[p=T] if 0 ≤ T < |p| else 0) *{u c} w[v=0]"
+	const image = "(for p q u v: x[p=T q=q + v - 1] if 0 ≤ T < |p| and 0 ≤ q + v - 1 < |q| else 0) *{u v c} w"
 	for _, c := range []struct {
 		body        string
 		c, d, convs int64 // convs counts those in the loss and one gradient
@@ -159,7 +159,7 @@ func TestJoins(t *testing.T) {
 	} {
 		for _, n := range []int64{1, 3} {
 			program := func(at, grad string) *Program {
-				src := "f(x[i b], y[j b], w[p b], tok : [i]int, z : int)\n    r = for p b. " + strings.ReplaceAll(c.body, "P", at) + "\n    sum{p b} w * r^2\n"
+				src := "f(x[i b], y[j b], w[p b], tok : [i]int, z : int)\n    r = for p b: " + strings.ReplaceAll(c.body, "P", at) + "\n    sum{p b} w * r^2\n"
 				return compiled(t, load(t, "", src), "f", compile.Options{Float: "f64", Grad: grad, Dims: map[string]int64{"i": n, "j": 4 - n, "p": 4, "b": 2}})
 			}
 			if p := program("p", ""); strings.Count(p.MLIR, `stablehlo.gather"`) != c.gathers || strings.Contains(p.MLIR, "stablehlo.concatenate") != (c.gathers < 2) {
@@ -185,22 +185,22 @@ func TestJoins(t *testing.T) {
 // an input 1, which hides it. Some edges point outside the nodes.
 func TestScatters(t *testing.T) {
 	for _, body := range []string{
-		"for v. sum{e} x * (to == V)",
-		"for v. sum{e} (V == to) * x",
-		"for v. sum{e} (x if to == V else 0)",
-		"for v. sum{e} (x if not to ≠ V and on else 0)",
-		"for v. sum{e} x * (to == V and on)",
-		"for v. sum{e} x * (on and x > 0 and to == V)",
-		"for v. sum{e} x * (to - V == 0)",
-		"for v. sum{e} x * (to == V + 1)",
-		"for v. sum{e} x * (|v| - 1 - V == to)",
-		"for v. sum{e} for e. x * (e // 3 - V == 1 - e % 2)",
-		"for v. sum{e} exp(x if to == V and on else -inf)",
-		"for v. x[e=0] * sum{e} (to == V)",
-		"for v. max{e} (x if to == V else -inf)",
-		"for v. max{e} (x if on and to == V - 1 else -inf)",
-		"for v. min{e} (x if to == V and on and x > 0 else inf)",
-		"for v. 1.0 + x[e=1] if any{e} (to == V and on) else x[e=0]",
+		"for v: sum{e} x * (to == V)",
+		"for v: sum{e} (V == to) * x",
+		"for v: sum{e} (x if to == V else 0)",
+		"for v: sum{e} (x if not to ≠ V and on else 0)",
+		"for v: sum{e} x * (to == V and on)",
+		"for v: sum{e} x * (on and x > 0 and to == V)",
+		"for v: sum{e} x * (to - V == 0)",
+		"for v: sum{e} x * (to == V + 1)",
+		"for v: sum{e} x * (|v| - 1 - V == to)",
+		"for v: sum{e} for e: x * (e // 3 - V == 1 - e % 2)",
+		"for v: sum{e} exp(x if to == V and on else -inf)",
+		"for v: x[e=0] * sum{e} (to == V)",
+		"for v: max{e} (x if to == V else -inf)",
+		"for v: max{e} (x if on and to == V - 1 else -inf)",
+		"for v: min{e} (x if to == V and on and x > 0 else inf)",
+		"for v: 1.0 + x[e=1] if any{e} (to == V and on) else x[e=0]",
 	} {
 		program := func(v, grad string) *Program {
 			src := "|v| = 5\nf(x[e m], to : [e]int, on : [e]bool, y[v m], one : int)\n    r = " + strings.ReplaceAll(body, "V", v) + "\n    sum{v m} y * (r if -inf < r < inf else 0)\n"

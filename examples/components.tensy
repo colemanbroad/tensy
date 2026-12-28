@@ -14,8 +14,8 @@ smaller(a[...], b[...]) = a if a < b else b
 
 # Along p, accept only smaller positive labels. A zero center stays zero.
 spread_ids(labels : [p ...]int) → [p ...]int
-    prev = for p. labels[p=p - 1] if p > 0 else 0
-    next = for p. labels[p=p + 1] if p + 1 < |p| else 0
+    prev = for p: labels[p=p - 1] if p > 0 else 0
+    next = for p: labels[p=p + 1] if p + 1 < |p| else 0
     best = prev if 0 < prev < labels else labels
     next if 0 < next < best else best
 
@@ -23,12 +23,10 @@ spread_ids(labels : [p ...]int) → [p ...]int
 # travels one edge per step, so N - 1 steps suffice for N pixels.
 # Other indices, such as the z of a stack, are independent images.
 components2d(mask : [h w ...]bool, steps : int) → [h w ...]int
-    |i| = steps
-    fold i with labels = (for h w. h * |w| + w + 1 if mask else 0)
+    fold i < steps with labels = (for h w: h * |w| + w + 1 if mask else 0):
         smaller(spread_ids{h}(labels), spread_ids{w}(labels))
 
 # Six neighbors in a volume.
 components(mask : [z h w]bool, steps : int) → [z h w]int
-    |i| = steps
-    fold i with labels = (for z h w. (z * |h| + h) * |w| + w + 1 if mask else 0)
+    fold i < steps with labels = (for z h w: (z * |h| + h) * |w| + w + 1 if mask else 0):
         smaller(spread_ids{z}(labels), smaller(spread_ids{h}(labels), spread_ids{w}(labels)))

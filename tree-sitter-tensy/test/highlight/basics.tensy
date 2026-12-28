@@ -51,20 +51,25 @@ look(w : GptW, tk : [t]&vo)
 #          ^ variable.parameter
 #                 ^ operator
 #                   ^ variable.parameter
-    y = fold t with x = z
+    y = fold t with x = z:
 #       ^ keyword
 #            ^ variable.parameter
         x + w.b
-    v = for t. t / |t|
+    v = for t: t / |t|
 #       ^ keyword
 #           ^ variable.parameter
 #                   ^ variable.parameter
-    n = scan l with x = v
+    n = scan l with x = v:
 #       ^ keyword
 #            ^ variable.parameter
 #              ^ keyword
         block(x, w)
 #       ^ function.call
+    o = for t r < |t| // 2: t + r
+#           ^ variable.parameter
+#             ^ variable.parameter
+#               ^ operator
+#                         ^ punctuation.delimiter
     grad{w}(loss)(w, n)
 #   ^ function.builtin
 #           ^ function.call

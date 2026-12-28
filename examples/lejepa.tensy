@@ -15,11 +15,11 @@ index
 sigreg(x[n d ...], dirs[d r])
     |k|    = 17
     dt     = 3 / (|k| - 1)
-    t      = for k. k * dt
+    t      = for k: k * dt
     phi    = exp(-0.5 * t^2)
-    weight = for k. dt * phi if k == 0 or k == |k| - 1 else 2 * dt * phi
+    weight = for k: dt * phi if k == 0 or k == |k| - 1 else 2 * dt * phi
     proj   = x *d l2norm{d}(dirs, 1e-8)
-    phase  = for k. proj * t
+    phase  = for k: proj * t
     err    = ((mean{n} cos(phase)) - phi)^2 + (mean{n} sin(phase))^2
     |n| * mean{r} (err *k weight)
 

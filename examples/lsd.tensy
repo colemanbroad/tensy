@@ -22,7 +22,7 @@ type Descriptor
 # Zero-padded filter along one axis.
 blur1(a[p ...], g[k]) → [p ...]
     r   = (|k| - 1) // 2
-    win = for p k. a[p=p + k - r] if 0 ≤ p + k - r < |p| else 0
+    win = for p k: a[p=p + k - r] if 0 ≤ p + k - r < |p| else 0
     win *k g
 
 # 3D separable filter over any scalar, vector or tensor volume.
@@ -33,7 +33,7 @@ blur3(a[z y x ...], gz[kz], gy[ky], gx[kx]) → [z y x ...]
 
 gaussian(size : int, sigma) → [k]
     |k| = size
-    softmax{k}(for k. -0.5 * ((k - (size - 1) // 2) / sigma)^2)
+    softmax{k}(for k: -0.5 * ((k - (size - 1) // 2) / sigma)^2)
 
 # Correlation of two axes, from the mean m of their product.
 correlation(m[...], mu1[...], mu2[...], v1[...], v2[...])
@@ -68,8 +68,8 @@ lsd3d(seg : [z y x]int, lbs : [lb]int, sv[d], vs[d], nz : int, ny : int, nx : in
     gz     = gaussian{→ kz}(nz, sv[d=0])
     gy     = gaussian{→ ky}(ny, sv[d=1])
     gx     = gaussian{→ kx}(nx, sv[d=2])
-    coords = for z y x. [d: z, y, x] * vs
-    raw = fold lb with acc = 0
+    coords = for z y x: [d: z, y, x] * vs
+    raw = fold lb with acc = 0:
         acc if lbs ≤ 0 else acc + lsd_label(seg, coords, lbs, gz, gy, gx, sigma)
     fg = 1.0 if seg ≠ 0 else 0.0
     Descriptor(

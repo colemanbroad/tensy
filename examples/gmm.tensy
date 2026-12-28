@@ -1,7 +1,7 @@
 # Gaussian mixture fitted by expectation maximization, with diagonal or full covariance.
 # Uses stdlib.tensy: softmax, lse, cholesky, tril_solve.
 #
-# `for n k.` pairs every sample with every component, so the densities only
+# `for n k:` pairs every sample with every component, so the densities only
 # mention d.
 
 index
@@ -16,18 +16,17 @@ log_normal(x[d], mu[d], variance[d]) = -0.5 * sum{d} (log(2 * pi * variance) + (
 
 # Log of the joint probability of each sample and component.
 joint(data[n d], mu[k d], variance[k d], weight[k]) → [n k]
-    for n k. log(weight) + log_normal(data, mu, variance)
+    for n k: log(weight) + log_normal(data, mu, variance)
 
 log_likelihood(data[n d], mu[k d], variance[k d], weight[k])
     sum{n} lse{k}(joint(data, mu, variance, weight))
 
 em(data[n d], mu[k d], variance[k d], weight[k], steps : int)
-    |i| = steps
-    fold i with mu = mu, variance = variance, weight = weight
+    fold i < steps with mu = mu, variance = variance, weight = weight:
         resp  = softmax{k}(joint(data, mu, variance, weight))
         count = sum{n} resp
         mu'   = resp *n data / count
-        diff  = for n k. data - mu'
+        diff  = for n k: data - mu'
         mu', resp *n diff^2 / count + 1e-6, count / |n|
 
 # ---- full covariance ----
@@ -36,21 +35,20 @@ em(data[n d], mu[k d], variance[k d], weight[k], steps : int)
 log_normal_full(x[d], mu[d], cov[d d'])
     l       = cholesky{d d'}(cov)
     y       = tril_solve(l, x - mu)
-    log_det = 2 * sum{d} for d. log(l[d'=d])
+    log_det = 2 * sum{d} for d: log(l[d'=d])
     -0.5 * (|d| * log(2 * pi) + log_det + sum{d} y^2)
 
 joint_full(data[n d], mu[k d], cov[k d d'], weight[k]) → [n k]
-    for n k. log(weight) + log_normal_full(data, mu, cov)
+    for n k: log(weight) + log_normal_full(data, mu, cov)
 
 log_likelihood_full(data[n d], mu[k d], cov[k d d'], weight[k])
     sum{n} lse{k}(joint_full(data, mu, cov, weight))
 
 em_full(data[n d], mu[k d], cov[k d d'], weight[k], steps : int)
-    |i| = steps
-    fold i with mu = mu, cov = cov, weight = weight
+    fold i < steps with mu = mu, cov = cov, weight = weight:
         resp  = softmax{k}(joint_full(data, mu, cov, weight))
         count = sum{n} resp
         mu'   = resp *n data / count
-        diff  = for n k. data - mu'
-        ridge = for d d'. 1e-6 if d == d' else 0
+        diff  = for n k: data - mu'
+        ridge = for d d': 1e-6 if d == d' else 0
         mu', (resp * diff) *n diff{d → d'} / count + ridge, count / |n|

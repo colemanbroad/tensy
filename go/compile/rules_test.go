@@ -19,26 +19,26 @@ func TestRules(t *testing.T) {
 pool(x[p ...]) → [q ...]
     |q| = |p| // 2
     |r| = 2
-    max{r} for q r. x[p=2 * q + r]
+    max{r} for q r: x[p=2 * q + r]
 double(x[p ...]) → [q ...]
     |r| = 2
-    (for p r. x){(p r) → q}
+    (for p r: x){(p r) → q}
 pairs(x[p ...]) → [q j ...]
     |j| = 2
     x{p → (q j)}
 `
 	for src, want := range map[string]string{
-		"f(x[p], y[q]) = x + for p. y[q=p]":                                            "f(x[p], y[q]) → [p]float",
+		"f(x[p], y[q]) = x + for p: y[q=p]":                                            "f(x[p], y[q]) → [p]float",
 		"f(x[p], y[q])\n    assert |p| == |q|\n    x":                                  "f(x[p], y[q]) → [p]float where |p| = |q|",
-		"f(x[p])\n    |q| = 3\n    for q. 1.0 + x[p=q]":                                "f(x[p]) → [q]float where |q| = 3",
+		"f(x[p])\n    |q| = 3\n    for q: 1.0 + x[p=q]":                                "f(x[p]) → [q]float where |q| = 3",
 		"f(x[p])\n    assert |p| == 3\n    x":                                          "f(x[p]) → [p]float where |p| = 3",
 		"f(x[p]) = x - [p: 0, 9.8]":                                                    "f(x[p]) → [p]float where |p| = 2",
 		"f(x[p]) = [i j: [x, 0], [1, x]]":                                              "f(x[p]) → [p i j]float where |i| = 2 and |j| = 2",
 		"f(x[n])\n    |a| = 2\n    |b| = |n| // 2\n    assert |a| * |b| == |n|\n    x": "f(x[n]) → [n]float where |n| % 2 = 0",
 		// lengths of the result
 		"f(x[p]) = pool(x)": "f(x[p]) → [q]float where |q| = |p| // 2",
-		"f(x[p], k : int)\n    |s| = (|p| - k) // 2 + 1\n    for s. x[p=s]":    "f(x[p], k : int) → [s]float where |s| = (|p| - k) // 2 + 1",
-		"f(x[p], k : int)\n    |s| = k if k < |p| else |p|\n    for s. x[p=s]": "f(x[p], k : int) → [s]float where |s| = min(k, |p|)",
+		"f(x[p], k : int)\n    |s| = (|p| - k) // 2 + 1\n    for s: x[p=s]":    "f(x[p], k : int) → [s]float where |s| = (|p| - k) // 2 + 1",
+		"f(x[p], k : int)\n    |s| = k if k < |p| else |p|\n    for s: x[p=s]": "f(x[p], k : int) → [s]float where |s| = min(k, |p|)",
 		"f(x[a b]) = x{(a b) → c}":                                             "f(x[a b]) → [c]float where |c| = |a| * |b|",
 		"f(x[p]) = double{q → s}(double(x))":                                   "f(x[p]) → [s]float where |s| = 4 * |p|",
 		"f(x[p]) = pool{q → s}(double(x))":                                     "f(x[p]) → [s]float where |s| = |p|",

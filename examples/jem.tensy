@@ -111,26 +111,26 @@ tembed(d : JemIn, tw : TeachW) = patchembed(d.vt, tw.enc.wp, tw.enc.bp)
 # Residual stream of the teacher after each block.
 tstream(d : JemIn, tw : TeachW)
     te  = tembed(d, tw)
-    pos = for gz gy gx. sincos{→ dim}(gz, gy, gx)
+    pos = for gz gy gx: sincos{→ dim}(gz, gy, gx)
     residreg{(gz gy gx) dim reg}(te + pos, tw.enc, tw.rg)
 
 # The same for the student, with masked tokens replaced by w.mt.
 sstream(d : JemIn, w : JemW)
     se  = patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
-    pos = for gz gy gx. sincos{→ dim}(gz, gy, gx)
+    pos = for gz gy gx: sincos{→ dim}(gz, gy, gx)
     residreg{(gz gy gx) dim reg}((w.mt if d.ms else se) + pos, w.core.enc, w.core.rg)
 
 # Where each student token sits in the teacher view, per axis.
-dz(d : JemIn) = for gz. gz + d.so.z - d.t_o.z
-dy(d : JemIn) = for gy. gy + d.so.y - d.t_o.y
-dx(d : JemIn) = for gx. gx + d.so.x - d.t_o.x
+dz(d : JemIn) = for gz: gz + d.so.z - d.t_o.z
+dy(d : JemIn) = for gy: gy + d.so.y - d.t_o.y
+dx(d : JemIn) = for gx: gx + d.so.x - d.t_o.x
 
 # Student tokens that fall inside the teacher crop.
 inside(d : JemIn)
     z = dz(d)
     y = dy(d)
     x = dx(d)
-    for gz gy gx. 0 ≤ z < |gz| and 0 ≤ y < |gy| and 0 ≤ x < |gx|
+    for gz gy gx: 0 ≤ z < |gz| and 0 ≤ y < |gy| and 0 ≤ x < |gx|
 
 # Teacher values at the student's tokens. Tokens outside the crop read the
 # nearest one, and `inside` gives them no weight.
@@ -173,14 +173,14 @@ klterm(d : JemIn, w : JemW, tw : TeachW, iv : int)
     ts  = tstream(d, tw)
     ss  = sstream(d, w)
     use = inside(d) and (not d.ms if iv == 1 else d.ms)
-    sum{tgt} for tgt.
+    sum{tgt} for tgt:
         tl = jemhead(layerat(d.lt, ts), tw.hd)
         lq = logsoftmax{proto}(jemhead(layerat(d.lt, ss), w.core.hd))
         lweight(d.lt, |l|) * wmean{(b gz gy gx)}(kldiv(align(tl, d), lq), use)
 
 rglobal(d : JemIn, w : JemW)
     ss = sstream(d, w)
-    sum{tgt} for tgt.
+    sum{tgt} for tgt:
         logp = logsoftmax{proto}(jemhead(layerat(d.lt, ss), w.core.hd))
         lweight(d.lt, |l|) * collapse_logp(logp)
 
@@ -190,7 +190,7 @@ rstruct(d : JemIn, w : JemW, tw : TeachW)
     s  = layernorm(ss[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
     ts = tstream(d, tw)
     te = tembed(d, tw)
-    mean{str} for str.
+    mean{str} for str:
         t = te if d.ls == 0 else layerat(d.ls, ts)
         structure(s, align(t, d), d.rn, inside(d), w.sh)
 

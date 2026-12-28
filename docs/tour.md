@@ -10,7 +10,7 @@ triangle() = [i d: [0, 0], [3, 0], [0, 4]]
 
 distances(x[i d])
     y = x{i → j}
-    sqrt(for i j. sum{d} (x - y)^2)
+    sqrt(for i j: sum{d} (x - y)^2)
 ```
 
 ```text
@@ -31,11 +31,11 @@ shared `d` keeps the coordinates lined up.
 
 Take row B, column C. Subtracting `(0, 4)` from `(3, 0)` gives
 `(3, -4)`. Square those differences, sum over `d`, and take the square
-root to get **5**. `for i j.` does this for every pair.
+root to get **5**. `for i j:` does this for every pair.
 
 ## Predict the shape
 
-In `distances`, **delete `for i j.`** Before you look at the message, make a
+In `distances`, **delete `for i j:`** Before you look at the message, make a
 prediction. NumPy would stretch both sides. What will Tensy do?
 
 <details>
@@ -44,19 +44,19 @@ prediction. NumPy would stretch both sides. What will Tensy do?
 It refuses.
 
 ```text
-this combines [i] with [j], so neither side has every index. To pair all positions, write `for i j.` in front
+this combines [i] with [j], so neither side has every index. To pair all positions, write `for i j:` in front
 ```
 
 Inside `sum{d}`, `x` still has `i` and `y` still has `j`. When one side has
 every index of the other, the smaller one repeats. When neither does, you have
 to say that you want all pairs.
 
-Now **change `y = x{i → j}` to `y = x`** as well, and leave `for i j.` out. Both
+Now **change `y = x{i → j}` to `y = x`** as well, and leave `for i j:` out. Both
 sides have `i`, so each point is paired only with itself, and you get three
 zeros.
 
 For a third experiment, restore the program and change the last line to
-`for i j. sum{d} abs(x - y)`. If you can only walk horizontally and vertically,
+`for i j: sum{d} abs(x - y)`. If you can only walk horizontally and vertically,
 the trip from B to C takes 7 units. The other two sides stay the same.
 
 </details>
@@ -68,8 +68,7 @@ work if you already know which pairs are connected. Let's try a smaller
 version and keep just the two short sides of our triangle.
 
 ```tensy
-edge_lengths(x[i d], a : [e]&i, b : [e]&i)
-    sqrt(sum{d} (x[i=a] - x[i=b])^2)
+edge_lengths(x[i d], a : [e]&i, b : [e]&i) = sqrt(sum{d} (x[i=a] - x[i=b])^2)
 
 sides() = edge_lengths(triangle(), [e: 0, 0], [e: 1, 2])
 ```
@@ -118,9 +117,7 @@ must return a single number.
 fit(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
 descend(w[d], x[i d], y[i])
-    |step| = 100
-    fold step with w = w
-        w - 0.1 * grad{w}(fit)(w, x, y)
+    fold step < 100 with w = w: w - 0.1 * grad{w}(fit)(w, x, y)
 ```
 
 `fold step with w = w` carries `w` from one step to the next and returns the last

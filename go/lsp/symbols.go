@@ -335,19 +335,14 @@ var reserved = slices.Concat(syntax.Keywords, syntax.Reductions, compile.Builtin
 // indices takes the names that are left over. In a definition, a name always means the same index.
 func (t *table) indices(f *syntax.File) {
 	toks := f.Tokens
-	sets := func(i int) bool { // |i| = …
-		return i > 0 && i+2 < len(toks) && toks[i-1].Text == "|" && toks[i+1].Text == "|" && toks[i+2].Text == "="
-	}
 	shared := map[string]*Symbol{}
 	t.own[f.Path] = shared
-	for i, tok := range toks {
-		if sets(i) && toks[i-1].Col == 0 {
-			shared[tok.Text] = &Symbol{Name: tok.Text, Kind: "index", Owner: f.Path, Def: tok.Pos}
-		}
-	}
 	parsed := map[int]bool{} // the lines where definitions start
 	for _, st := range f.Consts {
 		parsed[st.At().Line] = true
+		if s, ok := st.(*syntax.SetLen); ok {
+			shared[s.Index.ID] = &Symbol{Name: s.Index.ID, Kind: "index", Owner: f.Path, Def: s.Index.Pos}
+		}
 	}
 	for _, r := range f.Records {
 		parsed[r.Line] = true
@@ -386,7 +381,7 @@ func (t *table) indices(f *syntax.File) {
 				s = &Symbol{Name: n.ID, Kind: "index", Owner: owner, Def: n.Pos}
 				own[n.ID] = s
 			}
-			if sets(i) {
+			if _, ok := f.Lengths[n.Pos]; ok {
 				s.Def = n.Pos
 			}
 			x, _ := f.Index(n.ID)

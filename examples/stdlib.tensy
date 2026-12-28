@@ -78,20 +78,18 @@ affine(x[i ...], w[i j], bs[j]) = x *i w + bs
 
 # Lower-triangular l with m = l lᵀ.
 cholesky(m[i j ...]) → [i j ...]
-    |k| = |i|
-    l, a = fold k with l = 0 * m, a = m
+    l, a = fold k < |i| with l = 0 * m, a = m:
         piv = sqrt(a[i=k j=k])
-        col = for i. a[j=k] / piv if i ≥ k else 0
-        l'  = for j. col if j == k else l
-        l', for i j. a - col * col{i → j}
+        col = for i: a[j=k] / piv if i ≥ k else 0
+        l'  = for j: col if j == k else l
+        l', for i j: a - col * col{i → j}
     l
 
 # Solves l y = b for lower-triangular l.
 tril_solve(l[i j ...], b[i ...]) → [i ...]
-    |k| = |i|
-    fold k with y = 0 * b
+    fold k < |i| with y = 0 * b:
         yk = (b[i=k] - l[i=k] *j y{i → j}) / l[i=k j=k]
-        for i. yk if i == k else y
+        for i: yk if i == k else y
 
 # Scaled dot-product attention. q keeps its other indices, such as its positions.
 attn(q[d ...], k[(s) d ...], v[(s) e ...]) = softmax{s}(q *d k / sqrt(|d|)) *s v
@@ -103,9 +101,7 @@ attn_masked(q[d ...], k[(s) d ...], v[(s) e ...], mk : [(s) ...]bool)
 gram(u[i k ...]) → [i j ...] = u *k u{i → j}
 
 # Products of all pairs, without those of an entry and itself.
-pairmask(a[i ...]) → [i j ...]
-    |j| = |i|
-    for i j. a * a{i → j} * (i ≠ j)
+pairmask(a[i ...]) → [i j ...] = for i j < |i|: a * a{i → j} * (i ≠ j)
 
 # ---- losses ----
 
@@ -123,11 +119,10 @@ rank(x[i ...]) = argsort{i} (argsort{i} x)
 smallest(x[i ...], k : int) → [i' ...]&i
     |i'|  = k if k < |i| else |i|
     order = argsort{i} x
-    for i'. order[i=i']
+    for i': order[i=i']
 
 concat(x[i ...], y[i' ...]) → [i" ...]
-    |i"| = |i| + |i'|
-    for i". x[i=i"] if i" < |i| else y[i'=i" - |i|]
+    for i" < |i| + |i'|: x[i=i"] if i" < |i| else y[i'=i" - |i|]
 
 # Moving average of tensors or records.
 ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
@@ -137,13 +132,10 @@ ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
 # Convolution with zero padding that keeps the size.
 conv(x[p c ...], w[u c c']) → [p c' ...]
     r   = (|u| - 1) // 2
-    win = for p u. x[p=p + u - r] if 0 ≤ p + u - r < |p| else 0
+    win = for p u: x[p=p + u - r] if 0 ≤ p + u - r < |p| else 0
     win *{u c} w
 
-maxpool(x[p ...]) → [p' ...]
-    |p'| = |p| // 2
-    |r|  = 2
-    max{r} for p' r. x[p=2 * p' + r]
+maxpool(x[p ...]) → [p' ...] = max{r} for p' < |p| // 2, r < 2: x[p=2 * p' + r]
 
 maxpool2d(x[h w ...]) → [h' w' ...] = maxpool{w → w'}(maxpool{h → h'}(x))
 

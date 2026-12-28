@@ -36,11 +36,10 @@ Here is a network with two hidden layers, its loss, and Adam.
 ```tensy
 net(x[d ...], p : Net) = tanh(tanh(x *d p.wa + p.ba) *h p.wb + p.bb) *h' p.wc
 
-loss(p : Net, x[c n d]) = mean{c n} for c. log(1 + exp((1 - 2 * c) * net(x, p)))
+loss(p : Net, x[c n d]) = mean{c n} for c: log(1 + exp((1 - 2 * c) * net(x, p)))
 
 train(p : Net, x[c n d]) → [step]Net
-    |step| = 1000
-    trained, m, v = scan step with p = p, m = 0, v = 0
+    trained, m, v = scan step < 1000 with p = p, m = 0, v = 0:
         g  = grad{p}(loss)(p, x)
         m' = 0.9 * m + 0.1 * g
         v' = 0.99 * v + 0.01 * g^2
@@ -48,7 +47,7 @@ train(p : Net, x[c n d]) → [step]Net
     trained
 ```
 
-`*d` means multiply and sum over `d`. In the loss, `for c.` lets you use `c` as a
+`*d` means multiply and sum over `d`. In the loss, `for c:` lets you use `c` as a
 number, 0 for points of the first class and 1 for the second. `scan` repeats the
 update and passes `p`, `m` and `v` on to the next step. `p` holds every weight of
 the network, and `g`, `m` and `v` have the same fields. You write the update once,
@@ -145,7 +144,7 @@ Now start with fresh noise and follow the velocity.
 flow(z[c n d], p : Flow) → [s c n d]
     |s| = 100
     dt  = 1 / |s|
-    scan s with z = z
+    scan s with z = z:
         t  = s * dt
         v  = velocity(clean(z, t, p), z, t)
         z' = z + dt * v
@@ -171,12 +170,11 @@ into forces, and `scan` takes one time step after another.
 ```tensy
 potential(x[i d])
     y   = x{i → j}
-    gap = for i j. sqrt(sum{d} (x - y)^2 if i ≠ j else 1)
-    -sum{i j} for i j. 1 / gap if i < j else 0
+    gap = for i j: sqrt(sum{d} (x - y)^2 if i ≠ j else 1)
+    -sum{i j} for i j: 1 / gap if i < j else 0
 
 simulate(x[i d], v[i d], dt) → [t i d]
-    |t| = 640
-    path, speed = scan t with x = x, v = v
+    path, speed = scan t < 640 with x = x, v = v:
         v' = v - dt * grad{x}(potential)(x)
         x + dt * v', v'
     path
@@ -195,9 +193,8 @@ target? Ask for the gradient of the miss, through all 100 steps of the flight.
 miss(v[d], target[d]) = sum{d} (throw(v) - target)^2
 
 aim(target[d]) → [d]
-    |step| = 200
-    fold step with v = for d. 5.0
-        v - 0.1 * grad{v}(miss)(v, target)
+    start = for d: 5.0
+    fold step < 200 with v = start: v - 0.1 * grad{v}(miss)(v, target)
 ```
 
 For a target on the ground 10 meters away, `aim` finds `[10.76, 14.39]`. That
@@ -228,7 +225,7 @@ attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     q    = z[j=0]
     k    = z[j=1]{t → t'}
     v    = z[j=2]{t → t'}
-    mask = for t t'. t' ≤ t
+    mask = for t t': t' ≤ t
     a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)
     a *t' v *{head d} out
 ```
@@ -306,15 +303,15 @@ the individual gradients already gone. Getting them back takes something like
 sq_err(w[d], x[d], y) = (x *d w - y)^2
 
 clipped_grad(w[d], x[b d], y[b]) → [d]
-    g    = for b. grad{w}(sq_err)(w, x, y)
+    g    = for b: grad{w}(sq_err)(w, x, y)
     size = sqrt(sum{d} g^2)
     mean{b} g / (size if size > 1 else 1)
 ```
 
-`sq_err` is written for one example. `for b.` asks for its gradient at every
+`sq_err` is written for one example. `for b:` asks for its gradient at every
 `b`, so `g` has shape `[b d]`. The next two lines measure each gradient, shrink
-the ones longer than 1, and average. Put `mean{b}` in front of `for b.` and you
-get the ordinary batch gradient. The `for b.` line works just as well when `w` is
+the ones longer than 1, and average. Put `mean{b}` in front of `for b:` and you
+get the ordinary batch gradient. The `for b:` line works just as well when `w` is
 a whole struct of parameters, like GPT-2's.
 
 ## Graphs without a graph library
@@ -324,8 +321,8 @@ that stops being a problem.
 
 ```tensy
 neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
-    total = for v. sum{e} x[v=src] * (dst == v)
-    count = for v. sum{e} (dst == v)
+    total = for v: sum{e} x[v=src] * (dst == v)
+    count = for v: sum{e} (dst == v)
     total / (count if count > 0 else 1)
 ```
 
@@ -379,11 +376,11 @@ source behind the temperatures you measured.
 ## Try eight learning rates at once
 
 `descend` trains the [spiral network](#a-neural-network-trained-by-one-command) with
-plain gradient descent. Put `for r.` in front, and it trains one network for each learning
+plain gradient descent. Put `for r:` in front, and it trains one network for each learning
 rate, side by side.
 
 ```tensy
-sweep(p : Net, x[c n d], lr[r]) → [r] = for r. loss(descend(p, x, lr), x)
+sweep(p : Net, x[c n d], lr[r]) → [r] = for r: loss(descend(p, x, lr), x)
 ```
 
 ```text
@@ -407,7 +404,7 @@ over an image, multiply, and sum.
 conv2d(x[h w c], kernel[kh kw c c']) → [h' w' c']
     |h'| = |h| - |kh| + 1
     |w'| = |w| - |kw| + 1
-    (for h' w' kh kw. x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel
+    (for h' w' kh kw: x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel
 ```
 
 The compiler recognizes the pattern and hands XLA a single convolution. So you
@@ -422,19 +419,18 @@ square it and add it again and again. So write that loop for one point.
 
 ```tensy
 mandelbrot(cr, ci) → int
-    |t| = 300
-    zr, zi, steps = fold t with zr = 0, zi = 0, steps = 0
+    zr, zi, steps = fold t < 300 with zr = 0, zi = 0, steps = 0:
         near = zr^2 + zi^2 ≤ 4
         zr^2 - zi^2 + cr if near else zr, 2 * zr * zi + ci if near else zi, steps + near
     steps
 ```
 
-Put `for y x.` in front to get a picture. Give the coordinates one more index, and
+Put `for y x:` in front to get a picture. Give the coordinates one more index, and
 the same function makes a film that zooms in.
 
 ```tensy
-picture(cr[x], ci[y])          = for y x. mandelbrot(cr, ci)
-zoom(cr[frame x], ci[frame y]) = for frame y x. mandelbrot(cr, ci)
+picture(cr[x], ci[y])          = for y x: mandelbrot(cr, ci)
+zoom(cr[frame x], ci[frame y]) = for frame y x: mandelbrot(cr, ci)
 ```
 
 ![A film in a terminal that zooms into the edge of the Mandelbrot set, down to a spiral](docs/pictures/mandel.svg)
@@ -451,11 +447,10 @@ where you would sum. That finds the best way from `i` to `j` through any town
 
 ```tensy
 shortest(road[i j]) → [i j]
-    |hop| = 3
-    fold hop with best = road
+    fold hop < 3 with best = road:
         first = best{j → mid}
         rest  = best{i → mid}
-        min{mid} for i j mid. first + rest
+        min{mid} for i j mid: first + rest
 ```
 
 Every round doubles how many roads a path can take, so three rounds cover eight.
@@ -481,7 +476,7 @@ rows and `p'` its columns.
 rope(x[t d ...]) → [t d ...]
     |p|   = 2
     pairs = x{d → (k p)}
-    angle = for t k. t / 10000^(k / |k|)
+    angle = for t k: t / 10000^(k / |k|)
     turn  = [p p': [cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
     (pairs *p turn){(k p') → d}
 ```
@@ -495,7 +490,7 @@ over the images, so you name them.
 ```tensy
 clip_loss(image[b d], text[b d], scale)
     z    = scale * image *d text{b → b'}
-    pair = for b b'. b == b'
+    pair = for b b': b == b'
     -mean{b} sum{b'} pair * (logsoftmax{b'}(z) + logsoftmax{b}(z)) / 2
 ```
 
@@ -507,12 +502,10 @@ contains a `grad`.
 error(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
 adapt(w[d], x[i d], y[i]) → [d]
-    |step| = 5
-    fold step with w = w
-        w - 0.1 * grad{w}(error)(w, x, y)
+    fold step < 5 with w = w: w - 0.1 * grad{w}(error)(w, x, y)
 
 after_adapting(w[d], x[task i d], y[task i], x_new[task i d], y_new[task i])
-    mean{task} for task. error(adapt(w, x, y), x_new, y_new)
+    mean{task} for task: error(adapt(w, x, y), x_new, y_new)
 ```
 
 ## Mistakes show up before you run
@@ -560,14 +553,14 @@ the length is a multiple of 16.
 | `softmax(z, -1)` | `softmax{s}(z)` |
 | `einsum("btd,bsd->bts", q, k)` | `q *d k` |
 | `x - mu[None, :, None, None]` | `x - mu` |
-| `x[:, None] - x[None, :]` | `for i j. x - y`, where `y = x{i → j}` |
+| `x[:, None] - x[None, :]` | `for i j: x - y`, where `y = x{i → j}` |
 | `emb[tokens]` | `emb[vocab=tokens]` |
 | `x.view(B, T, H, C // H)` | `x{c → (h d)}` |
-| `F.one_hot(y, n)` | `for c. y == c` |
+| `F.one_hot(y, n)` | `for c: y == c` |
 | `lax.scan(step, x0, layers)` | `fold l with x = x0` |
 | `tree_map(lambda p, g: p - lr * g, params, grads)` | `params - lr * grads` |
 | `jax.grad(loss)(params, x)` | `grad{params}(loss)(params, x)` |
-| `vmap(grad(loss), (None, 0))(params, x)` | `for b. grad{params}(loss)(params, x)` |
+| `vmap(grad(loss), (None, 0))(params, x)` | `for b: grad{params}(loss)(params, x)` |
 
 ## Try it
 
@@ -589,10 +582,10 @@ any folder.
 ```tensy
 main(x[i d])
     y = x{i → j}
-    sqrt(for i j. sum{d} (x - y)^2)
+    sqrt(for i j: sum{d} (x - y)^2)
 ```
 
-`x{i → j}` is `x` with its rows called `j`. `for i j.` asks for every pair of
+`x{i → j}` is `x` with its rows called `j`. `for i j:` asks for every pair of
 rows, like `x[:, None] - x[None, :]`, while `d` keeps the coordinates aligned.
 Give it the corners of a 3–4–5 triangle.
 
@@ -619,9 +612,8 @@ regression.
 misfit(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
 main(x[i d], y[i])
-    |step| = 500
-    w = fold step with w = for d. 0.0
-        w - 0.1 * grad{w}(misfit)(w, x, y)
+    start = for d: 0.0
+    w     = fold step < 500 with w = start: w - 0.1 * grad{w}(misfit)(w, x, y)
     w
 ```
 
@@ -647,7 +639,7 @@ loss, grads = jax.jit(jax.value_and_grad(unet.unet_loss))(params, x, y)
 ```
 
 `params` is a dict with one entry per field of the record, and so is `grads`. Tensy
-writes the gradient, so JAX never looks inside. Instead of `jax.vmap`, put `for b.` in
+writes the gradient, so JAX never looks inside. Instead of `jax.vmap`, put `for b:` in
 the program. This is new and only tested with JAX 0.12.2.
 
 `tensy hlo` writes the program as [StableHLO](https://openxla.org/stablehlo), and

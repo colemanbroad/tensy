@@ -19,8 +19,7 @@ index
 
 # Keeps every token and weighs them all again for each query.
 softmax_attention(q[t k ...], key[t k ...], value[t v ...]) → [t v ...]
-    |t'| = |t|
-    past = for t t'. t' ≤ t
+    past = for t t' < |t|: t' ≤ t
     attn_masked(q, key{t → t'}, value{t → t'}, past)
 
 # Adds every token to the memory and forgets nothing. The features are positive, so
@@ -28,8 +27,8 @@ softmax_attention(q[t k ...], key[t k ...], value[t v ...]) → [t v ...]
 linear_attention(q[t k ...], key[t k ...], value[t v ...]) → [t v ...]
     ask  = elu(q) + 1
     mark = elu(key) + 1
-    memory, total, read = scan t with memory = 0, total = 0, read = 0
-        memory' = for k v. memory + mark * value
+    memory, total, read = scan t with memory = 0, total = 0, read = 0:
+        memory' = for k v: memory + mark * value
         total'  = total + mark
         memory', total', ask *k memory' / (ask *k total')
     read
@@ -41,8 +40,8 @@ elu(x[...]) = x if x > 0 else exp(x) - 1
 # The paper calls the arguments C, B, x, Δ and -A. As in the authors' code, key * step
 # stands for the exact key * (1 - exp(-step * rate)) / rate.
 mamba(q[t k ...], key[t k ...], value[t v ...], step[t v ...], rate[k v ...]) → [t v ...]
-    memory, read = scan t with memory = 0, read = 0
-        memory' = for k v. exp(-step * rate) * memory + key * step * value
+    memory, read = scan t with memory = 0, read = 0:
+        memory' = for k v: exp(-step * rate) * memory + key * step * value
         memory', q *k memory'
     read
 
@@ -50,10 +49,10 @@ mamba(q[t k ...], key[t k ...], value[t v ...], step[t v ...], rate[k v ...]) �
 # 0 and 1 choose the key features to keep and to erase, and the value features to write.
 # The paper calls the gates α, b and w.
 delta2(q[t k ...], key[t k ...], value[t v ...], keep[t k ...], erase[t k ...], write[t v ...]) → [t v ...]
-    memory, read = scan t with memory = 0, read = 0
+    memory, read = scan t with memory = 0, read = 0:
         kept    = keep * memory
         old     = (erase * key) *k kept
-        memory' = for k v. kept + key * (write * value - old)
+        memory' = for k v: kept + key * (write * value - old)
         memory', q *k memory'
     read
 
@@ -66,18 +65,18 @@ main()
     |t|   = 48
     |v|   = |t|
     |k|   = 3
-    topic = for t. floor(3 * uniform(t // 3 + 90))
-    key   = for t k. 1.0 if topic == k else 0
-    value = for t v. 1.0 if t == v else 0
-    erase = for t. [k: 0, 0.25, 1]
+    topic = for t: floor(3 * uniform(t // 3 + 90))
+    key   = for t k: 1.0 if topic == k else 0
+    value = for t v: 1.0 if t == v else 0
+    erase = for t: [k: 0, 0.25, 1]
 
     softmax = shade(softmax_attention(8 * key, key, value), key)
     linear  = shade(linear_attention(key, key, value), key)
-    mamba   = shade(mamba(key, key, value, for t v. 1.0, for k v. 0.1), key)
-    delta2  = shade(delta2(key, key, value, for t k. 1.0, erase, for t v. 1.0), key)
+    mamba   = shade(mamba(key, key, value, for t v: 1.0, for k v: 0.1), key)
+    delta2  = shade(delta2(key, key, value, for t k: 1.0, erase, for t v: 1.0), key)
     softmax, linear, mamba, delta2
 
 # Colors what token t reads by the topic of the token that it reads.
 shade(read[t v], key[t k]) → [t v rgb]
     color = [k rgb: [1, 0.5, 0], [0, 0.5, 1], [0.3, 0.9, 0.3]]
-    for t rgb. read / (max{v} read) * (key *k color){t → v}
+    for t rgb: read / (max{v} read) * (key *k color){t → v}

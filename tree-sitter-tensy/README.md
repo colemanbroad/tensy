@@ -47,7 +47,7 @@ for callers.
   which operation needs it, also inside the functions that `unet` calls. Over
   `b` in the `index` block, you see that for every function of the file. An
   index that nothing uses is only passed along. Then the function could take one
-  example, and its caller could write `for b.` in front.
+  example, and its caller could write `for b:` in front.
 - In `examples/unet.tensy`, try Find References on `wa` in `DConvW`.
   Fields with the same name in other record types have separate identities.
 - Rename an index in a type. The rename follows it into every field,

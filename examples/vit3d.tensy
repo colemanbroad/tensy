@@ -68,7 +68,7 @@ band(co[...], u : [...]int, d : int)
 # Position embedding of token coordinates, which may be fractional.
 sincos(cz[...], cy[...], cx[...]) → [d ...]float
     dz = 2 * (|d| // 6)
-    for d.
+    for d:
         z = band(cz, d, dz)
         y = band(cy, d - dz, dz)
         x = band(cx, d - 2 * dz, |d| - 2 * dz)
@@ -76,15 +76,13 @@ sincos(cz[...], cy[...], cx[...]) → [d ...]float
 
 # Tokens after every block, before the final norm.
 resid(h0[tok dim ...], p : EncW) → [l tok dim ...]
-    scan l with x = h0
-        block(x, p.bl[l=l])
+    scan l with x = h0: block(x, p.bl[l=l])
 
 # resid with learned register tokens, which join before block 0 and leave after the last.
 residreg(h0[(grid) dim ...], p : EncW, rg[reg dim]) → [l (grid) dim ...]
-    xl = scan l with x = concat{→ tok'}(h0{(grid) → tok}, rg)
+    xl = scan l with x = concat{→ tok'}(h0{(grid) → tok}, rg):
         block(x, p.bl[l=l])
-    |tok| = |grid|
-    (for tok. xl[tok'=tok]){tok → (grid)}
+    (for tok < |grid|: xl[tok'=tok]){tok → (grid)}
 
 # Final features of the patch tokens.
 trunk(h0[tok dim ...], p : EncW)
@@ -93,5 +91,5 @@ trunk(h0[tok dim ...], p : EncW)
 
 vit3d_loss(p : EncW, x[b ch vz vy vx], y[b dim])
     patches = patchembed(x, p.wp, p.bp)
-    pos     = for gz gy gx. sincos{→ dim}(gz, gy, gx)
+    pos     = for gz gy gx: sincos{→ dim}(gz, gy, gx)
     mse(mean{tok} trunk((patches + pos){(gz gy gx) → tok}, p), y)

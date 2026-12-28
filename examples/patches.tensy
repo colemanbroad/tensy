@@ -8,9 +8,8 @@ index
 
 # Reads `size` consecutive samples centered at p.
 windows(x[p ...], size : int, fill) → [p k ...]
-    |k| = size
     r   = size // 2
-    for p k. x[p=p + k - r] if 0 ≤ p + k - r < |p| else fill
+    for p k < size: x[p=p + k - r] if 0 ≤ p + k - r < |p| else fill
 
 # The same in two dimensions, with offsets u and v.
 windows2d(x[h w ...], high : int, wide : int, fill) → [h w u v ...]
@@ -31,7 +30,7 @@ local_max2d(x[h w ...], high : int, wide : int) → [h w ...]
 strided2d(x[h w ...], kern[u v], step : int) → [h' w' ...]
     |h'| = (|h| - |u|) // step + 1
     |w'| = (|w| - |v|) // step + 1
-    (for h' w' u v. x[h=h' * step + u w=w' * step + v]) *{u v} kern
+    (for h' w' u v: x[h=h' * step + u w=w' * step + v]) *{u v} kern
 
 # Subtracts two blurs of the same image, e.g. a 3×3 and a 5×9 Gaussian.
 bandpass(x[h w], narrow[u v], wide[u' v']) → [h w]

@@ -613,7 +613,7 @@ func (s *scope) grad(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		s.fail(e.Wrt.Pos, "%s has no parameter '%s'", f.ID, e.Wrt.ID)
 	}
 	args = slices.Clone(args)
-	// Inside `for b.` every b has its own loss, so each needs its own copy of the parameter.
+	// Inside `for b:` every b has its own loss, so each needs its own copy of the parameter.
 	var axes []string
 	var dims []int64
 	for _, a := range args {
@@ -643,7 +643,7 @@ func (s *scope) grad(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		s.fail(e.Pos, "grad needs one float, but %s returns %s", f.ID, loss)
 	}
 	if free := names(loss.free()); len(free) > 0 {
-		s.fail(e.Pos, "%s returns %s, not a single number. Write `for %s.` around the gradient of one loss, or sum the losses", f.ID, loss, strings.Join(free, " "))
+		s.fail(e.Pos, "%s returns %s, not a single number. Write `for %s:` around the gradient of one loss, or sum the losses", f.ID, loss, strings.Join(free, " "))
 	}
 	loss = s.order(loss, axes, dims)
 	var ds []*graph.Node

@@ -73,6 +73,8 @@ func Source(src string, ascii bool) string {
 func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 	r := &row{split: -1, op: "="}
 	depth, first, found, call, end := 0, "", 0, false, 0
+	var loops []int // the depth of each loop header that is still open
+	tight := false  // one space comes next
 	for _, t := range tokens {
 		if t.Kind == "comment" {
 			r.comment = string(text[t.Col:])
@@ -95,6 +97,17 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 			}
 		}
 		r.code += string(text[end:t.Col])
+		inside := len(loops) > 0 && loops[len(loops)-1] == depth && t.Kind == "op"
+		if inside && t.Text == ":" {
+			r.code = strings.TrimRight(r.code, " ")
+			loops = loops[:len(loops)-1]
+		} else if inside && t.Text == "<" || tight {
+			r.code = strings.TrimRight(r.code, " ") + " "
+		}
+		tight = inside && (t.Text == ":" || t.Text == "<")
+		if t.Kind == "name" && slices.Contains([]string{"for", "fold", "scan"}, t.Text) {
+			loops = append(loops, depth)
+		}
 		end = t.End
 		spelled := string(text[t.Col:t.End])
 		if t.Kind == "op" {
@@ -104,6 +117,9 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 				depth++
 			case ")", "]", "}":
 				depth--
+				for len(loops) > 0 && loops[len(loops)-1] > depth {
+					loops = loops[:len(loops)-1]
+				}
 			case r.op:
 				if depth == 0 {
 					found++

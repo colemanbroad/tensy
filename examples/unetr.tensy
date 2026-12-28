@@ -89,7 +89,7 @@ vitblock(x[tok dim ...], k : VitBlockW)
     r + vitmlp(layernorm(r, k.gb, k.sb, 1e-5), k.wa, k.ba, k.wb, k.bb)
 
 vit_enc(x[p ch], w : VitW) → [l tok dim]float
-    scan l with x = patchify{→ tok dim}(x, w.we) + w.be + w.pe
+    scan l with x = patchify{→ tok dim}(x, w.we) + w.be + w.pe:
         vitblock(x, w.bl[l=l])
 
 # ---- decoder blocks ----
@@ -142,4 +142,4 @@ unetr(x[p ch], w : UNetRW) → [p k]float
     y1 = unetr_up(y2, skip1, w.u2)
     y1.data *c w.wo + w.bo
 
-unetr_loss(w : UNetRW, x[b p ch], y[b p k]) = mse(for b. unetr(x, w), y)
+unetr_loss(w : UNetRW, x[b p ch], y[b p k]) = mse(for b: unetr(x, w), y)

@@ -82,25 +82,30 @@ module.exports = grammar({
 
     // ---- loops ----
 
-    _block_expression: $ => choice($.fold, alias($.for_block, $.for_expression), alias($.block_sum, $.binary_expression), alias($.block_reduction, $.reduction)),
+    _block_expression: $ => choice(alias($.fold_block, $.fold), alias($.for_block, $.for_expression), alias($.block_sum, $.binary_expression), alias($.block_reduction, $.reduction)),
 
-    // y + for i. and a body on the next lines
+    // y + for i: and a body on the next lines
     block_sum: $ => choice(...[[PREC.ADD, choice('+', '-')], [PREC.MUL, choice('*', '/')]].map(([p, op]) =>
       prec.left(p, seq(field('left', $._expression), field('operator', op), field('right', $._block_expression))))),
 
-    for_expression: $ => prec.right(PREC.LOOP, seq('for', repeat1($._index), '.', field('body', $._expression))),
+    for_expression: $ => prec.right(PREC.LOOP, seq($._for, field('body', $._expression))),
+    for_block: $ => seq($._for, $._newline, field('body', $.block)),
 
-    for_block: $ => seq('for', repeat1($._index), '.', $._newline, field('body', $.block)),
+    // for p k < 3, r < 2:
+    _for: $ => seq('for', repeat1(choice($._index, seq($.bound, optional(',')))), ':'),
+    bound: $ => prec.left(PREC.COMPARE, seq($._index, '<', field('length', $._expression))),
 
-    // scan l with x = a, y = b
-    fold: $ => seq(choice('fold', 'scan'), $._index, 'with', commaSep1($.loop_variable), $._newline, field('body', $.block)),
+    // scan l < 3 with x = a, y = b:
+    fold: $ => prec.right(PREC.LOOP, seq($._fold, field('body', $._expression))),
+    fold_block: $ => seq($._fold, $._newline, field('body', $.block)),
+    _fold: $ => seq(choice('fold', 'scan'), choice($._index, $.bound), 'with', commaSep1($.loop_variable), ':'),
 
     loop_variable: $ => seq(field('name', $.identifier), '=', field('start', $._expression)),
 
     // ---- expressions ----
 
     _expression: $ => choice(
-      $.for_expression, $.if_expression, $.binary_expression, $.contraction, $.reduction, $.unary_expression, $.power,
+      $.for_expression, $.fold, $.if_expression, $.binary_expression, $.contraction, $.reduction, $.unary_expression, $.power,
       $.call, $.gradient, $.selection, $.rename, $.member, $.length, $.parenthesized, $.tuple, $.array, $.identifier, $.number,
     ),
 

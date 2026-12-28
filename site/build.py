@@ -80,10 +80,10 @@ GALLERY = dict(flow="flow", motion="motion", elements="beam", mandelbrot="mandel
 LINES = {
     "attention": "a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)",
     "norms": "layer_norm(x[b c h w])    = znorm{(c h w)}(x, 1e-5)",
-    "per-example": "g    = for b. grad{w}(sq_err)(w, x, y)",
-    "graphs": "total = for v. sum{e} x[v=src] * (dst == v)",
-    "convolution": "(for h' w' kh kw. x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel",
-    "paths": "min{mid} for i j mid. first + rest",
+    "per-example": "g    = for b: grad{w}(sq_err)(w, x, y)",
+    "graphs": "total = for v: sum{e} x[v=src] * (dst == v)",
+    "convolution": "(for h' w' kh kw: x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel",
+    "paths": "min{mid} for i j mid: first + rest",
     "small": "attention(x, qkv + down *rank up, out)",
 }
 

@@ -13,11 +13,11 @@ index
     str      : Layer     # layer with a struct loss
 
 target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]HeadW)
-    for tgt. jemhead(layerat(layers, stream), heads)
+    for tgt: jemhead(layerat(layers, stream), heads)
 
 jem2(w : JemW, tw : TeachW, d : JemIn, st : int)
     t_patch  = tembed(d, tw)
-    pos      = for gz gy gx. sincos{→ dim}(gz, gy, gx)
+    pos      = for gz gy gx: sincos{→ dim}(gz, gy, gx)
     s_patch  = patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
     t_stream = residreg{(gz gy gx) dim reg}(t_patch + pos, tw.enc, tw.rg)
     s_stream = residreg{(gz gy gx) dim reg}((w.mt if d.ms else s_patch) + pos, w.core.enc, w.core.rg)
@@ -28,13 +28,13 @@ jem2(w : JemW, tw : TeachW, d : JemIn, st : int)
     s_logp      = logsoftmax{proto}(target_logits(s_stream, d.lt, w.core.hd))
     kl          = kldiv(t_logits, s_logp)
     layer_w     = lweight(d.lt, |l|)
-    visible     = for tgt. wmean{(b gz gy gx)}(kl, overlap and not d.ms)
-    masked      = for tgt. wmean{(b gz gy gx)}(kl, overlap and d.ms)
-    global_loss = for tgt. collapse_logp(s_logp)
+    visible     = for tgt: wmean{(b gz gy gx)}(kl, overlap and not d.ms)
+    masked      = for tgt: wmean{(b gz gy gx)}(kl, overlap and d.ms)
+    global_loss = for tgt: collapse_logp(s_logp)
 
     # Compare pairwise cosine similarities. Teacher layer zero means raw patches.
     s_final     = layernorm(s_stream[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
-    struct_loss = for str.
+    struct_loss = for str:
         t = t_patch if d.ls == 0 else layerat(d.ls, t_stream)
         structure(s_final, align(t, d), d.rn, overlap, w.sh)
 

@@ -20,12 +20,11 @@ type Net
 # Positive where the network expects the second spiral.
 net(x[d ...], p : Net) = tanh(tanh(x *d p.wa + p.ba) *h p.wb + p.bb) *h' p.wc
 
-loss(p : Net, x[c n d]) = mean{c n} for c. log(1 + exp((1 - 2 * c) * net(x, p)))
+loss(p : Net, x[c n d]) = mean{c n} for c: log(1 + exp((1 - 2 * c) * net(x, p)))
 
 # Adam. Returns the network after every step.
 train(p : Net, x[c n d]) → [step]Net
-    |step| = 1000
-    trained, m, v = scan step with p = p, m = 0, v = 0
+    trained, m, v = scan step < 1000 with p = p, m = 0, v = 0:
         g  = grad{p}(loss)(p, x)
         m' = 0.9 * m + 0.1 * g
         v' = 0.99 * v + 0.01 * g^2
@@ -34,9 +33,7 @@ train(p : Net, x[c n d]) → [step]Net
 
 # Point n of spiral c. The second is the first turned by half a circle.
 spirals() → [c n d]
-    |c| = 2
-    |n| = 100
-    for c n.
+    for c < 2, n < 100:
         r = (n + 5) / 105
         a = 3 * pi * r + pi * c
         r * [d: cos(a), sin(a)]
@@ -48,15 +45,14 @@ noise(seed[...])
 
 # Weights to start from.
 start() → Net
-    |d|  = 2
     |h|  = 32
     |h'| = 32
     Net(
-        wa = for d h. 3 * noise(d + 2 * h),
-        ba = for h. 2 * noise(h + 100),
-        wb = for h h'. noise(h + 32 * h' + 200) / 4,
-        bb = for h'. noise(h' + 2000) / 4,
-        wc = for h'. noise(h' + 3000) / 4
+        wa = for d < 2, h: 3 * noise(d + 2 * h),
+        ba = for h: 2 * noise(h + 100),
+        wb = for h h': noise(h + 32 * h' + 200) / 4,
+        bb = for h': noise(h' + 2000) / 4,
+        wc = for h': noise(h' + 3000) / 4
     )
 
 # What each network makes of the plane. A spot is orange or blue where the network
@@ -64,19 +60,19 @@ start() → Net
 regions(p : [frame]Net, x[c n d]) → [frame row col rgb]
     |row|    = 72
     |col|    = 72
-    grid     = for row col. [d: 2 * col / |col| - 1, 1 - 2 * row / |row|]
-    second   = 1 / (1 + exp(-for frame row col. net(grid, p)))
+    grid     = for row col: [d: 2 * col / |col| - 1, 1 - 2 * row / |row|]
+    second   = 1 / (1 + exp(-for frame row col: net(grid, p)))
     sure     = [c: 1 - second, second]
-    distance = min{n} for row col c n. sum{d} (grid - x)^2
+    distance = min{n} for row col c n: sum{d} (grid - x)^2
     light    = 1 if distance < 0.0003 else 0.5 * sure
     color    = [c rgb: [1, 0.5, 0], [0, 0.5, 1]]
-    max{c} for frame row col rgb c. color * light
+    max{c} for frame row col rgb c: color * light
 
 main()
     |frame|  = 100
     x        = spirals()
     nets     = train(start(), x)
-    accuracy = mean{c n} for c. (net(x, nets[step=999]) > 0) == (c == 1)
+    accuracy = mean{c n} for c: (net(x, nets[step=999]) > 0) == (c == 1)
     # The first steps change the most, so they get more of the film.
-    map      = regions(for frame. nets[step=frame * frame // 10], x)
+    map      = regions(for frame: nets[step=frame * frame // 10], x)
     accuracy, map

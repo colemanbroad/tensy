@@ -19,8 +19,7 @@ index
 # Brings the singular values of g close to 1 and keeps its singular vectors.
 # Products such as x xᵀ x do to each singular value what x^3 does to a number.
 orthogonal(g[i o ...]) → [i o ...]
-    |s| = 5
-    fold s with x = g / (sqrt(sum{i o} g^2) + 1e-7)
+    fold s < 5 with x = g / (sqrt(sum{i o} g^2) + 1e-7):
         gram = x *o x{i → j}
         x3   = gram *j x{i → j}
         x5   = gram *j x3{i → j}
@@ -49,7 +48,7 @@ adam(g, m, v)
 # or NorMuon (rule 2) moves its largest matrix. lr is the learning rate of that matrix.
 race(p : Net, x[c n d], rule, lr) → [step]
     |step| = 1000
-    before, q, m, v, k, u = scan step with before = 0, q = p, m = 0, v = 0, k = 0 * p.wb, u = 0 * p.bb
+    before, q, m, v, k, u = scan step with before = 0, q = p, m = 0, v = 0, k = 0 * p.wb, u = 0 * p.bb:
         now, g    = value_and_grad{p}(loss)(q, x)
         a, m', v' = adam(g, m, v)
         b, k'     = muon{h h'}(g.wb, k)
@@ -68,10 +67,10 @@ race(p : Net, x[c n d], rule, lr) → [step]
 main()
     |rule| = 3
     |r|    = 6
-    lr     = for r. 10^(r / 2 - 2.5)
-    curves = for rule r. race(start(), spirals(), rule, lr)
+    lr     = for r: 10^(r / 2 - 2.5)
+    curves = for rule r: race(start(), spirals(), rule, lr)
     # Steps with a loss above 0.01 for Adam, Muon and NorMuon, one row per learning rate.
-    steps     = for r rule. sum{step} (curves > 0.01)
+    steps     = for r rule: sum{step} (curves > 0.01)
     adam_loss = curves[rule=0 r=1]
     muon_loss = curves[rule=1 r=4]
     lr, steps, adam_loss, muon_loss

@@ -34,9 +34,9 @@ type SparseW
 # feature. The last block may be unfinished. No token is ready to read it then.
 pack(x[t m], p : Pack) → [b c]
     |b|    = (|t| + |u| - 1) // |u|
-    part   = for b j u. x[t=|u| * (b + j - 1) + u]
+    part   = for b j u: x[t=|u| * (b + j - 1) + u]
     score  = part *m p.gate + p.bias
-    weight = softmax{(j u)}(for b j. score if b + j > 0 else -inf)
+    weight = softmax{(j u)}(for b j: score if b + j > 0 else -inf)
     weight *{j u} (part *m p.kv)
 
 # Token t can read block b once all its tokens are there.
@@ -45,26 +45,25 @@ ready(b, t, size : int) = size * (b + 1) ≤ t + 1
 # The k blocks with the best scores for each token, best first.
 search(x[t m], p : SparseW, k : int) → [t r]&b
     score = relu((x *m p.fq) *c pack(x, p.find)) *g (x *m p.fw)
-    smallest{b → r}(for t b. -score if ready(b, t, |u|) else inf, k)
+    smallest{b → r}(for t b: -score if ready(b, t, |u|) else inf, k)
 
 csa(x[t m], p : SparseW, k : int, back : int) → [t m]
     |w|    = back
     picks  = search(x, p, k)
     near   = x *m p.kv
-    recent = for t w. near[t=t - w]
+    recent = for t w: near[t=t - w]
     old    = pack(x, p.pack)[b=picks]
     keys   = concat{w r → s}(recent, old)
-    open   = concat{w r → s}(for t w. w ≤ t, for t r. ready(picks, t, |u|))
+    open   = concat{w r → s}(for t w: w ≤ t, for t r: ready(picks, t, |u|))
     attn_masked(x *m p.q, keys, keys, open) *{h c} p.out
 
 # The same result from a score for every token and block, most of which a mask hides.
 csa_dense(x[t m], p : SparseW, k : int, back : int) → [t m]
-    |t'|  = |t|
     picks = search(x, p, k)
     old   = pack(x, p.pack)
     keys  = concat{t b → s}(x *m p.kv, old)
-    near  = for t t'. t - back < t' ≤ t
-    far   = for t b. any{r} (picks == b and ready(b, t, |u|))
+    near  = for t t' < |t|: t - back < t' ≤ t
+    far   = for t b: any{r} (picks == b and ready(b, t, |u|))
     attn_masked(x *m p.q, keys, keys, concat{t' b → s}(near, far)) *{h c} p.out
 
 # A text that changes its topic every 8 tokens, and weights that compare topics.
@@ -79,16 +78,16 @@ main()
     |u|   = 4
     |h|   = 1
     |g|   = 1
-    same  = for m c. 1.0 if m == c else 0
-    plain = Pack(kv=for j. j * same, gate=for j. 0 * same, bias=for j u c. 0.0)
-    p     = SparseW(pack=plain, find=plain, kv=same, q=for h. same, fq=for g. same, fw=for m g. 1.0, out=for h. same{m c → c m})
-    topic = for t. floor(3 * uniform(t // 8 + 11))
-    x     = for t m. 1.0 if topic == m else 0
+    same  = for m c: 1.0 if m == c else 0
+    plain = Pack(kv=for j: j * same, gate=for j: 0 * same, bias=for j u c: 0.0)
+    p     = SparseW(pack=plain, find=plain, kv=same, q=for h: same, fq=for g: same, fw=for m g: 1.0, out=for h: same{m c → c m})
+    topic = for t: floor(3 * uniform(t // 8 + 11))
+    x     = for t m: 1.0 if topic == m else 0
     error = max{t m} abs(csa(x, p, 4, 4) - csa_dense(x, p, 4, 4))
 
     picks   = search(x, p, 4)
-    old     = for t t'. any{r} (picks == t' // |u| and ready(picks, t, |u|))
-    near    = for t t'. t - 4 < t' ≤ t
+    old     = for t t': any{r} (picks == t' // |u| and ready(picks, t, |u|))
+    near    = for t t': t - 4 < t' ≤ t
     color   = [m rgb: [1, 0.5, 0], [0, 0.5, 1], [0.3, 0.9, 0.3]]
-    picture = for t t' rgb. (1 if near or old else 0.2) * (x *m color){t → t'}
+    picture = for t t' rgb: (1 if near or old else 0.2) * (x *m color){t → t'}
     error, picture

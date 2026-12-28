@@ -17,21 +17,20 @@ project_points(point[g xyz], basis[d xyz]) → [g d] = point *xyz basis
 
 # Each pixel sees a list of samples sorted from near to far.
 composite(alpha[p t], rgb[p t c], sky[p c]) → [p c]
-    after = scan t with light = 1
-        light * (1 - alpha)
+    after = scan t with light = 1: light * (1 - alpha)
     # The light that reaches sample t is what sample t - 1 lets through.
-    before = for t. after[t=t - 1] if t > 0 else 1
+    before = for t: after[t=t - 1] if t > 0 else 1
     (before * alpha) *t rgb + after[t=|t| - 1] * sky
 
 # An isotropic 3D Gaussian projects to a circle under this camera.
 # The host supplies just the splats overlapping this tile, in depth order.
 splat(pixel[p d], center[t d], radius[t], opacity[t], color[t c], sky[p c]) → [p c]
-    alpha = for p t. opacity * exp(-0.5 * (sum{d} (pixel - center)^2) / radius^2)
-    composite(alpha, for p. color, sky)
+    alpha = for p t: opacity * exp(-0.5 * (sum{d} (pixel - center)^2) / radius^2)
+    composite(alpha, for p: color, sky)
 
 # Samples a ray at increasing distances along the viewing direction.
 ray_points(pixel[p d], basis[d xyz], origin[xyz], direction[xyz], distance[t]) → [p t xyz]
-    for p t xyz. origin + pixel *d basis + distance * direction
+    for p t xyz: origin + pixel *d basis + distance * direction
 
 # A small grid-based neural radiance field with view-independent color.
 # Each nonempty lattice vertex has a learned feature vector, shared by all views.
@@ -47,7 +46,7 @@ decode_light(feature[p t f], net : Field)
 # Interpolate eight corners a. Empty corners reference vertex zero.
 # Scale optical depth by coverage and by the step length in grid cells.
 nerf(code[v f], corner : [p t a]&v, frac[p t d], bits : [a d]int, net : Field, delta, sky[p c]) → [p c]
-    tri       = for a. prod{d} (frac if bits == 1 else 1 - frac)
+    tri       = for a: prod{d} (frac if bits == 1 else 1 - frac)
     weight    = tri if corner ≠ 0 else 0
     coverage  = sum{a} weight
     feature   = weight *a code[v=corner] / (coverage + 1e-8)

@@ -14,21 +14,19 @@ index
 # Equal masses that attract each other.
 potential(x[i d])
     y   = x{i → j}
-    gap = for i j. sqrt(sum{d} (x - y)^2 if i ≠ j else 1)
-    -sum{i j} for i j. 1 / gap if i < j else 0
+    gap = for i j: sqrt(sum{d} (x - y)^2 if i ≠ j else 1)
+    -sum{i j} for i j: 1 / gap if i < j else 0
 
 simulate(x[i d], v[i d], dt) → [t i d]
-    |t| = 640
-    path, speed = scan t with x = x, v = v
+    path, speed = scan t < 640 with x = x, v = v:
         v' = v - dt * grad{x}(potential)(x)
         x + dt * v', v'
     path
 
 # Where a ball thrown with velocity v is after two seconds, with air drag.
 throw(v[d]) → [d]
-    |t| = 100
     dt  = 0.02
-    x, u = fold t with x = 0 * v, u = v
+    x, u = fold t < 100 with x = 0 * v, u = v:
         drag = 0.1 * u * sqrt(sum{d} u^2)
         fall = [d: 0, 9.8]
         x + dt * u, u - dt * (drag + fall)
@@ -37,9 +35,7 @@ throw(v[d]) → [d]
 miss(v[d], target[d]) = sum{d} (throw(v) - target)^2
 
 aim(target[d]) → [d]
-    |step| = 200
-    fold step with v = for d. 5.0
-        v - 0.1 * grad{v}(miss)(v, target)
+    fold step < 200 with v = (for d: 5.0): v - 0.1 * grad{v}(miss)(v, target)
 
 # A film of the masses in red, green and blue. Each leaves a trail that fades.
 comets(path[t i d]) → [frame row col rgb]
@@ -47,11 +43,11 @@ comets(path[t i d]) → [frame row col rgb]
     |frame'| = |frame|
     |row|    = 36
     |col|    = 80
-    pixel    = for row col. [d: col - 39.5, 17.5 - row] / 34.5
-    x        = for frame. path{i → rgb}[t=5 * frame]
-    spot     = for frame row col rgb. exp(-1000 * sum{d} (pixel - x)^2)
-    age      = for frame frame'. (frame - frame') % |frame|
-    max{frame'} for frame row col rgb frame'. spot{frame → frame'} * 0.95^age
+    pixel    = for row col: [d: col - 39.5, 17.5 - row] / 34.5
+    x        = for frame: path{i → rgb}[t=5 * frame]
+    spot     = for frame row col rgb: exp(-1000 * sum{d} (pixel - x)^2)
+    age      = for frame frame': (frame - frame') % |frame|
+    max{frame'} for frame row col rgb frame': spot{frame → frame'} * 0.95^age
 
 # Moore's figure-eight orbit, with the starting point and the period that Simó computed.
 main()

@@ -21,15 +21,15 @@ func TestRun(t *testing.T) {
 	}
 	example := func(name string) string { return filepath.Join(examples, name+".tensy") }
 	for name, text := range map[string]string{
-		"dist.tensy":  "main(x[i d])\n    y = x{i → j}\n    sqrt(for i j. sum{d} (x - y)^2)\n",
-		"net.tensy":   "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(n : int, p : Net)\n    |h| = n\n    |d| = 2\n    big = for d h. d > h\n    q   = Net(w=for h d. 10 * d + h, b=for h. h)\n    q, big, sum{d h} p.w\n",
+		"dist.tensy":  "main(x[i d])\n    y = x{i → j}\n    sqrt(for i j: sum{d} (x - y)^2)\n",
+		"net.tensy":   "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(n : int, p : Net)\n    |h| = n\n    |d| = 2\n    big = for d h: d > h\n    q   = Net(w=for h d: 10 * d + h, b=for h: h)\n    q, big, sum{d h} p.w\n",
 		"load.tensy":  "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(q : Net) = q.w[d=1]\n",
 		"soft.tensy":  "main(z[i], at : int) = softmax(z)[i=at]\n",
-		"one.tensy":   "main()\n    |i| = 2\n    z = for i. 1.0 + i\n    z\n",
+		"one.tensy":   "main()\n    |i| = 2\n    z = for i: 1.0 + i\n    z\n",
 		"cube.tensy":  "main(x[a b c]) = 2 * x\n",
 		"none.tensy":  "f(x) = x\n",
-		"long.tensy":  "main()\n    |i| = 12\n    for i. i\n",
-		"loop.tensy":  "steps(x)\n    |s| = 3\n    fold s with a = x\n        half = a / 2\n        half\n\nmain()\n    y = steps(1.0)\n    y\n",
+		"long.tensy":  "main()\n    |i| = 12\n    for i: i\n",
+		"loop.tensy":  "steps(x)\n    |s| = 3\n    fold s with a = x:\n        half = a / 2\n        half\n\nmain()\n    y = steps(1.0)\n    y\n",
 		"half.prec":   "net: storage bf16; compute bf16; accumulate f32\n",
 		"typo.prec":   "nett: bf16\n",
 		"less.sched":  "throw/x: recompute\n",

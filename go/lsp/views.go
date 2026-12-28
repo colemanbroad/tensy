@@ -65,6 +65,16 @@ func (f *folder) explain(file, index string, source func(string) string) (tag, m
 	return f.sites[x.Def].Type, strings.TrimSpace(comment)
 }
 
+// length is what the source says about the length of an index, where it gets one.
+func (f *folder) length(at syntax.Pos, source func(string) string) string {
+	for _, file := range f.files {
+		if value, ok := file.Lengths[at]; ok && file.Path == at.File {
+			return string([]rune(strings.Split(source(at.File), "\n")[value.Line-1])[value.Col:value.End])
+		}
+	}
+	return ""
+}
+
 // hover describes a mention: its type here, where it comes from, what its indices mean and its comments.
 func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string {
 	code, comment, _ := strings.Cut(strings.Split(source(s.Def.File)+"\n", "\n")[s.Def.Line-1], "#")
@@ -119,8 +129,10 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		if typ != "" {
 			index += " : " + typ
 		}
-		if strings.HasPrefix(code, "|"+s.Name+"|") {
+		if value := f.length(s.Def, source); strings.HasPrefix(code, "|"+s.Name+"|") {
 			code = index + "\n" + code
+		} else if value != "" {
+			code, comment = index+"\n|"+s.Name+"| = "+value, ""
 		} else {
 			code, comment = index, ""
 			note = fmt.Sprintf("First used on line %d.", s.Def.Line)

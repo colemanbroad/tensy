@@ -56,7 +56,7 @@ gptattn(x[pos dim ...], p : AttnW)
     z  = x *dim p.w + p.bw
     k  = z[j=1]{pos → pos'}
     v  = z[j=2]{pos → pos'}
-    mk = for pos pos'. pos' ≤ pos
+    mk = for pos pos': pos' ≤ pos
     attn_masked(z[j=0], k, v, mk) *{h c} p.u + p.bu
 
 gptmlp(x[dim ...], p : GptMlpW) = gelutanh(x *dim p.wa + p.ba) *f p.wb + p.bb
@@ -66,8 +66,7 @@ gptblock(x[pos dim ...], p : GptBlockW)
     r + gptmlp(layernorm(r, p.n2.g, p.n2.sh, 1e-5), p.ff)
 
 gpt2(tk : [pos ...]&vo, p : GptW)
-    x = fold l with x = p.we[vo=tk] + p.wp
-        gptblock(x, p.bl[l=l])
+    x = fold l with x = p.we[vo=tk] + p.wp: gptblock(x, p.bl[l=l])
     layernorm(x, p.nf.g, p.nf.sh, 1e-5) *dim p.we
 
 # ---- loss and training ----
@@ -76,7 +75,7 @@ gptloss(p : GptW, tk : [b pos]&vo, y : [b pos]&vo) = mean{b pos} xent(gpt2(tk, p
 
 # AdamW: weight decay multiplies p directly, outside Adam's moments.
 gpttrain(p : GptW, tk : [s b pos]&vo, y : [s b pos]&vo) → GptW
-    trained, m, v = fold s with p = p, m = 0, v = 0
+    trained, m, v = fold s with p = p, m = 0, v = 0:
         g  = grad{p}(gptloss)(p, tk, y)
         m' = d1 * m + (1 - d1) * g
         v' = d2 * v + (1 - d2) * g^2

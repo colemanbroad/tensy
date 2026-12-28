@@ -13,12 +13,13 @@ type parser struct {
 	file *File
 	toks []Token
 	at   int
+	sets []Stmt // the lengths that loops of this statement set
 }
 
 // Parse reads one file. After an error it continues at the next top-level line.
 func Parse(path, src string) *File {
 	toks, comments, err := Lex(path, src)
-	f := &File{Path: path, Tokens: toks}
+	f := &File{Path: path, Tokens: toks, Lengths: map[Pos]Pos{}}
 	if err != nil {
 		f.Errors = append(f.Errors, err)
 		return f
@@ -59,6 +60,7 @@ func (p *parser) top(doc func(int) string) {
 		}
 	}()
 	t := p.peek()
+	p.sets = nil
 	switch {
 	case t.Text == "type":
 		r := p.record()
@@ -75,7 +77,7 @@ func (p *parser) top(doc func(int) string) {
 		if _, ok := s.(*Assert); ok || s == nil {
 			p.fail(t, "expected a function, a type, a constant or an index block")
 		}
-		p.file.Consts = append(p.file.Consts, s)
+		p.file.Consts = append(append(p.file.Consts, p.sets...), s)
 	}
 }
 
@@ -240,7 +242,8 @@ func (p *parser) function() *Func {
 		fn.Result = p.typ()
 	}
 	if p.accept("=") {
-		fn.Body = &Block{Result: p.exprs()}
+		result := p.exprs()
+		fn.Body = &Block{p.sets, result}
 		p.endLine()
 	} else {
 		fn.Body = p.block()
@@ -258,20 +261,23 @@ func (p *parser) function() *Func {
 func (p *parser) block() *Block {
 	p.kind("line", "a new line and an indented body")
 	p.kind("indent", "an indented body")
-	b := &Block{}
+	b, outer := &Block{}, p.sets
 	for p.peek().Kind != "dedent" {
+		p.sets = nil
 		if b.Result != nil {
 			p.fail(p.peek(), "the result must be the last line of the body")
 		}
 		start := p.at
 		if s := p.statement(); s != nil {
-			b.Stmts = append(b.Stmts, s)
+			b.Stmts = append(append(b.Stmts, p.sets...), s)
 			continue
 		}
 		p.at = start
 		b.Result = p.exprs()
+		b.Stmts = append(b.Stmts, p.sets...)
 		p.endLine()
 	}
+	p.sets = outer
 	if b.Result == nil {
 		p.fail(p.peek(), "the last line of a body must be an expression")
 	}
@@ -298,10 +304,12 @@ func (p *parser) statement() Stmt {
 		return nil
 	}
 	if p.accept("|") {
-		s := &SetLen{Pos: t.Pos, Index: p.name("an index").ID}
+		s := &SetLen{Pos: t.Pos, Index: p.name("an index")}
 		p.expect("|")
 		p.expect("=")
+		from := p.peek().Pos
 		s.Value = p.expr()
+		p.sized(s.Index, from)
 		p.endLine()
 		return s
 	}
@@ -363,30 +371,32 @@ func (p *parser) expr() Expr {
 	return x
 }
 
-// loop reads `for i. x`, `fold i with x = a` or `scan i with x = a`, and a body that extends as far as possible.
+// loop reads `for i: x`, `fold i with x = a: y` or `scan i with x = a: y`. The body extends as far
+// as possible. A bound sets a length, as in `for i < 3, j < 4: x`.
 func (p *parser) loop() Expr {
 	t := p.next()
 	var names []Name
-	for !p.is(".") && !p.is("with") {
-		names = append(names, p.name("an index, '.' or 'with'"))
-	}
-	if len(names) == 0 {
-		p.fail(p.peek(), "expected an index after '%s'", t.Text)
+	for more := true; more || !p.is(":") && !p.is("with"); {
+		n := p.name("an index")
+		names, more = append(names, n), false
+		if p.accept("<") {
+			from := p.peek().Pos
+			p.sets = append(p.sets, &SetLen{n.Pos, n, p.binary(4)})
+			p.sized(n, from)
+			if more = p.accept(","); !more {
+				break
+			}
+		}
 	}
 	if t.Text == "for" {
 		if p.is("with") {
 			p.fail(p.peek(), "`for` carries no values from step to step. Use fold or scan")
 		}
-		p.expect(".")
 		f := &For{Pos: t.Pos}
 		for _, n := range names {
 			f.Over = append(f.Over, n.ID)
 		}
-		if p.peek().Kind == "line" {
-			f.Body = p.block()
-		} else {
-			f.Body = &Block{Result: p.expr()}
-		}
+		f.Body = p.body()
 		return f
 	}
 	p.expect("with")
@@ -402,8 +412,25 @@ func (p *parser) loop() Expr {
 			break
 		}
 	}
-	l.Body = p.block()
+	l.Body = p.body()
 	return l
+}
+
+// sized notes the length that was just read.
+func (p *parser) sized(n Name, from Pos) {
+	if last := p.toks[p.at-1]; last.Line == from.Line {
+		from.End = last.End
+	}
+	p.file.Lengths[n.Pos] = from
+}
+
+// body reads what follows the header of a loop: one expression, or indented lines.
+func (p *parser) body() *Block {
+	p.expect(":")
+	if p.peek().Kind == "line" {
+		return p.block()
+	}
+	return &Block{Result: p.expr()}
 }
 
 var levels = [][]string{{"or"}, {"and"}, {"not"}, {"==", "!=", "<", "<=", ">", ">="}, {"+", "-"}, {"*", "/", "//", "%"}}

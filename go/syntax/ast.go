@@ -97,13 +97,13 @@ type (
 		Over []string
 		X    Expr
 	}
-	// For is `for i j. body`.
+	// For is `for i j: body`.
 	For struct {
 		Pos
 		Over []string
 		Body *Block
 	}
-	// Loop is `fold i with x = a` or `scan i with x = a`.
+	// Loop is `fold i with x = a: body` or `scan i with x = a: body`.
 	Loop struct {
 		Pos
 		Scan bool
@@ -151,9 +151,10 @@ type (
 		Targets []Name
 		Value   Expr
 	}
+	// SetLen is |i| = n. A bound such as `for i < n:` puts one before its statement.
 	SetLen struct {
 		Pos
-		Index string
+		Index Name
 		Value Expr
 	}
 	Assert struct {
@@ -226,7 +227,8 @@ type File struct {
 	Path    string
 	Indices []Index
 	Tokens  []Token
-	Consts  []Stmt // Assign and SetLen, in order
+	Consts  []Stmt      // Assign and SetLen, in order
+	Lengths map[Pos]Pos // where an index gets its length, and the text of the length
 	Funcs   []*Func
 	Records []*Record
 	Errors  []*Error

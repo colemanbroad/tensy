@@ -31,6 +31,9 @@ f(x[i], p : W) -> [j]
     x == y
 g(x) = x
 h(x) = x
+loops(x) = for  i<r :x + sum{j} (for j< |i|  , k <3 : [d:x, 1])
+    y = fold s <  6 with x = (for i :0), y=1 :
+        x if s < 3 else y
 turn(a)
     r = [i j:
         [cos(a), -sin(a)], # first
@@ -59,6 +62,9 @@ f(x[i], p : W) → [j]
     x == y
 g(x) = x
 h(x) = x
+loops(x) = for  i < r: x + sum{j} (for j < |i|  , k < 3: [d:x, 1])
+    y = fold s < 6 with x = (for i: 0), y=1:
+        x if s < 3 else y
 turn(a)
     r = [i j:
         [cos(a), -sin(a)],  # first

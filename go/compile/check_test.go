@@ -20,7 +20,7 @@ const helpers = `type Lev
 lev(x[b p c]) → [b]Lev = Lev(data=x, bias=x[b=0 p=0])
 half(x[p ...]) → [p' ...]
     |p'| = |p| // 2
-    for p'. x[p=2 * p']
+    for p': x[p=2 * p']
 down(x : [b]Lev) → [b]Lev = Lev(data=half(x.data){p' → p}, bias=x.bias)
 soft(x[(i) ...]) = exp(x) / sum{i} exp(x)
 sq(x[n]) = x^2
@@ -29,21 +29,21 @@ sq(x[n]) = x^2
 // Each program breaks one rule. The message must name the problem and its line.
 func TestRejects(t *testing.T) {
 	for _, c := range []struct{ src, line, want string }{
-		{"f(x[b c], y[b d]) = x * y", "1", "for b c d."},
+		{"f(x[b c], y[b d]) = x * y", "1", "for b c d:"},
 		{"f(x[b c]) = x[c=c]", "1", "is an index"},
 		{"f(x[b c]) = b", "1", "is an index"},
 		{"f(x[b]) = y", "1", "unknown name 'y'"},
 		{"f(x[b]) = g(x)", "1", "unknown"},
 		{"f(x[b]) → [c] = x", "1", "needs index 'c'"},
 		{"f(x[b c]) → [c] = x", "1", "has index 'b'"},
-		{"f(x[b c]) = for c. soft{c}(x)", "1", "c"},
+		{"f(x[b c]) = for c: soft{c}(x)", "1", "c"},
 		{"f(x[b], y[c]) = x *b y", "1", "b"},
 		{"f(x[b], y[b]) = (x, 2) *b y", "1", "'*b' cannot take a tuple"},
 		{"f(x[b]) = sum{c} x", "1", "c"},
 		{"f(x[b], x[c]) = x", "1", "appears twice"},
 		{"f(x[b b]) = x", "1", "appears twice"},
 		{"f(x[r]) = sum{r} r * x", "1", "'r' is an index"},
-		{"f(x[r]) = for r. sum{r} r * x", "1", "'r' is an index"},
+		{"f(x[r]) = for r: sum{r} r * x", "1", "'r' is an index"},
 		{"f(x[r]) = for r with s = 0. s", "1", "Use fold or scan"},
 		{"f(x[r])\n    y[r] = x\n    y", "2", "expected '='"},
 		{"index\n    b\n    c b : Batch\nf(x[b]) = x", "3", "'b' is already declared"},
@@ -65,9 +65,15 @@ func TestRejects(t *testing.T) {
 		{"f(x[p]) = sq{p q}(x)", "1", ""},
 		{"f(x[p q]) = sq{(p q)}(x)", "1", "(n)"},
 		{"f(x[p]) = x{r → q}", "1", "r"},
-		{"f(x[p]) = fold p with s = 0. s", "2", "indented body"},
-		{"f(x)\n    |q| = 3\n    |q| = 4\n    for q. x", "3", "q"},
-		{"f(x) = for q. x", "1", "has no length"},
+		{"f(x[p]) = fold p with s = 0\n        s + x", "1", "expected ':'"},
+		{"f(x[p]) = for p. x", "1", "expected an index but found '.'"},
+		{"f(x[p]) = for p, q < 3: x", "1", "expected an index but found ','"},
+		{"f(x[p]) = for q < 3 r < 4: x[p=q + r]", "1", "expected ':'"},
+		{"f(x[p]) = sum{q} (for q < 3: x[p=q]) + sum{q} for q < 4: x[p=q]", "1", "two different lengths"},
+		{"f(x[p]) = for q < x[p=0]: x[p=q]", "1", "integer known when compiling"},
+		{"f(x[p]) = for q < r: x[p=q]", "1", "unknown name 'r'"},
+		{"f(x)\n    |q| = 3\n    |q| = 4\n    for q: x", "3", "q"},
+		{"f(x) = for q: x", "1", "has no length"},
 		{"f(x[p]) = sq(x, x)", "1", "sq"},
 		{"f(k : &p, x[p q]) = x[q=k]", "1", "not 'q'"},
 		{"f(x[p], y[q]) = y[q=argmax{p} x]", "1", "not 'q'"},
@@ -75,16 +81,16 @@ func TestRejects(t *testing.T) {
 		{"best(x[p ...]) = argmax{p} x\nf(x[p], y[q]) = y[q=best(x)]", "2", "not 'q'"},
 		{"f(x[p]) = x[p=-1]", "1", "always outside index 'p'"},
 		{"f(x[p]) = x[p=|p|]", "1", "always outside index 'p'"},
-		{"f(x[p]) = for p. x[p=p + |p|]", "1", "always outside index 'p'"},
-		{"f(x[p])\n    |q| = 3\n    y = for q. x[p=q]\n    y[q=5]", "4", "always outside index 'q'"},
+		{"f(x[p]) = for p: x[p=p + |p|]", "1", "always outside index 'p'"},
+		{"f(x[p])\n    |q| = 3\n    y = for q: x[p=q]\n    y[q=5]", "4", "always outside index 'q'"},
 		{"f(x[p]) → &p = |p| + 3", "1", "always outside index 'p'"},
-		{"f(a : int, b : int, c : int, d : int)\n    |p| = a * c\n    |q| = d\n    x = for p. 1.0\n    y = for q. 2.0\n    x + y{q → p}", "6", "two different lengths"},
+		{"f(a : int, b : int, c : int, d : int)\n    |p| = a * c\n    |q| = d\n    x = for p: 1.0\n    y = for q: 2.0\n    x + y{q → p}", "6", "two different lengths"},
 		{"scale(x[p], a) = x * a\nf(x[p], a[p]) = scale(x, a)", "2", "List it in the signature"},
 		{"f(x[p])\n    y = x + 1\n    y = y * 2\n    y", "3", "'y' already has a value from line 2"},
 		{"f(x[p])\n    x = x + 1\n    x", "2", "'x' already has a value from line 1"},
-		{"f(x[p])\n    y = x + 1\n    for p.\n        y = x\n        y", "4", "'y' already has a value from line 2"},
+		{"f(x[p])\n    y = x + 1\n    for p:\n        y = x\n        y", "4", "'y' already has a value from line 2"},
 		{"f(x[p])\n    y, y = x, x\n    y", "2", "'y' already has a value"},
-		{"f(x[p])\n    |i| = 3\n    fold i with x = x\n        x = x + 1\n        x", "4", "'x' already has a value from line 3"},
+		{"f(x[p])\n    |i| = 3\n    fold i with x = x:\n        x = x + 1\n        x", "4", "'x' already has a value from line 3"},
 		{"eps = 1\neps = 2\nf(x[p]) = x + eps", "2", "'eps' already has a value from line 1"},
 		{"f(x[p]) = x{q=p}", "1", "a rename looks like x{old → new}"},
 		{"f(x[p]) = x{q}", "1", "a rename looks like x{old → new}"},
@@ -95,12 +101,12 @@ func TestRejects(t *testing.T) {
 		{"f(x[p])\n    assert 1 == 2\n    x", "2", "always fails"},
 		{"f(x[p])\n    assert |p| > |p| + 1\n    x", "2", "always fails"},
 		{"f(x[p])\n    assert false\n    x", "2", "always fails"},
-		{"f(x[p])\n    |q| = -5\n    for q. 1.0", "2", "always negative"},
-		{"f(x[p])\n    |q| = |p| - |p| - 1\n    for q. 1.0", "2", "always negative"},
+		{"f(x[p])\n    |q| = -5\n    for q: 1.0", "2", "always negative"},
+		{"f(x[p])\n    |q| = |p| - |p| - 1\n    for q: 1.0", "2", "always negative"},
 		{"f(at : [p]&n, y[q]) = y[q=max{p} at]", "1", "not 'q'"},
 		{"f(a : [p]&n, b : [p]&m) = a if a > b else b", "1", "mixes positions along 'n' and 'm'"},
-		{"f(a : [p]&n, b[m])\n    best = fold p with best = 0\n        a if a > best else best\n    b[m=best]", "4", "not 'm'"},
-		{"f(x[p], a[...]) = x * a", "1", "write `for p.` in front"},
+		{"f(a : [p]&n, b[m])\n    best = fold p with best = 0:\n        a if a > best else best\n    b[m=best]", "4", "not 'm'"},
+		{"f(x[p], a[...]) = x * a", "1", "write `for p:` in front"},
 		{"f(x[p])\n    assert x > 0\n    x", "2", "depends on data"},
 		{"f(x[p])\n    assert |p| > 1 and x == 0\n    x", "2", "depends on data"},
 		{"f(x[b c]) = soft(x)", "1", "this could mean soft{b} or soft{c}"},
@@ -119,7 +125,7 @@ func TestRejects(t *testing.T) {
 		{"f(x) = [i j: [1, 2], [3]]", "1", "this row has length 1, but the first one has 2"},
 		{"f(x) = [i i: [1, 2], [3, 4]]", "1", "appears twice"},
 		{"f(x[i]) = [i: x, x]", "1", "already has an index 'i'"},
-		{"f(x[i], y[j]) = [k: x, y]", "1", "for i j."},
+		{"f(x[i], y[j]) = [k: x, y]", "1", "for i j:"},
 		{"f(x) = [i: (x, x), 1]", "1", "cannot hold a tuple"},
 		{"f(x : [b]Lev) = [i: x, 1]", "1", "but the first item is"},
 		{"f(x)\n    |i| = 3\n    [i: 1, 2]", "3", "length 2, but it has length 3"},
@@ -149,12 +155,12 @@ func TestRejects(t *testing.T) {
 func TestAccepts(t *testing.T) {
 	for _, src := range []string{
 		"f(x : [b]Lev, y : [b]Lev) = x.data + y.data",
-		"f(x : [b]Lev, y : [b]Lev)\n    z = y.data{p → q}\n    for p q. x.data + z",
+		"f(x : [b]Lev, y : [b]Lev)\n    z = y.data{p → q}\n    for p q: x.data + z",
 		"f(x[b c]) = soft{b}(x) + soft{(b c)}(x) + soft{(c b)}(x)",
 		"f(x[b c]) = sum{b} soft{c}(x)",
 		"f(x[p]) = x + half(x){p' → p'}[p'=0]",
 		"f(x[p q])\n    assert |p| == |q| and |p| > 1\n    x",
-		"f(x[b c], n : int)\n    |k| = n\n    for k. sum{c} x[b=k]",
+		"f(x[b c], n : int)\n    |k| = n\n    for k: sum{c} x[b=k]",
 		"f(x[p], y[q]) = x[p=|q|] + x[p=2 * |q|] + sum{q} y",
 		"f(x[p], y[q], z[r]) = x[p=|q| * |r|] + x[p=|q| - |r|] + (sum{q} y) + sum{r} z",
 		"f(x[p], n : int) = x[p=n - 20]",
@@ -162,9 +168,9 @@ func TestAccepts(t *testing.T) {
 		"f(x[p], y[q])\n    |r| = |p| - |q|\n    |s| = |p| % 2 - 1\n    x[p=|p| % 2 - 1] + (sum{q} y) + sum{r s} 1.0",
 		"f(at : [p]&n, x[n]) = x[n=at if at > 3 else 0] + x[n=max{p} at]",
 		"loss(x[p]) = sum{p} x % 3\nf(x[p]) = grad{x}(loss)(x)",
-		"f(x[p q]) = for p. x[q=p]",
+		"f(x[p q]) = for p: x[q=p]",
 		"f(x[p], y[q]) = y[q=argmax{p} x + 1]",
-		"f(x[p], a[...]) = for p. x * a",
+		"f(x[p], a[...]) = for p: x * a",
 		"f(x[p]) = [i j: [x, 0], [1, 2 * x],]",
 		"f(x : [b]Lev) = [i: x, 2 * x].data[i=0]",
 		"best(x[p ...]) = argmax{p} x\nf(x[p], y[q]) = y[q=best{q}(y)]",
@@ -222,11 +228,11 @@ take(x[n ...], at : [...]&n) = x[n=at]
 		"f(x[b c], y[c b]) = dist(x, y)":                          "dist{(b c)}",
 		"f(x[b p' c], y[b p' d]) = join(x, y)":                    "join{c d}",
 		"f(x[b p], at : [b]&p) = take(x, at)":                     "take{p}",
-		"f(x[b p]) = for b. sq(x)":                                "sq{p}",
+		"f(x[b p]) = for b: sq(x)":                                "sq{p}",
 		"f(x[p]) = grad{x}(sq)(x)":                                "sq{p}",
 		"f(x[(k) ...], g[(k)]) = norm(x, g)\nh(x[a b]) = f(x, x)": "norm{k} f{(a b)}",
-		"f(x[b n]) = for b. sq(x)":                                "",
-		"f(x[b p]) = for b. sq{p}(x)":                             "",
+		"f(x[b n]) = for b: sq(x)":                                "",
+		"f(x[b p]) = for b: sq{p}(x)":                             "",
 	} {
 		r := Check([]*syntax.File{syntax.Parse("lib", lib), syntax.Parse("a", src+"\n")})
 		if len(r.Errors) > 0 {
@@ -322,17 +328,17 @@ type Pair
     r s : [p c]float
 half(x[p ...]) → [p' ...]
     |p'| = |p| // 2
-    for p'. x[p=2 * p']
+    for p': x[p=2 * p']
 lev(x[b p c]) → [b]Lev = Lev(data=x)
 same(x : [b]Lev) = x
 down(x : [b]Lev) → [b]Lev = lev{b p' c}(half(x.data))
 proj(x : [b]Lev, w : W) → [b]Lev = lev{b p c'}(x.data *c w.k)
 cut(x[b p c], n : int) → [b]Lev
     |p'| = |p| - n
-    lev{b p' c}(for p'. x[p=p'])
+    lev{b p' c}(for p': x[p=p'])
 up(x : [b]Lev, skip : [b]Lev) → [b]Lev
     s = skip.data{p → q}
-    lev{b q c}(s + for q. x.data[p=q // 2])
+    lev{b q c}(s + for q: x.data[p=q // 2])
 add(x : [b]Lev, y : [b]Lev) → [b]Lev = Lev(data=x.data + y.data)
 both(x : [b]Lev) = down(x), x
 loss(w : W) = sum{c c'} w.k
@@ -342,7 +348,7 @@ average(a : W, b : W) → W = W(k=0.5 * a.k + 0.5 * b.k)
 
 // The printed signature of a function has the order of indices that its compiled program returns.
 func TestResultOrder(t *testing.T) {
-	files := []*syntax.File{syntax.Parse("a.tensy", "f(a[x y], b[z y], c[w])\n    (a - 1) *y b, for w z. b[y=0] * c\n")}
+	files := []*syntax.File{syntax.Parse("a.tensy", "f(a[x y], b[z y], c[w])\n    (a - 1) *y b, for w z: b[y=0] * c\n")}
 	m, err := Compile(files, "f", Options{Float: "f32", Dims: map[string]int64{"x": 2, "y": 3, "z": 4, "w": 5}})
 	if err != nil {
 		t.Fatal(err)
@@ -395,7 +401,7 @@ func TestRecordLengths(t *testing.T) {
 		record + "y = proj(x1, w)\n    y.data + x1.data":                             true, // w could be square
 		record + "x1.data + x2.data":                                                 false,
 		tensor + "y = both(x1)\n    y.data":                                          false,
-		tensor + "z = x2.data{p → q}\n    for p q. x1.data + z":                      true,
+		tensor + "z = x2.data{p → q}\n    for p q: x1.data + z":                      true,
 		tensor + "(sum{p} x1.data) + (sum{p} x2.data)":                               true,
 		tensor + "x1.data + x":                                                       true,
 		tensor + "y = up(x2, x1)\n    y.data + x":                                    true,
@@ -418,7 +424,7 @@ func TestRecordLengths(t *testing.T) {
 // A path names the functions and variables on the way to a value.
 func TestPaths(t *testing.T) {
 	src := "norm(x[i])\n    d = x - mean{i} x\n    d / sqrt(sum{i} d^2)\n" +
-		"f(x[i])\n    |s| = 2\n    a = norm(x)\n    b = fold s with a = norm(x^2)\n        c = norm(a)\n        c + s\n    y = norm(a) + x\n    y + b + norm(norm(x^3))\n" +
+		"f(x[i])\n    |s| = 2\n    a = norm(x)\n    b = fold s with a = norm(x^2):\n        c = norm(a)\n        c + s\n    y = norm(a) + x\n    y + b + norm(norm(x^3))\n" +
 		"same(x[i]) = norm(x) + norm(x)\n"
 	files := []*syntax.File{syntax.Parse("a.tensy", src)}
 	for _, c := range []struct{ fn, probe, want string }{

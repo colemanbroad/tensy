@@ -16,11 +16,11 @@
       scale: 'sym',
       code: `# 2D standing wave interference with a radial envelope
 wave_field(freq) → [y x]
-    yn  = for y. 2 * y / (|y| - 1) - 1
-    xn  = for x. 2 * x / (|x| - 1) - 1
-    r1  = for y x. sqrt((xn + 0.35)^2 + (yn + 0.2)^2)
-    r2  = for y x. sqrt((xn - 0.35)^2 + (yn - 0.25)^2)
-    env = for y x. exp(-1.6 * (xn^2 + yn^2))
+    yn  = for y: 2 * y / (|y| - 1) - 1
+    xn  = for x: 2 * x / (|x| - 1) - 1
+    r1  = for y x: sqrt((xn + 0.35)^2 + (yn + 0.2)^2)
+    r2  = for y x: sqrt((xn - 0.35)^2 + (yn - 0.25)^2)
+    env = for y x: exp(-1.6 * (xn^2 + yn^2))
     k   = 18 + 4 * freq
     (sin(k * r1) + cos(k * r2)) * env
 `,
@@ -42,7 +42,7 @@ triangle() = [i d: [0, 0], [3, 0], [0, 4]]
 # The distance between every pair of points.
 distances(x[i d])
     y = x{i → j}
-    sqrt(for i j. sum{d} (x - y)^2)
+    sqrt(for i j: sum{d} (x - y)^2)
 
 main() = distances(triangle())
 `,
@@ -75,7 +75,7 @@ main() = distances(triangle())
 # Move the b and h sliders to inspect attention maps.
 causal_attn(q[b h pos c], k[b h pos' c]) → [b h pos pos']
     sc = q *c k / sqrt(|c|)
-    softmax{pos'}(for pos pos'. sc if pos' ≤ pos else -inf)
+    softmax{pos'}(for pos pos': sc if pos' ≤ pos else -inf)
 `,
     },
     {

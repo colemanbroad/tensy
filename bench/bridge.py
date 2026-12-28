@@ -29,7 +29,7 @@ type P
 # Several results, a position and an integer that sets the number of steps.
 mixed(p : P, x[n d], at : [n]&k, steps : int)
     |step| = steps
-    y = fold step with y = x *d p.w + p.b
+    y = fold step with y = x *d p.w + p.b:
         sin(y)
     y[k=at], at + 1, P(w=2 * p.w, b=p.b^2)
 
