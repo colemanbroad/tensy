@@ -126,7 +126,7 @@ type (
 		Index string
 		X     Expr
 	}
-	// Rename is x{old → new}, x{(f g) → e}, x{e → (f g<4)} or x{p[5:10] → q}.
+	// Rename is x{old → new}, x{(f g) → e}, x{e → (f g<4)}, x{p[5:10] → q} or x{p[5:10]}, which keeps the name.
 	Rename struct {
 		Pos
 		X     Expr

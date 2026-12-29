@@ -252,7 +252,7 @@ type sampler struct {
 	value    map[string]int64
 	moves    map[string]int
 	same     map[int64]int64   // made equal during this evaluation
-	sums     map[int64][]int64 // the lengths of the items that an array joins, by its own length
+	sums     map[int64][]int64 // lengths that differ by a fixed number from the length of an array that joins them, or of their slice
 	changed  bool
 	integers int
 	misses   map[string]bool // what went wrong, and by how much, with these lengths and all earlier ones
@@ -401,7 +401,7 @@ func (c *Compiler) unify(a, b int64) bool {
 			return true
 		}
 	} else if t.least(a) >= stuck {
-		// Joined lengths agree if one of the items gets another length.
+		// Arrays that join or slice others agree if one of those gets another length.
 		for _, x := range [][2]int64{{a, b}, {b, a}} {
 			for _, n := range t.sums[x[0]] {
 				if want := n + x[1] - x[0]; want > 0 && t.least(n) < stuck && c.unify(n, want) {

@@ -40,6 +40,7 @@ pairs(x[p ...]) → [q j ...] = x{p → (q j<2)}
 		"f(x[p]) = double{q → s}(double(x))":                         "f(x[p]) → [s]float where out.s = 4 * x.p",
 		"f(x[p]) = pool{q → s}(double(x))":                           "f(x[p]) → [s]float where out.s = x.p",
 		"f(x[p]) = pairs(x)":                                         "f(x[p]) → [q j]float where x.p = 2 * out.q and out.j = 2",
+		"f(x[p]) = x{p[2:]}":                                         "f(x[p]) → [p]float where out.p = x.p - 2",
 		"f(x[p]) = x{p[2:5] → q}":                                    "f(x[p]) → [q]float where out.q = 3 and x.p ≥ 5",
 		"f(x[p]) = x{p[1:] → q} - x{p[:x.p - 1] → q}":                "f(x[p]) → [q]float where out.q = x.p - 1",
 		"f(x[p], y[q]) = x{p[:y.q] → q} + y":                         "f(x[p], y[q]) → [q]float where x.p ≥ y.q",

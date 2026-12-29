@@ -1067,7 +1067,7 @@ func (s *scope) take(x *Val, targets []string, at []*Val) *Val {
 	return &Val{Node: s.g.Gather(src.Node, idx, len(batch)), Axes: slices.Concat(batch, free, rest), Index: x.Index}
 }
 
-// swap is x{old → new}, including joined x{(f g) → e} and split x{e → (f g)} indices and slices x{p[5:10] → q}.
+// swap is x{old → new}, including joined x{(f g) → e} and split x{e → (f g)} indices and slices x{p[5:10]}.
 func (s *scope) swap(e *syntax.Rename) *Val {
 	var from, to [][]string
 	var ends [][2]*Val
@@ -1084,7 +1084,11 @@ func (s *scope) swap(e *syntax.Rename) *Val {
 		}
 		ends = append(ends, [2]*Val{s.end(it.From), s.end(it.To)})
 		if it.Slice {
-			s.used(it.Pos, "{"+it.Old[0]+"[…] → "+it.New[0]+"}", slices.Concat(from[len(from)-1], to[len(to)-1])...)
+			text := it.Old[0] + "[…]"
+			if it.New[0] != it.Old[0] {
+				text += " → " + it.New[0]
+			}
+			s.used(it.Pos, "{"+text+"}", slices.Concat(from[len(from)-1], to[len(to)-1])...)
 			for _, x := range [][]string{it.Old, it.New} {
 				if len(s.expand(x)) != 1 {
 					s.fail(it.Pos, "a slice needs one index, but '%s' stands for a group", x[0])
@@ -1190,6 +1194,9 @@ func (s *scope) slice(at syntax.Pos, x *Val, axis string, lo, hi *Val) {
 		}
 	}
 	size := s.sample.follow(to-from, build("-", hi.from, lo.from))
+	if s.sample != nil && to == n {
+		s.sample.sums[size] = append(s.sample.sums[size], n)
+	}
 	if from < 0 || to > n || size != to-from { // made-up lengths
 		x.Node = s.resize(x.Node, i, size)
 	} else {

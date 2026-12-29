@@ -247,16 +247,17 @@ f(p : spiral.Net, w) = grad{p}(spiral.loss)(p, w.b) + a.g{i}(p.x{i → j}).y
 Slices
 ==================
 
-f(x[p r], n) = x{p[n:x.p - 1] r[:2] → q s}[q=0]
+f(x[p r], n) = x{p[n:x.p - 1] r[:2] → q s}{s[1:]}[q=0]
 
 ---
 
 (source_file
   (function_definition (identifier) (parameter_list (parameter (identifier) (type (shape (index) (index)))) (parameter (identifier)))
     (selection
-      (rename (identifier)
+      (rename (rename (identifier)
         (index_list
           (slice (index) (identifier) (binary_expression (member (identifier) (identifier)) (number)))
           (slice (index) (number))
           (index) (index)))
+        (index_list (slice (index) (number))))
       (select (index) (number)))))

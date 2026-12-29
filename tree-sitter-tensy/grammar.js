@@ -172,10 +172,10 @@ module.exports = grammar({
     selection: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), '[', repeat1(seq($.select, optional(','))), ']')),
     select: $ => seq($._index, '=', field('position', $._expression)),
 
-    // p[5:10] in x{p[5:10] → q}
+    // p[5:10] in x{p[5:10]}
     slice: $ => seq($._index, '[', optional(field('from', $._expression)), ':', optional(field('to', $._expression)), ']'),
 
-    // x{old → new}, x{(f g) → e}, x{e → (f<4 g)} and x{p[5:10] → q}
+    // x{old → new}, x{(f g) → e}, x{e → (f<4 g)} and x{p[5:10]}
     rename: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), field('indices', $.index_list))),
 
     member: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), '.', field('name', $.identifier))),

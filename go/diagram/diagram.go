@@ -162,7 +162,11 @@ func (b *builder) expr(e syntax.Expr, hint string) string {
 			}
 			from, to = append(from, old), append(to, group(it.New))
 		}
-		return add("{"+strings.Join(from, " ")+" → "+strings.Join(to, " ")+"}", "op", nil, one(e.X))
+		label := strings.Join(from, " ")
+		if names := strings.ReplaceAll(label, "[…]", ""); names != strings.Join(to, " ") {
+			label += " → " + strings.Join(to, " ")
+		}
+		return add("{"+label+"}", "op", nil, one(e.X))
 	case *syntax.For:
 		return add("for "+strings.Join(e.Over, " "), "op", nil, b.block(e.Body))
 	case *syntax.Loop:

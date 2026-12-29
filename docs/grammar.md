@@ -183,17 +183,18 @@ To take a tensor apart, select its entries, as in `x, y = p[d=0], p[d=1]`.
 | `x{(h w) → e}` | `h` and `w` joined into one index, with `w` moving fastest |
 | `x{e → (h w<4)}` | the reverse. All but one of the new indices need a length |
 | `x{i j → j i}` | several renames at once, paired by their order. This one swaps two names |
-| `x{t[5:10] → s}` | the entries 5 to 9 along `t`, along a new index `s` |
+| `x{t[5:10]}` | the entries 5 to 9 along `t` |
+| `x{t[5:10] → s}` | the same, with `t` called `s` |
 
 Positions outside the range read the nearest entry. Mask them if you want
 another value there. It is an error if all the positions are known to be
 outside, or if the index is empty.
 
-A slice has fewer entries than `t`, so it needs a new name. Leave out an end to start
-at the first entry or stop after the last one, and count from the back with `z.t`:
+Leave out an end of a slice to start at the first entry or stop after the last one, and
+count from the back with `z.t`:
 
 ```tensy
-next_token(z[t word], text : [t]&word) = xent(z{t[:z.t - 1] → s}, text{t[1:] → s})
+next_token(z[t word], text : [t]&word) = xent(z{t[:z.t - 1]}, text{t[1:]})
 ```
 
 Both slices need the same number of entries, which the compiler checks. The ends are
@@ -575,7 +576,7 @@ or, and, not, compare, sum, product            # as in Python, loosest first
 product   = unary (("*" | "/" | "//" | "%" | contract) unary)*
 contract  = "*" NAME | "*{" NAME+ "}"          # a space before, none after the star
 unary     = "-" unary | REDUCTION "{" NAME+ "}" product | postfix ["^" unary]
-postfix   = primary ("." NAME | "[" (NAME "=" expr)+ "]" | "{" (names | slice)+ "→" names+ "}")*
+postfix   = primary ("." NAME | "[" (NAME "=" expr)+ "]" | "{" (names | slice)+ "→" names+ "}" | "{" slice+ "}")*
 slice     = NAME "[" [expr] ":" [expr] "]"
 primary   = NUMBER | NAME | "(" values ")" | array | call | loop
 array     = "[" NAME+ ":" items "]"

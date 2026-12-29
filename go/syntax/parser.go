@@ -527,7 +527,8 @@ func (p *parser) postfix() Expr {
 		case p.is("{"):
 			p.next()
 			r := &Rename{Pos: t.Pos, X: x}
-			for !p.is("->") {
+			slices := true // x{p[5:10]} keeps the name
+			for !p.is("->") && !(slices && len(r.Items) > 0 && p.is("}")) {
 				if n := p.peek(); n.Text == "}" || n.Text == "=" {
 					p.fail(n, "a rename looks like x{old → new}, and a call like f{i}(x)")
 				}
@@ -536,7 +537,11 @@ func (p *parser) postfix() Expr {
 				if it.Slice = p.accept("["); it.Slice {
 					p.slice(&it)
 				}
+				it.New, it.Sizes, slices = it.Old, make([]Expr, len(it.Old)), slices && it.Slice
 				r.Items = append(r.Items, it)
+			}
+			if x = r; p.accept("}") {
+				continue
 			}
 			p.next()
 			n := 0
@@ -544,14 +549,13 @@ func (p *parser) postfix() Expr {
 				at := p.peek()
 				if to, sizes := p.group(true); n < len(r.Items) {
 					if r.Items[n].New, r.Items[n].Sizes = to, sizes; r.Items[n].Slice && len(to) > 1 {
-						p.fail(at, "a slice gets one new name, as in x{p[5:10] → q}")
+						p.fail(at, "a slice gets one name, as in x{p[5:10] → q}")
 					}
 				}
 			}
 			if n != len(r.Items) || n == 0 {
 				p.fail(t, "this renames %d indices to %d. Pair them up, as in x{i j → j i}, or join them, as in x{(h w) → e}", len(r.Items), n)
 			}
-			x = r
 		default:
 			return x
 		}
@@ -564,7 +568,7 @@ func (p *parser) slice(it *Swap) {
 		it.From = p.expr()
 	}
 	if !p.accept(":") || len(it.Old) > 1 {
-		p.fail(p.peek(), "a slice looks like x{p[5:10] → q}, and one entry like x[p=5]")
+		p.fail(p.peek(), "a slice looks like x{p[5:10]}, and one entry like x[p=5]")
 	}
 	if !p.is("]") {
 		it.To = p.expr()

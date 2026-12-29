@@ -59,6 +59,7 @@ func TestExpressions(t *testing.T) {
 		"x{i[1:3] → i'}":                                                     {2, 3},
 		"x{i[1:] → j} - x{i[:x.i - 1] → j}":                                  {1, 1, -3},
 		"(for i < 4, j < 3: 10 * i + j){i[2:] j[:2] → a b}":                  {20, 21, 30, 31},
+		"x{i[1:]} - x{i[:3]}":                                                {1, 1, -3},
 		"(for i < 4: i){i[2:] → j}":                                          {2, 3},
 		"at = argsort{i} x\n    x[i=at{i[2:] → j}]":                          {2, 3},
 		"sum{j} x{i[x.i:] → j}":                                              {0},

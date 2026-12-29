@@ -92,6 +92,7 @@ func TestExpressions(t *testing.T) {
 		"not a and b or c":                 "(((not a) and b) or c)",
 		"0 ≤ i < n":                        "((0 <= i) and (i < n))",
 		"x[i=a + 1 j=b]":                   "x[i=(a + 1) j=b]",
+		"x{i[1:]}":                         "x{[i]→[i]}",
 		"x{j → i}":                         "x{[j]→[i]}",
 		"x{(f g) → e}{e → (f g)}":          "x{[f g]→[e]}{[e]→[f g]}",
 		"f{a (h w) → c}(x, y)":             "f{a; h w → c}(x, y)",

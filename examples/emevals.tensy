@@ -48,16 +48,16 @@ errors(n : [t s]int, spare) → Errors
 # Variation of information in bits. `split` says how uncertain the segment of a
 # voxel is once you know its object, so false splits raise it. False merges raise `merge`.
 voi(n : [t s]int)
-    m     = n{t[1:] → o}
-    split = sum{o s} (m * log((sum{s} m) / m) if m > 0 else 0)
-    merge = sum{o s} (m * log((sum{o} m) / m) if m > 0 else 0)
-    bits  = log(2) * sum{o s} m
+    m     = n{t[1:]}
+    split = sum{t s} (m * log((sum{s} m) / m) if m > 0 else 0)
+    merge = sum{t s} (m * log((sum{t} m) / m) if m > 0 else 0)
+    bits  = log(2) * sum{t s} m
     ratio(split, bits), ratio(merge, bits)
 
 # Adapted Rand error (SNEMI3D): 1 - F-score for finding the pairs of voxels in one object.
 rand_error(n : [t s]int)
-    m = n{t[1:] → o}
-    1 - ratio(2 * sum{o s} m^2, (sum{o} (sum{s} m)^2) + sum{s} (sum{o} m)^2)
+    m = n{t[1:]}
+    1 - ratio(2 * sum{t s} m^2, (sum{t} (sum{s} m)^2) + sum{s} (sum{t} m)^2)
 
 type Matches
     pq sq rq : float

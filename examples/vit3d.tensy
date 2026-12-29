@@ -84,7 +84,7 @@ resid(h0[tok dim ...], p : EncW) → [l tok dim ...]
 residreg(h0[(grid) dim ...], p : EncW, rg[reg dim]) → [l (grid) dim ...]
     xl = scan l with x = [tok: h0{(grid) → tok}, rg{reg → tok}]:
         block(x, p.bl[l=l])
-    xl{tok[:h0.grid] → tok}{tok → (grid<h0.grid)}
+    xl{tok[:h0.grid]}{tok → (grid<h0.grid)}
 
 # Final features of the patch tokens.
 trunk(h0[tok dim ...], p : EncW)

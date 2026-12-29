@@ -559,8 +559,8 @@ the length is a multiple of 16.
 | `x - mu[None, :, None, None]` | `x - mu` |
 | `x[:, None] - x[None, :]` | `for i j: x - y`, where `y = x{i → j}` |
 | `emb[tokens]` | `emb[vocab=tokens]` |
-| `x[:, 5:10]` | `x{t[5:10] → s}` |
-| `cross_entropy(z[:, :-1].mT, y[:, 1:])` | `mean{b s} xent(z{t[:z.t - 1] → s}, y{t[1:] → s})` |
+| `x[:, 5:10]` | `x{t[5:10]}` |
+| `cross_entropy(z[:, :-1].mT, y[:, 1:])` | `mean{b t} xent(z{t[:z.t - 1]}, y{t[1:]})` |
 | `x.view(B, T, H, C // H)` | `x{c → (h<8 d)}` |
 | `F.one_hot(y, n)` | `for c < n: y == c` |
 | `lax.scan(step, x0, layers)` | `fold l with x = x0:` |
