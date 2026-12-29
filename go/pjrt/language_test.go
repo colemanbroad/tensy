@@ -304,6 +304,23 @@ func TestGradientFormats(t *testing.T) {
 	}
 }
 
+// The gradient of a repeated value adds up in 32 bits, also when the value has 16.
+func TestGradientSums(t *testing.T) {
+	files := load(t, "", "f(x[b i], w[i]) = sum{b i} (x + w)^2\n")
+	o := compile.Options{Float: "f32", Grad: "w", Dims: map[string]int64{"b": 300, "i": 1}, Plan: planned(t, "*: storage bf16; compute bf16; accumulate f32")}
+	p := compiled(t, files, "f", o)
+	if m := regexp.MustCompile(`stablehlo.reduce.*xbf16>`).FindString(p.MLIR); m != "" {
+		t.Errorf("a sum in 16 bits: %s", m)
+	}
+	x := make([]float64, 300)
+	for i := range x {
+		x[i] = 1
+	}
+	if got := run(t, p, map[string][]float64{"x": x, "w": {0}}); !near(got[1], []float64{600}) {
+		t.Errorf("the gradient is %v, want 600", got[1])
+	}
+}
+
 // Attention in 16 bits becomes calls of functions, forward and backward, with the results of the 32-bit program up to rounding.
 func TestFusedAttention(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))

@@ -220,7 +220,11 @@ func (t *tape) rule(n, d *Node) {
 				extra = append(extra, i)
 			}
 		}
-		t.give(in(0), g.Reduce("add", d, extra))
+		sum := d
+		if d.DT == "bf16" && len(extra) > 0 {
+			sum = g.Convert(d, "f32") // or several GPUs would add their parts in 16 bits
+		}
+		t.give(in(0), g.Convert(g.Reduce("add", sum, extra), d.DT))
 	case "transpose":
 		t.give(in(0), g.Transpose(d, inverse(n.Ax)))
 	case "reshape":
