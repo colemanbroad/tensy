@@ -315,13 +315,14 @@ func (t *tape) dot(n, d *Node) {
 		if !t.active[x] {
 			return
 		}
-		p := g.Dot(d, y, seq(0, k), batchY, seq(other, len(freeY)), freeY, x.DT, n.S)
+		// In the formats of n, or XLA would widen both operands for a d that is wider than y.
+		p := g.Dot(g.Convert(d, y.DT), y, seq(0, k), batchY, seq(other, len(freeY)), freeY, n.DT, n.S)
 		sorted := slices.Sorted(slices.Values(overY)) // the axes of y left over, in y's order
 		order := slices.Concat(batchX, freeX)
 		for _, a := range sorted {
 			order = append(order, overX[slices.Index(overY, a)])
 		}
-		t.give(x, g.Transpose(p, inverse(order)))
+		t.give(x, g.Convert(g.Transpose(p, inverse(order)), x.DT))
 	}
 	side(a, b, batchA, batchB, freeA, freeB, overA, overB, k+len(freeA))
 	side(b, a, batchB, batchA, freeB, freeA, overB, overA, k)

@@ -3,6 +3,7 @@ package pjrt
 import (
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -268,6 +269,36 @@ func TestExactProducts(t *testing.T) {
 		}
 		if c.float == "f32" && !slices.EqualFunc(outs, want, near) {
 			t.Errorf("%s %q changes the results on a CPU", c.float, c.rule)
+		}
+	}
+}
+
+// The gradient of a product multiplies in the same formats as the product. A CPU gets wider operands, with the same results.
+func TestGradientFormats(t *testing.T) {
+	files := load(t, "", "f(x[b i], w[i o]) = sum{b o} (x *i w)^2\n")
+	in := map[string][]float64{"x": {1, 2, 3, -1, -2, -3}, "w": {1, 0, 0, 1, 1, 1}}
+	types := regexp.MustCompile(`dot_general.*: \(tensor<[0-9x]*x(\w+)>, tensor<[0-9x]*x(\w+)>\) -> tensor<[0-9x]*x(\w+)>`)
+	for rule, want := range map[string]string{
+		"*: compute bf16; accumulate f32":  "bf16 bf16 f32",
+		"*: compute bf16; accumulate bf16": "bf16 bf16 bf16",
+		"*: compute bf16; accumulate f64":  "f64 f64 f64",
+		"*: f32":                           "f32 f32 f32",
+	} {
+		for arg, grad := range map[string][]float64{"x": {8, 10, 18, -8, -10, -18}, "w": {16, 20, 32, 40, 48, 60}} {
+			o := compile.Options{Float: "f32", Grad: arg, Dims: map[string]int64{"b": 2, "i": 3, "o": 2}, Plan: planned(t, rule), GPU: true}
+			products := types.FindAllStringSubmatch(compiled(t, files, "f", o).MLIR, -1)
+			if len(products) != 2 {
+				t.Errorf("%s: %d products", rule, len(products))
+			}
+			for _, m := range products {
+				if got := strings.Join(m[1:], " "); got != want {
+					t.Errorf("%s: a product for %s in %s, want %s", rule, arg, got, want)
+				}
+			}
+			o.GPU = false
+			if got := run(t, compiled(t, files, "f", o), in); !near(got[1], grad) {
+				t.Errorf("%s: the gradient of %s is %v, want %v", rule, arg, got[1], grad)
+			}
 		}
 	}
 }

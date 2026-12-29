@@ -61,6 +61,7 @@ type printer struct {
 	users map[*Node][]*Node // nil stands for a result
 	picks map[*Node][]*Node // selects by their single condition
 	arm   map[*Node]bool    // what the branch being written computes
+	gpu   bool
 
 	isFixed map[*Node]bool
 	locs    map[string]int
@@ -74,7 +75,7 @@ func (g *Graph) Module(args, outs []*Node) string {
 
 // ModuleWithCasts writes @main, declaring any argument in cast with cast[a] and converting it to a.DT at entry.
 func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) string {
-	p := &printer{names: map[*Node]string{}, isArg: map[*Node]bool{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}, locs: map[string]int{}}
+	p := &printer{names: map[*Node]string{}, isArg: map[*Node]bool{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}, locs: map[string]int{}, gpu: g.GPU}
 	var decls, types, names []string
 	for i, a := range args {
 		argName := fmt.Sprintf("%%arg%d", i)
@@ -446,8 +447,18 @@ func (p *printer) write(n *Node) {
 		if n.exact() {
 			exact = ", precision = [HIGHEST, HIGHEST]"
 		}
+		a, b, typA, typB := in(0), in(1), n.In[0].typ(), n.In[1].typ()
+		if !p.gpu && n.In[0].DT != n.DT { // XLA's CPU backend cannot add up products of bf16 in f32
+			wide := func(x *Node, name string) (string, string) {
+				out, typ := p.fresh(), Type(x.Dims, n.DT)
+				p.line("%s = stablehlo.convert %s : (%s) -> %s%s", out, name, x.typ(), typ, p.loc(n))
+				return out, typ
+			}
+			a, typA = wide(n.In[0], a)
+			b, typB = wide(n.In[1], b)
+		}
 		put("stablehlo.dot_general %s, %s, %scontracting_dims = [%s] x [%s]%s : (%s, %s) -> %s",
-			in(0), in(1), batch, list(overA), list(overB), exact, n.In[0].typ(), n.In[1].typ(), n.typ())
+			a, b, batch, list(overA), list(overB), exact, typA, typB, n.typ())
 	case "conv":
 		c, k := n.Conv, len(n.Conv.Stride)
 		space := list(seq(0, k))

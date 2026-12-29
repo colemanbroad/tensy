@@ -104,7 +104,7 @@ them through `rms` first, a function of one line in the standard library, and re
 number per weight. You can name your own functions there too.
 
 **Quantization.** The last line rounds everything in the network to 16 bits, but still
-adds up in 32. The network still gets every point right, and its loss ends at 1.9e-5
+adds up in 32. The network still gets every point right, and its loss ends at 1.8e-5
 instead of 1.7e-5. You can choose `bf16`, `f32` or `f64` for each path. Integer formats
 such as `int8` aren't there yet.
 

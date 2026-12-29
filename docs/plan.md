@@ -132,7 +132,8 @@ The backward pass uses the formats of the values that it differentiates.
 The compiler emits StableHLO conversions. For native convolutions and dots
 other than BF16 to FP32, it converts compute operands to the accumulation
 format before the operation. Choosing a narrower accumulator can therefore
-round operands again. The backend controls physical buffers, fusion and
+round operands again. On a CPU, it also widens the operands of dots from BF16 to
+FP32, which doesn't change what they return. The backend controls physical buffers, fusion and
 instruction selection. Measure memory and speed on the intended device.
 
 ## f32 on a GPU
@@ -196,10 +197,10 @@ FP64 internal reference.
 
 | Plan | CPU median ms | Temporary MiB | Absolute loss error | Relative gradient L2 error | Max absolute weight error |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Reference | 9.024 | 50.02 | 0 | 0 | 0 |
-| FP32 | 5.719 | 24.98 | 0 | 5.66e-7 | 1.49e-8 |
-| BF16 storage | 6.321 | 24.77 | 5.13e-5 | 2.72e-3 | 3.70e-6 |
-| Mixed | 7.116 | 24.35 | 1.03e-5 | 3.89e-3 | 9.84e-6 |
+| Reference | 9.007 | 48.92 | 0 | 0 | 0 |
+| FP32 | 5.749 | 24.42 | 5.96e-8 | 5.25e-7 | 1.49e-8 |
+| BF16 storage | 6.255 | 24.22 | 5.12e-5 | 2.72e-3 | 3.70e-6 |
+| Mixed | 6.943 | 23.80 | 4.22e-5 | 4.12e-3 | 1.06e-5 |
 
 These are results from one PJRT CPU run. Each timing covers the same step
 with unchanged inputs, repeated ten times after three warmups. Compilation
