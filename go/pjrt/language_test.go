@@ -66,6 +66,11 @@ func TestExpressions(t *testing.T) {
 		"[j k: [1, 2, 3], [4, 5, 6]][k=1]":                                   {2, 5},
 		"[j: x, 0, -x][i=1]":                                                 {2, 0, -2},
 		"[j k: [x, 0], [1, 2 * x]][i=2]":                                     {3, 0, 1, 6},
+		"[i: 9, x, x{i[2:] → i}, 7]":                                         {9, 1, 2, 3, 0, 3, 0, 7},
+		"[i: x, 1 > 0]":                                                      {1, 2, 3, 0, 1},
+		"for i < 5: [i: 9, x]":                                               {9, 1, 2, 3, 0},
+		"[r i: [x, 5], [6, -x]][i=1]":                                        {2, -1},
+		"[r c: [x{i → (r c<2)}, 0], [[c: 7, 8], 9]]":                         {1, 2, 0, 3, 0, 0, 7, 8, 9},
 		"for i: [i: 5, 6, 7, 8] + i":                                         {5, 7, 9, 11},
 		"sum{i} (x if x > 0 else 1 / 0.0) if any{i} (x < 0) else 5.0":        {5},
 	} {
@@ -90,6 +95,7 @@ func TestPrograms(t *testing.T) {
 	type in = map[string][]float64
 	for _, c := range []struct {
 		name, src, dims, static, grad string
+		shapes                        map[string][]int64
 		in                            in
 		want                          [][]float64
 		ops                           map[string]int
@@ -119,6 +125,12 @@ func TestPrograms(t *testing.T) {
 			want: [][]float64{{-2}, {-2}}},
 		{name: "an array of records", src: "type P\n    x : [i]float\n    v : float\nf(p : P) → [k]P = [k: p, P(x=2 * p.x, v=0)]\n", dims: "i=2", in: in{"p.x": {1, 2}, "p.v": {3}},
 			want: [][]float64{{1, 2, 2, 4}, {3, 0}}},
+		{name: "items with the index join in the order of the first", src: "f(x[b c p], y[p c b]) = [c: x, 0, y]\n", dims: "b=2 p=2", shapes: map[string][]int64{"x": {2, 1, 2}, "y": {2, 2, 2}}, in: in{"x": count(1, 5), "y": count(10, 18)},
+			want: [][]float64{{1, 2, 0, 0, 10, 14, 12, 16, 3, 4, 0, 0, 11, 15, 13, 17}}, ops: map[string]int{"gather": 0}},
+		{name: "arrays of records join", src: "type P\n    x : [i]float\n    v : float\nf(p : [k]P, q : P) → [k]P = [k: q, p, q]\n", dims: "i=2 k=2", in: in{"p.x": {1, 2, 3, 4}, "p.v": {5, 6}, "q.x": {7, 8}, "q.v": {9}},
+			want: [][]float64{{7, 8, 1, 2, 3, 4, 7, 8}, {9, 5, 6, 9}}},
+		{name: "the gradient of joined arrays", src: "f(x[c], y[c'])\n    z = [c: x, y{c' → c}, x]\n    sum{c} for c: (c + 1) * z^2\n", dims: "c=2 c'=1", grad: "x", in: in{"x": {3, 5}, "y": {2}},
+			want: [][]float64{{9 + 50 + 12 + 36 + 125}, {6 + 24, 20 + 50}}},
 		{name: "the gradient of an array", src: "f(a[i])\n    m = [r c: [a[i=0], 7], [a[i=0] * a[i=1], a[i=1]]]\n    sum{r c} for r c: (r + 2 * c + 1) * m\n", dims: "i=2", grad: "a", in: in{"a": {3, 5}},
 			want: [][]float64{{3 + 21 + 30 + 20}, {1 + 10, 6 + 4}}},
 		{name: "sums keep the indices along which their input repeats", dims: "m=3 e=4", in: in{"x": {1, 2, 4}, "to": {0, 1, 0, 1}},
@@ -154,7 +166,7 @@ func TestPrograms(t *testing.T) {
 			want: [][]float64{{0}, {0, 0, 0, 0, 0, 0}}, ops: map[string]int{"convolution": 4}},
 	} {
 		files := load(t, "", c.src)
-		p := compiled(t, files, "f", compile.Options{Float: "f64", Grad: c.grad, Dims: parseDims(t, c.dims), Static: parseDims(t, c.static)})
+		p := compiled(t, files, "f", compile.Options{Float: "f64", Grad: c.grad, Dims: parseDims(t, c.dims), Shapes: c.shapes, Static: parseDims(t, c.static)})
 		got := run(t, p, c.in)
 		if len(got) != len(c.want) {
 			t.Errorf("%s: %d results", c.name, len(got))

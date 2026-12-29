@@ -522,40 +522,52 @@ func (s *scope) builtin(fn string, v *Val) *Val {
 
 // array is [i d: [a, b], [c, e]]. The items combine like operands, and the new indices lead.
 func (s *scope) array(e *syntax.Array) *Val {
-	s.used(e.Pos, "["+strings.Join(e.Over, " ")+": …]", e.Over...)
+	over := e.Over[0]
+	if !e.Row {
+		s.used(e.Pos, "["+strings.Join(e.Over, " ")+": …]", e.Over...)
+	}
+	if s.groups[over] != nil {
+		s.fail(e.Pos, "'%s' can stand for several indices, so it cannot list items. Declare it without parentheses to use it", over)
+	}
+	if slices.Contains(e.Over[1:], over) {
+		s.fail(e.Pos, "index '%s' appears twice", over)
+	}
+	in := s.without([]string{over})
+	in.reduced = append(slices.Clone(s.reduced), over) // items can have different entries along it
 	var items []*Val
-	for _, x := range e.Items {
-		v := s.eval(x)
+	sizes, total, single := []int64{}, number(0), int64(0)
+	for i, x := range e.Items {
+		v := in.eval(x)
 		if v.Node == nil && v.Rec == nil {
 			s.fail(x.At(), "an array cannot hold a tuple")
 		}
-		for _, n := range e.Over {
-			if v.has(n) {
-				s.fail(x.At(), "this already has an index '%s', so the array needs another name for its own", n)
+		if i > 0 && v.Rec != items[0].Rec {
+			s.fail(x.At(), "this is %s, but the first item is %s", v, items[0])
+		}
+		if row, ok := x.(*syntax.Array); ok && row.Row && i > 0 {
+			if d := row.Over[0]; !s.unify(v.dim(d), items[0].dim(d)) {
+				s.fail(x.At(), "this row has another length along '%s' than the first one", d)
 			}
 		}
 		items = append(items, v)
-	}
-	for i, n := range e.Over {
-		s.sample.learn(e.Dims[i], number(e.Dims[i]))
-		if s.groups[n] != nil {
-			s.fail(e.Pos, "'%s' can stand for several indices, so it cannot list items. Declare it without parentheses to use it", n)
-		}
-		if slices.Contains(e.Over[:i], n) {
-			s.fail(e.Pos, "index '%s' appears twice", n)
+		if v.has(over) {
+			sizes = append(sizes, v.dim(over))
+			total = build("+", total, s.sample.formula(v.dim(over)))
+		} else {
+			sizes, single = append(sizes, 1), single+1
 		}
 	}
-	s.spread(e.Pos, items...)
-	return s.select_(e.Pos, s.stack(e, items))
+	in.spread(e.Pos, items...)
+	out := s.stack(e, items, sizes)
+	if n := out.dim(over); s.sample != nil && single < int64(len(items)) {
+		s.sample.sums[n] = append(s.sample.sums[n], sizes...)
+	}
+	s.sample.learn(out.dim(over), build("+", total, number(single)))
+	return s.select_(e.Pos, out)
 }
 
-// stack joins the items of an array, or each field of them.
-func (s *scope) stack(e *syntax.Array, items []*Val) *Val {
-	for i, v := range items {
-		if v.Rec != items[0].Rec {
-			s.fail(e.Items[i].At(), "this is %s, but the first item is %s", v, items[0])
-		}
-	}
+// stack puts the items of an array one after the other, or each field of them. Each has as many entries as `sizes` says.
+func (s *scope) stack(e *syntax.Array, items []*Val, sizes []int64) *Val {
 	if items[0].Rec != nil {
 		out := *items[0]
 		out.Items = make([]*Val, len(out.Items))
@@ -564,25 +576,44 @@ func (s *scope) stack(e *syntax.Array, items []*Val) *Val {
 			for _, v := range items {
 				field = append(field, v.Items[i])
 			}
-			out.Items[i] = s.stack(e, field)
+			out.Items[i] = s.stack(e, field, sizes)
 		}
 		return &out
 	}
-	axes, dims := s.join(e.Pos, items...)
-	out, dt := &Val{Axes: slices.Concat(e.Over, axes)}, "i1"
-	for _, v := range items {
+	// Give the index another name in every item, since only the others have to agree.
+	over, parts := e.Over[0], make([]*Val, len(items))
+	own := func(i int) string { return fmt.Sprintf("%s|[%d", over, i) }
+	out, dt := &Val{}, "i1"
+	for i, v := range items {
+		x := *v
+		if x.Axes = slices.Clone(v.Axes); slices.Contains(x.Axes, over) {
+			x.Axes[slices.Index(x.Axes, over)] = own(i)
+		}
 		if graph.Float(v.Node.DT) {
 			dt = s.mode.Compute
 		} else if v.Node.DT == "i64" && dt == "i1" {
 			dt = "i64"
 		}
-		out.Index = s.along(e.Pos, out, v)
+		parts[i], out.Index = &x, s.along(e.Pos, out, v)
 	}
-	var parts []*graph.Node
-	for _, v := range items {
-		parts = append(parts, s.g.Reshape(s.g.Convert(s.arrange(v, axes, dims), dt), slices.Concat([]int64{1}, dims)))
+	// The new index stays where the widest item has it, and otherwise comes first.
+	axes, dims := s.join(e.Pos, parts...)
+	at := -1
+	for i := 0; i < len(axes); i++ {
+		if strings.HasPrefix(axes[i], over+"|[") {
+			if at < 0 {
+				at = i
+			}
+			axes, dims = slices.Delete(axes, i, i+1), slices.Delete(dims, i, i+1)
+			i--
+		}
 	}
-	out.Node = s.g.Reshape(s.g.Concat(parts, 0), slices.Concat(e.Dims, dims))
+	at = max(at, 0)
+	var nodes []*graph.Node
+	for i, x := range parts {
+		nodes = append(nodes, s.g.Convert(s.arrange(x, slices.Insert(slices.Clone(axes), at, own(i)), slices.Insert(slices.Clone(dims), at, sizes[i])), dt))
+	}
+	out.Node, out.Axes = s.g.Concat(nodes, at), slices.Insert(axes, at, over)
 	return out
 }
 

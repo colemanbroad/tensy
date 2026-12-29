@@ -27,6 +27,9 @@ pairs(x[p ...]) → [q j ...] = x{p → (q j<2)}
 		"f(x[p]) = for q < 3: 1.0 + x[p=q]":                                    "f(x[p]) → [q]float where out.q = 3",
 		"f(x[p])\n    assert x.p == 3\n    x":                                  "f(x[p]) → [p]float where x.p = 3",
 		"f(x[p]) = x - [p: 0, 9.8]":                                            "f(x[p]) → [p]float where x.p = 2",
+		"f(x[p], y[p], k : int) = [p: x, 0, y{p[k:] → p}, 0]":                  "f(x[p], y[p], k : int) → [p]float where out.p = x.p + y.p - k + 2",
+		"f(x[p], y[q]) = [p: x, 1] + [p: 1, y{q → p}]":                         "f(x[p], y[q]) → [p]float where out.p = y.q + 1 and x.p = y.q",
+		"f(x[c p], y[c' p]) = [c: x, y{c' → c}]":                               "f(x[c p], y[c' p]) → [c p]float where out.c = x.c + y.c'",
 		"f(x[p]) = [i j: [x, 0], [1, x]]":                                      "f(x[p]) → [p i j]float where out.i = 2 and out.j = 2",
 		"f(x[n])\n    a = 2\n    b = x.n // 2\n    assert a * b == x.n\n    x": "f(x[n]) → [n]float where x.n % 2 = 0",
 		// lengths of the result

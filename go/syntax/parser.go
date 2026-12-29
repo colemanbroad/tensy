@@ -632,39 +632,36 @@ func (p *parser) primary() Expr {
 func (p *parser) array() Expr {
 	t := p.peek()
 	p.expect("[")
-	a := &Array{Pos: t.Pos}
+	var over []string
 	for p.peek().Kind == "name" {
-		a.Over = append(a.Over, p.name("an index").ID)
+		over = append(over, p.name("an index").ID)
 	}
-	if len(a.Over) == 0 || !p.accept(":") {
+	if len(over) == 0 || !p.accept(":") {
 		p.fail(t, "name the indices of an array, as in [d: 1, 2] or [i d: [1, 2], [3, 4]]")
 	}
-	a.Dims = make([]int64, len(a.Over))
-	var row func(from Token, depth int)
-	row = func(from Token, depth int) {
-		n := int64(0)
-		for ; !p.accept("]"); n++ {
-			if t := p.peek(); depth == len(a.Over)-1 {
-				a.Items = append(a.Items, p.expr())
-			} else if p.accept("[") {
-				row(t, depth+1)
-			} else {
-				p.fail(t, "an array over %s needs a row in brackets here. If the items are tensors themselves, name only the new index, as in [%s: a, b]", strings.Join(a.Over, " "), a.Over[0])
-			}
-			if !p.is("]") {
-				p.expect(",")
-			}
+	return p.items(t, over)
+}
+
+// items reads the rest of [d: a, b], or of a row in an array over several indices.
+func (p *parser) items(from Token, over []string) *Array {
+	a := &Array{Pos: from.Pos, Over: over}
+	for !p.accept("]") {
+		if t := p.peek(); len(over) == 1 {
+			a.Items = append(a.Items, p.expr())
+		} else if p.accept("[") {
+			row := p.items(t, over[1:])
+			row.Row = true
+			a.Items = append(a.Items, row)
+		} else {
+			p.fail(t, "an array over %s needs a row in brackets here. If the items are tensors themselves, name only the new index, as in [%s: a, b]", strings.Join(over, " "), over[0])
 		}
-		if n == 0 {
-			p.fail(from, "an array needs at least one item")
-		}
-		if a.Dims[depth] == 0 {
-			a.Dims[depth] = n
-		} else if a.Dims[depth] != n {
-			p.fail(from, "this row has length %d, but the first one has %d", n, a.Dims[depth])
+		if !p.is("]") {
+			p.expect(",")
 		}
 	}
-	row(t, 0)
+	if len(a.Items) == 0 {
+		p.fail(from, "an array needs at least one item")
+	}
 	return a
 }
 

@@ -175,6 +175,10 @@ func build(op string, parts ...*formula) *formula {
 			return l
 		} else if is(l, 0) && op == "+" {
 			return r
+		} else if op == "+" && (r.op == "+" || r.op == "-") {
+			return build(r.op, build("+", l, r.parts[0]), r.parts[1])
+		} else if op == "+" && r.isNumber() && l.op == "+" && l.parts[1].isNumber() {
+			return build("+", l.parts[0], number(l.parts[1].n+r.n))
 		}
 	case "*": // The number goes first, as in 4 * x.p.
 		if r.isNumber() {
@@ -339,6 +343,10 @@ func (t *sampler) law(f *formula, stated bool) {
 // equal notes that two lengths have to be equal, unless they have the same letter.
 func (t *sampler) equal(a, b *formula, stated bool) {
 	if a == nil || b == nil || a.String() == b.String() || a.isLength() && b.isLength() && a.short() == b.short() {
+		return
+	}
+	if a.op == "+" && b.op == "+" && a.parts[1].String() == b.parts[1].String() {
+		t.equal(a.parts[0], b.parts[0], stated)
 		return
 	}
 	b1 := a.isNumber()

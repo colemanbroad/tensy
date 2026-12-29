@@ -124,9 +124,6 @@ smallest(x[i ...], k : int) → [i' ...]&i
     order = argsort{i} x
     for i' < (k if k < x.i else x.i): order[i=i']
 
-concat(x[i ...], y[i' ...]) → [i" ...]
-    for i" < x.i + y.i': x[i=i"] if i" < x.i else y[i'=i" - x.i]
-
 # Moving average of tensors or records.
 ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
 

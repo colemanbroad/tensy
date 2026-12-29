@@ -32,7 +32,8 @@ func show(e Expr) string {
 	case *Tuple:
 		return "(" + list(e.Items) + ")"
 	case *Array:
-		return "[" + strings.Join(e.Over, " ") + strings.ReplaceAll(fmt.Sprint(e.Dims), " ", "×") + ": " + list(e.Items) + "]"
+		over := map[bool]string{false: strings.Join(e.Over, " ") + ": "}[e.Row]
+		return "[" + over + list(e.Items) + "]"
 	case *Call:
 		out := e.Fn.ID
 		if e.Grad != "" {
@@ -86,7 +87,7 @@ func TestExpressions(t *testing.T) {
 		"for i: for j: x, y":               "(for i: for j: x, y)",
 		"fold i with a = 0: a + x":         "fold i with a = 0: (a + x)",
 		"scan i with a = 0, b = c: (b, a)": "scan i with a = 0, b = c: (b, a)",
-		"[d: for i: x, y]":                 "[d[2]: for i: x, y]",
+		"[d: for i: x, y]":                 "[d: for i: x, y]",
 		"a if b else c if d else e":        "(a if b else (c if d else e))",
 		"not a and b or c":                 "(((not a) and b) or c)",
 		"0 ≤ i < n":                        "((0 <= i) and (i < n))",
@@ -100,9 +101,9 @@ func TestExpressions(t *testing.T) {
 		"p.a.b[i=0]":                       "p.a.b[i=0]",
 		"x.i - 1":                          "(x.i - 1)",
 		"a // b % c":                       "((a // b) % c)",
-		"[d: 1, -x] * 2":                   "([d[2]: 1, (- x)] * 2)",
-		"[i d: [1, 2], [3, 4],]":           "[i d[2×2]: 1, 2, 3, 4]",
-		"[i: [d: 1, 2], y][i=0]":           "[i[2]: [d[2]: 1, 2], y][i=0]",
+		"[d: 1, -x] * 2":                   "([d: 1, (- x)] * 2)",
+		"[i d: [1, 2], [3, 4],]":           "[i d: [1, 2], [3, 4]]",
+		"[i: [d: 1, 2], y][i=0]":           "[i: [d: 1, 2], y][i=0]",
 		"x' + x\"":                         "(x' + x\")",
 	} {
 		f := Parse("a", "f() = "+src+"\n")

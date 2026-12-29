@@ -42,8 +42,10 @@ func (r *reader) expr(s *scope, e syntax.Expr) {
 			return
 		}
 	case *syntax.Array:
-		if !free(e.Over...) && still(e) {
-			r.see(s, e)
+		if !free(e.Over...) {
+			if still(e) {
+				r.see(s, e)
+			}
 			return
 		}
 	case *syntax.For:

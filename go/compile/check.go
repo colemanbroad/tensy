@@ -251,7 +251,8 @@ func signature(f *syntax.Func, v *Val) string {
 type sampler struct {
 	value    map[string]int64
 	moves    map[string]int
-	same     map[int64]int64 // made equal during this evaluation
+	same     map[int64]int64   // made equal during this evaluation
+	sums     map[int64][]int64 // the lengths of the items that an array joins, by its own length
 	changed  bool
 	integers int
 	misses   map[string]bool // what went wrong, and by how much, with these lengths and all earlier ones
@@ -265,7 +266,7 @@ type sampler struct {
 }
 
 func newSampler(earlier *sampler) *sampler {
-	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, misses: map[string]bool{}, earlier: earlier, given: map[string]int64{}, result: map[string]int64{}}
+	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, sums: map[int64][]int64{}, misses: map[string]bool{}, earlier: earlier, given: map[string]int64{}, result: map[string]int64{}}
 	if earlier != nil {
 		t.round = earlier.round + 1
 	}
@@ -400,6 +401,15 @@ func (c *Compiler) unify(a, b int64) bool {
 			return true
 		}
 	} else if t.least(a) >= stuck {
+		// Joined lengths agree if one of the items gets another length.
+		for _, x := range [][2]int64{{a, b}, {b, a}} {
+			for _, n := range t.sums[x[0]] {
+				if want := n + x[1] - x[0]; want > 0 && t.least(n) < stuck && c.unify(n, want) {
+					t.same[x[0]] = x[1]
+					return true
+				}
+			}
+		}
 		return false
 	}
 	for k, v := range t.value {

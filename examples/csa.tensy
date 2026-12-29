@@ -52,18 +52,18 @@ csa(x[t m], p : SparseW, k : int, back : int) → [t m]
     near   = x *m p.kv
     recent = for t < x.t, w < back: near[t=t - w]
     old    = pack(x, p.pack)[b=picks]
-    keys   = concat{w r → s}(recent, old)
-    open   = concat{w r → s}(for t < x.t, w < back: w ≤ t, for t r: ready(picks, t, p.pack.bias.u))
+    keys   = [s: recent{w → s}, old{r → s}]
+    open   = [s: for t < x.t, s < back: s ≤ t, (for t r: ready(picks, t, p.pack.bias.u)){r → s}]
     attn_masked(x *m p.q, keys, keys, open) *{h c} p.out
 
 # The same result from a score for every token and block, most of which a mask hides.
 csa_dense(x[t m], p : SparseW, k : int, back : int) → [t m]
     picks = search(x, p, k)
     old   = pack(x, p.pack)
-    keys  = concat{t b → s}(x *m p.kv, old)
+    keys  = [s: (x *m p.kv){t → s}, old{b → s}]
     near  = for t < x.t, t' < x.t: t - back < t' ≤ t
     far   = for t, b < old.b: any{r} (picks == b and ready(b, t, p.pack.bias.u))
-    attn_masked(x *m p.q, keys, keys, concat{t' b → s}(near, far)) *{h c} p.out
+    attn_masked(x *m p.q, keys, keys, [s: near{t' → s}, far{b → s}]) *{h c} p.out
 
 # A text that changes its topic every 8 tokens, and weights that compare topics.
 # Row t of the picture shows what token t reads: its last 4 tokens, and older

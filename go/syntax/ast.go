@@ -73,12 +73,12 @@ type (
 		Pos
 		Items []Expr
 	}
-	// Array is [d: a, b] or [i d: [a, b], [c, e]], with the items of all rows in order.
+	// Array is [d: a, b]. In [i d: [a, b], [c, e]] the items are rows, which are arrays over the other indices.
 	Array struct {
 		Pos
 		Over  []string
-		Dims  []int64
 		Items []Expr
+		Row   bool
 	}
 	// Call covers functions f{a (h w) → c}(x), records R(x=a) and grad{w}(f)(x). A function or type of
 	// another file has a name such as muon.adam, with the position of its last part.
@@ -252,6 +252,18 @@ func Parts(e Expr) (out []Expr) {
 		out = []Expr{e.X}
 	}
 	return slices.DeleteFunc(slices.Clone(out), func(x Expr) bool { return x == nil })
+}
+
+// Cells are the items of all rows in order.
+func (a *Array) Cells() (out []Expr) {
+	for _, x := range a.Items {
+		if row, ok := x.(*Array); ok && row.Row {
+			out = append(out, row.Cells()...)
+		} else {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 type Param struct {

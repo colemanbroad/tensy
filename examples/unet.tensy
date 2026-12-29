@@ -41,7 +41,7 @@ dconv(x[b p c], w : DConvW) → [b p c]float
 
 up(x[b p c], skip[b p c], k : UpW) → [b p c]float
     t = upconv(x, k.wt) + k.bt
-    dconv(concat{c c' → c}(skip, t), k.k)
+    dconv([c: skip, t{c' → c}], k.k)
 
 unet(x[b p c], w : Weights) → [b p k]float
     x1 = dconv(x, w.inc)

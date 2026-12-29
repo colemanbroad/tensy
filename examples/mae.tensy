@@ -44,11 +44,11 @@ mae(w : Weights, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&t
     decpos    = vit3d.positions(patches, w.bias.dim'){(gz gy gx) dim → tok dim'}
     known     = projected + decpos[tok=visible]
     missing   = w.mask + decpos[tok=hidden]
-    decoded = fold l' with x = concat{→ tok'}(known, missing):
+    decoded = fold l' with x = [tok: known{seen → tok}, missing{masked → tok}]:
         vit3d.block(x, w.blocks[l'=l'])
 
     # Predict and score only the hidden patches, in the same order.
-    tail   = decoded{tok'[visible.seen:] → masked}
+    tail   = decoded{tok[visible.seen:] → masked}
     pred   = layernorm(tail, w.gain, w.shift, 1e-5) *dim' w.head + w.out
     grid   = clean{vz vy vx → (gz pz<w.enc.wp.pz) (gy py<w.enc.wp.py) (gx px<w.enc.wp.px)}
     target = grid{(gz gy gx) (ch pz py px) → tok v}

@@ -533,11 +533,10 @@ It also says what an index is for. Hover over `b` in the signature of
 in `znorm`, through `level` → `dconv` → `bnrelu`.
 
 The checker also works out which sizes a function takes and returns. Here are
-three of the lines it prints for U-Net and the standard library.
+two of the lines it prints for U-Net and the standard library.
 
 ```text
 $ tensy shapes examples/stdlib.tensy examples/unet.tensy
-concat(x[i ...], y[i' ...]) → [i" ...]float where out.i" = x.i + y.i'
 maxpool(x[p ...]) → [p ...]float where out.p = x.p // 2
 unet(x[b p c], w : Weights) → [b p k]float where x.p % 16 = 0 and …
 ```
@@ -552,6 +551,8 @@ the length is a multiple of 16.
 |---|---|
 | `jnp.array([[1, 2], [3, 4]])` | `[i j: [1, 2], [3, 4]]` |
 | `torch.stack([x, y])` | `[i: x, y]` |
+| `torch.cat([x, y], -1)` | `[c: x, y]` |
+| `F.pad(x, (1, 1))` | `[p: 0, x, 0]` |
 | `x.sum(-1)` | `sum{d} x` |
 | `softmax(z, -1)` | `softmax{s}(z)` |
 | `einsum("btd,bsd->bts", q, k)` | `q *d k` |

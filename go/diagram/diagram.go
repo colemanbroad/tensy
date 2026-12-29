@@ -182,7 +182,7 @@ func (b *builder) expr(e syntax.Expr, hint string) string {
 		return add("( , )", "op", nil, from...)
 	case *syntax.Array:
 		var from []string
-		for _, x := range e.Items {
+		for _, x := range e.Cells() {
 			from = append(from, one(x))
 		}
 		return add("["+strings.Join(e.Over, " ")+": ]", "op", nil, from...)

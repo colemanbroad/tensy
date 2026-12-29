@@ -155,15 +155,20 @@ edge_score(patch[h w]) = patch *{h w} [h w:
 The number of items is the length. The last example multiplies by a list of 3 rows, so
 it accepts only a `patch` with 3 rows and 3 columns.
 
-An item can be any expression, including a tensor or a record. Items combine like
-the operands of `+`, so one of them must have every index of the others:
-`[i: -x, 0, x]` has the indices of `x` and a new one, `i`. None may have `i`
-already.
+An item can be any expression, including a tensor or a record. If it has the index `d`
+already, all its entries along `d` join the list. So brackets stack tensors, put them end to
+end, or both.
 
-A list always adds an index, so `[i: x, y]` stacks `x` and `y`. To put them end to end
-along their index `p` instead, flatten the two, as in `[i: x, y]{(i p) → q}`. If their
-lengths differ, give each its own index name and use `concat(x, y)` from the standard
-library.
+| With `x[p c]` and `y[p c]` | Result |
+| --- | --- |
+| `[i: x, y]` | stacked along a new index `i` |
+| `[c: x, y]` | end to end along `c`, with `x.c + y.c` channels |
+| `[p: 0, x, 0]` | `x` with a zero on each side |
+| `[r c: [x, 0], [0, y]]` | a block matrix, if `x` and `y` have the index `r` too |
+
+The other indices combine as with `+`, so one item must have every index of the others.
+If the tensors use different names for the same index, rename one, as in
+`[c: x, y{c' → c}]`.
 
 To take a tensor apart, select its entries, as in `x, y = p[d=0], p[d=1]`.
 
@@ -355,7 +360,7 @@ type UpW
 
 up(x[p c], skip[p c], w : UpW) → [p c]
     fine = upconv(x, w.wt)
-    relu(conv(concat{c' c → c}(fine, skip), w.k)){c' → c}
+    relu(conv([c: fine{c' → c}, skip], w.k)){c' → c}
 ```
 
 In the call `y3 = up(y4, skip3, w.u4)`, `y4` can have 32 places while `skip3` has 64. `up`
