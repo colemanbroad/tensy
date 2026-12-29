@@ -7,8 +7,9 @@
     loss.backward()
 
 A record is a dict of torch.Tensors (or nn.Parameters) with one entry per field. Tensy compiles
-and executes in-process via OpenXLA PJRT (`libtensy`), splitting forward (with minimal residuals)
-and backward so composed layers never run forward twice.
+and executes in-process via OpenXLA PJRT (`libtensy`), splitting forward (with residuals) and
+backward so composed layers never run forward twice. Programs run on the CPU, and tensors on a GPU
+are copied there and back. A gradient of a gradient raises an error.
 """
 
 import ctypes
@@ -46,26 +47,25 @@ def _lib():
         Path.home() / "go" / "bin" / name,
         Path.home() / ".local" / "lib" / name,
     ])
-    for path in candidates:
-        if path.is_file():
-            lib = ctypes.CDLL(str(path))
-            lib.tensy_free_str.argtypes = [ctypes.c_void_p]
-            lib.tensy_free_str.restype = None
-            lib.tensy_free.argtypes = [ctypes.c_int]
-            lib.tensy_free.restype = None
-            lib.tensy_shapes.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
-            lib.tensy_shapes.restype = ctypes.c_int
-            lib.tensy_compile.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
-            lib.tensy_compile.restype = ctypes.c_int
-            lib.tensy_run.argtypes = [
-                ctypes.c_int,
-                ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_int64),
-                ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_int64),
-                ctypes.POINTER(ctypes.c_void_p),
-            ]
-            lib.tensy_run.restype = ctypes.c_int
-            return lib
-    raise RuntimeError(f"{name} is missing. Build it with: just install-lib (or set TENSY_LIB)")
+    path = next((p for p in candidates if p.is_file()), None)
+    assert path, f"{name} is missing. Build it with: just install-lib (or set TENSY_LIB)"
+    lib = ctypes.CDLL(str(path))
+    lib.tensy_free_str.argtypes = [ctypes.c_void_p]
+    lib.tensy_free_str.restype = None
+    lib.tensy_free.argtypes = [ctypes.c_int]
+    lib.tensy_free.restype = None
+    lib.tensy_shapes.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    lib.tensy_shapes.restype = ctypes.c_int
+    lib.tensy_compile.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
+    lib.tensy_compile.restype = ctypes.c_int
+    lib.tensy_run.argtypes = [
+        ctypes.c_int,
+        ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_int64),
+        ctypes.c_int, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_int64),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.tensy_run.restype = ctypes.c_int
+    return lib
 
 def _take_str(ptr):
     if not ptr.value:
@@ -147,9 +147,18 @@ class Program:
 
         err = ctypes.c_void_p()
         rc = lib.tensy_run(self.handle, ni, in_ptrs, in_bytes, no, out_ptrs, out_bytes, ctypes.byref(err))
-        if rc != 0:
-            raise RuntimeError(_take_str(err) or "tensy_run failed")
+        assert rc == 0, _take_str(err) or "tensy_run failed"
         return {path: t for (path, _, _), t in zip(self.outs, out_tensors)}
+
+## Passes gradients on, but fails if someone takes a gradient of them. PyTorch would call it zero.
+class _LastGradient(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, *grads):
+        return tuple(g.view_as(g) for g in grads)
+
+    @staticmethod
+    def backward(ctx, *_):
+        assert False, "Tensy cannot take the gradient of a gradient"
 
 class _SplitVJP(torch.autograd.Function):
     @staticmethod
@@ -201,6 +210,9 @@ class _SplitVJP(torch.autograd.Function):
                 grads.append(grads_by_path[gk].to(device=ctx.orig_device, dtype=dt))
             else:
                 grads.append(None)
+        if torch.is_grad_enabled():  # with create_graph=True
+            last = iter(_LastGradient.apply(*(g.requires_grad_() for g in grads if g is not None)))
+            grads = [g if g is None else next(last) for g in grads]
         return (None, None, None, None, *grads)
 
 class Function:
@@ -213,10 +225,11 @@ class Function:
         self.device = device
         self.probes = tuple(probes)
 
-    ## Return a callable that also returns a dict of probed inner values: `(result, probed)`.
+    ## The same function, but it returns `(result, probed)` with a dict of inner values. They are
+    ## for logging: no gradient flows back through them. The cache keeps a loop from compiling again.
+    @functools.cache
     def probe(self, *paths):
-        if not paths:
-            raise ValueError("probe needs at least one path such as 'f/x'")
+        assert paths, "probe needs at least one path such as 'f/x'"
         return Function(self.file, self.name, self.types, self.precision, self.schedule, self.device, (*self.probes, *paths))
 
     @functools.cache
@@ -236,8 +249,7 @@ class Function:
         out = ctypes.c_void_p()
         err = ctypes.c_void_p()
         rc = _lib().tensy_compile(json.dumps(req).encode(), ctypes.byref(out), ctypes.byref(err))
-        if rc != 0:
-            raise RuntimeError(_take_str(err) or "tensy_compile failed")
+        assert rc == 0, _take_str(err) or "tensy_compile failed"
         return Program(json.loads(_take_str(out)))
 
     def _unpack(self, prog, out_dict):
@@ -249,8 +261,7 @@ class Function:
 
     def __call__(self, *args, **named):
         inputs = dict(zip(self.types, args)) | named
-        if len(args) > len(self.types) or inputs.keys() != self.types.keys():
-            raise TypeError(f"{self.name} takes {', '.join(self.types)}")
+        assert len(args) <= len(self.types) and inputs.keys() == self.types.keys(), f"{self.name} takes {', '.join(self.types)}"
         static = tuple(sorted((k, x) for k, x in inputs.items() if self.types[k] == "int" and type(x) is int))
         static_keys = {k for k, _ in static}
         arrays = {}
@@ -286,8 +297,7 @@ class Module:
         out = ctypes.c_void_p()
         err = ctypes.c_void_p()
         rc = _lib().tensy_shapes(str(file).encode(), ctypes.byref(out), ctypes.byref(err))
-        if rc != 0:
-            raise RuntimeError(_take_str(err) or "tensy_shapes failed")
+        assert rc == 0, _take_str(err) or "tensy_shapes failed"
         for line in _take_str(out).splitlines():
             name, params = line.split(") → ")[0].split("(", 1)
             pairs = [re.fullmatch(r"([^\[ ]+)(.*)", p).groups() for p in params.split(", ") if p]

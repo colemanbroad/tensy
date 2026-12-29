@@ -484,8 +484,8 @@ wins. For the GPT-2 example with 8 layers, `gpt2/x: recompute` lowers the
 workspace from 102 to 22 MiB and takes 28% longer. `layout` orders the indices of
 an output in memory. Pass the file with `--schedule`, which `tensy run` takes too.
 `tensy hlo --dump-schedule` prints the choices for a program, and
-`tensy hlo --summary` prints lowered operation counts, loop tape sizes, largest
-intermediates and warnings for large expanding gathers or broadcasts.
+`tensy hlo --summary` prints how many operations of each kind it has, how much each
+loop saves for the gradient, and the largest values.
 
 ## Running
 
@@ -524,7 +524,7 @@ nothing moves.
 ## Calling Tensy from JAX
 
 [`python/tensy.py`](../python/tensy.py) makes the functions of a file work inside
-`jax.jit` and `jax.grad`. Install it with `pip install ./python`. It needs the
+`jax.jit` and `jax.grad`. Install it with `pip install './python[jax]'`. It needs the
 `tensy` command.
 
 ```python
@@ -541,15 +541,16 @@ put `for b:` in the program.
 [formats](precision.md) and [schedules](#paths) inside the functions. Call
 `fn.probe("f/h", "g/loss[step=::10]")` to get `(result, logged)` with the
 probed inner values in a dict; it works inside `jax.jit` and with
-`jax.value_and_grad(..., has_aux=True)`. On a GPU, Tensy's products use all
+`jax.value_and_grad(..., has_aux=True)`. The logged values are for looking only: a
+loss computed from them has a gradient of zero. On a GPU, Tensy's products use all
 bits of `f32`. Those of JAX only do if `jax_default_matmul_precision` is
 `"highest"`.
 
 ## Calling Tensy from PyTorch
 
 [`python/tensy_torch.py`](../python/tensy_torch.py) compiles and runs Tensy
-programs in-process on OpenXLA PJRT through `libtensy` (`just install-lib`),
-with full `torch.autograd` support and no JAX dependency.
+programs inside the Python process, with OpenXLA and without JAX. `just install-lib`
+builds the library that it needs, and `pip install -e './python[torch]'` installs it.
 
 ```python
 import torch, tensy_torch as tensy
@@ -559,10 +560,13 @@ loss = unet.loss(params, x, y)
 loss.backward()
 ```
 
-Records are nested dicts of `torch.Tensor` or `nn.Parameter`, and non-scalar
-layers compose directly inside `nn.Module` and `torch.optim` using split
-forward/backward execution. `tensy.load(file, precision=..., schedule=...)`
-and `fn.probe(...)` work the same way as in the JAX bridge.
+Records are nested dicts of `torch.Tensor` or `nn.Parameter`. A function can be a
+whole loss or one layer of an `nn.Module`: the forward pass saves what the backward
+pass needs, as in PyTorch. `tensy.load(file, precision=..., schedule=...)` and
+`fn.probe(...)` work the same way as in the JAX bridge.
+
+Programs run on the CPU, and tensors on a GPU are copied there and back. A gradient
+of a gradient, such as a gradient penalty, raises an error.
 
 ## Syntax
 

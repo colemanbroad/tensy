@@ -27,8 +27,8 @@ import (
 
 var (
 	mu       sync.Mutex
-	clients  = map[string]*xla.Client{}
-	programs = map[int32]*pjrt.Program{}
+	clients        = map[string]*xla.Client{}
+	programs       = map[int32]*pjrt.Program{}
 	nextID   int32 = 1
 )
 

@@ -128,6 +128,8 @@ def compare(wide):
         check("probed value_and_grad(has_aux)", 1e-12 * loose, (val_p, grad_p), (want_v, want_g))
         check("chained probe values", 1e-13 * loose, aux_p["mixed/y"], jnp.sin(jnp.sin(jnp.sin(y0))))
 
+        assert module.mixed.probe("mixed/y") is module.mixed.probe("mixed/y"), "a probe compiles again on each call"
+
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             module.mixed.probe("mixed/missing")(p, x, at, steps=3)

@@ -245,6 +245,21 @@ def run_suite(dtype):
                 mod.mixed.probe("mixed/missing")(p_init, x_in, at, steps=3)
             assert any("matches nothing" in str(w.message) for w in caught), f"expected warning, got {caught}"
 
+        # The same probes give the same function, so a loop does not compile again
+        assert mod.mixed.probe("mixed/y") is mod.mixed.probe("mixed/y"), "a probe compiles again on each call"
+
+        # A gradient of a gradient is an error, not a wrong number
+        x_t = x_in.clone().requires_grad_(True)
+        grad, = torch.autograd.grad(mod.mixed(p_init, x_t, at, steps=3)[0].sum(), x_t, create_graph=True)
+        x_ref = x_in.clone().requires_grad_(True)
+        check("gradient with create_graph", tol, grad.detach(), torch.autograd.grad(torch_mixed(p_init, x_ref, at, 3)[0].sum(), x_ref)[0])
+        try:
+            grad.sum().backward()
+            refused = False
+        except AssertionError as e:
+            refused = "gradient of a gradient" in str(e)
+        assert refused, "a gradient of a gradient should raise an error"
+
         # Composed nn.Module + torch.optim.AdamW for 10 steps
         class TensyNet(nn.Module):
             def __init__(self, init_p):
@@ -269,31 +284,30 @@ def run_suite(dtype):
             opt_r.zero_grad(); (net_r(x_in) ** 2).mean().backward(); opt_r.step()
         check("10 steps nn.Module + AdamW", tol, {"w": net_t.w.detach(), "b": net_t.b.detach()}, {"w": net_r.w.detach(), "b": net_r.b.detach()})
 
-    # Quick warm timing on GPT-2 f32
-    if dtype == torch.float32:
-        def time_ms(fn):
-            for _ in range(5):
-                fn()
-            ts = []
-            for _ in range(25):
-                t0 = time.perf_counter()
-                fn()
-                ts.append(1e3 * (time.perf_counter() - t0))
-            ts.sort()
-            return ts[len(ts) // 2]
+## Median milliseconds of 25 steps that compute a loss and its gradients.
+def step_ms(loss, params, *args):
+    times = []
+    for _ in range(30):
+        for p in tensy.flat(params).values():
+            p.grad = None
+        start = time.perf_counter()
+        loss(params, *args).backward()
+        times.append(1e3 * (time.perf_counter() - start))
+    return sorted(times[5:])[12]
 
-        p_t, p_r = clone_req_grad(p0), clone_req_grad(p0)
-        def step_t():
-            for v in tensy.flat(p_t).values(): v.grad = None
-            gpt2_mod.loss(p_t, tk, y).backward()
-        def step_r():
-            for v in tensy.flat(p_r).values(): v.grad = None
-            torch_gpt2_loss(p_r, tk, y).backward()
-        print(f"gpt2 f32 forward+backward: Tensy {time_ms(step_t):.2f} ms  vs  PyTorch {time_ms(step_r):.2f} ms")
+## Compare speed at sizes where the work outweighs the cost of a call.
+def time_models():
+    p, *data = make_gpt2(torch.float32, b=4, pos=128, dim=256, h=8, f=1024, vo=4096, l=4)
+    w, *images = make_unet(torch.float32, b=4, p=2048, ws=(32, 64, 128, 128, 128))
+    for name, params, args, theirs in [("gpt2", p, data, torch_gpt2_loss), ("unet", w, images, torch_unet_loss)]:
+        params = clone_req_grad(params)
+        ours = tensy.load(f"examples/{name}.tensy").loss
+        print(f"{name}, loss and gradients in f32: Tensy {step_ms(ours, params, *args):.1f} ms, PyTorch {step_ms(theirs, params, *args):.1f} ms")
 
 def main():
     run_suite(torch.float64)
     run_suite(torch.float32)
+    time_models()
 
 if __name__ == "__main__":
     main()

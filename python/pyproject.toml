@@ -2,10 +2,11 @@
 name = "tensy"
 version = "0.1.0"
 description = "Call Tensy functions from JAX and PyTorch"
+license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["jax>=0.12.2"]
 
 [project.optional-dependencies]
+jax = ["jax>=0.12.2"]
 torch = ["torch>=2.0"]
 
 [build-system]

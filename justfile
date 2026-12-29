@@ -50,9 +50,9 @@ meshes:
 
 # ---- Compiler & tools ----
 
-# Put the tensy command in Go's bin folder
+# Put the tensy command in Go's bin folder, and build the library for PyTorch so that both have the same compiler
 [group('tools')]
-install:
+install: install-lib
     go -C go install ./cmd/tensy
 
 # Build the shared library used by the PyTorch bridge

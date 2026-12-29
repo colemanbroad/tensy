@@ -633,7 +633,7 @@ w = np.load("fit.npz")["w"]
 
 ## Call it from JAX
 
-Keep your training loop, and write only the model in Tensy. After `pip install ./python`,
+Keep your training loop, and write only the model in Tensy. After `pip install './python[jax]'`,
 the functions of a file work inside `jax.jit` and `jax.grad`.
 
 ```python

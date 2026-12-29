@@ -28,11 +28,9 @@ TYPES = dict(bf16=jnp.bfloat16, f32=jnp.float32, f64=jnp.float64, i32=jnp.int32,
 
 ## Run the tensy command and return what it prints.
 def tensy(*args):
-    if not shutil.which("tensy"):
-        raise RuntimeError("the tensy command is missing. Install it with: go install ./cmd/tensy")
+    assert shutil.which("tensy"), "the tensy command is missing. Install it with: go install ./cmd/tensy"
     out = subprocess.run(["tensy", *args], capture_output=True, text=True)
-    if out.returncode != 0:
-        raise RuntimeError(out.stderr.strip() or f"tensy exited with code {out.returncode}")
+    assert out.returncode == 0, out.stderr.strip() or f"tensy exited with code {out.returncode}"
     return out.stdout
 
 ## The arrays of a tree by path, such as w.inc.wa.
@@ -108,17 +106,16 @@ class Function:
     def __init__(self, file, name, types, flags, probes=()):
         self.file, self.name, self.types, self.flags, self.probes = file, name, types, tuple(flags), tuple(probes)
 
-    ## Return a callable that also returns a dict of probed inner values: `(result, probed)`.
-    ## Works inside jax.jit and with `jax.value_and_grad(..., has_aux=True)`.
+    ## The same function, but it returns `(result, probed)` with a dict of inner values. They are
+    ## for logging: no gradient flows back through them. The cache keeps a loop from compiling again.
+    @functools.cache
     def probe(self, *paths):
-        if not paths:
-            raise ValueError("probe needs at least one path such as 'f/x'")
+        assert paths, "probe needs at least one path such as 'f/x'"
         return Function(self.file, self.name, self.types, self.flags, (*self.probes, *paths))
 
     def __call__(self, *args, **named):
         inputs = dict(zip(self.types, args)) | named
-        if len(args) > len(self.types) or inputs.keys() != self.types.keys():
-            raise TypeError(f"{self.name} takes {', '.join(self.types)}")
+        assert len(args) <= len(self.types) and inputs.keys() == self.types.keys(), f"{self.name} takes {', '.join(self.types)}"
         ints = {k: x for k, x in inputs.items() if self.types[k] == "int" and type(x) is int}  # such as a number of steps
         arrays = {k: jax.tree.map(jnp.asarray, x) for k, x in inputs.items() if k not in ints}
         return self.differentiable(",".join(f"{k}={x}" for k, x in ints.items()))(arrays)
