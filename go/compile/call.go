@@ -393,7 +393,10 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 
 // body evaluates the called function. Its errors are reported at the outermost call.
 func (s *scope) body(e *syntax.Call, in *scope) *Val {
+	prevLoc := s.g.Loc
+	s.g.Loc = strings.Join(in.path, "/")
 	defer func() {
+		s.g.Loc = prevLoc
 		if r := recover(); r != nil {
 			if err, ok := r.(*syntax.Error); ok && len(s.calls) == 1 {
 				r = &syntax.Error{Pos: e.Pos, Msg: "in " + e.Fn.ID + ", " + err.Msg, From: cmp.Or(err.From, &err.Pos)}

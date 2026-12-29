@@ -3,6 +3,7 @@
 Run with: just torch-bridge
 """
 
+import json
 import math
 import sys
 import tempfile
@@ -211,17 +212,39 @@ def run_suite(dtype):
         (y_r.sin().sum() + q_r["w"].cos().sum() + q_r["b"].sum()).backward()
         check("full multi-output backward", tol, grads_of(p_t), grads_of(p_ref))
 
-        # A plan that recomputes a loop and logs from it
+        # A plan that recomputes a loop and logs from it, without changing the return type
         sched = Path(folder) / "mixed.plan"
         sched.write_text("mixed/y: recompute\nmixed/y/y[step=::2]: log rms\n")
-        remat = tensy.load(src, sched)
+
+        # Omitting log= when a plan has log lines is an error
+        try:
+            tensy.load(src, sched).mixed(p_init, x_in, at, steps=3)
+            refused = False
+        except AssertionError as e:
+            refused = "log=" in str(e)
+        assert refused, "a plan with log lines and no log= sink is not refused"
+
+        entries = []
+        remat = tensy.load(src, sched, log=entries.append)
         p_t, p_ref = clone_req_grad(p_init), clone_req_grad(p_init)
-        out, logged = remat.mixed(p_t, x_in, at, steps=3)
+        out = remat.mixed(p_t, x_in, at, steps=3)
         (out[0] ** 2).mean().backward()
         (torch_mixed(p_ref, x_in, at, 3)[0] ** 2).mean().backward()
         y0 = x_in @ p_init["w"] + p_init["b"]
         sizes = torch.stack([y.square().mean().sqrt() for y in (y0, torch.sin(torch.sin(y0)))])
-        check("recompute and log in a plan", tol, {"g": grads_of(p_t), "s": logged["mixed/y/y/rms[step=::2]"]}, {"g": grads_of(p_ref), "s": sizes})
+        assert len(entries) == 1, f"expected 1 log entry, got {len(entries)}"
+        check("recompute and log callback in a plan", tol, {"g": grads_of(p_t), "s": entries[0]["mixed/y/y/rms[step=::2]"]}, {"g": grads_of(p_ref), "s": sizes})
+
+        # Direct-to-disk .jsonl logging in both no_grad and autograd paths
+        log_file = Path(folder) / "run.jsonl"
+        disk = tensy.load(src, sched, log=log_file)
+        with torch.no_grad():
+            disk.mixed(p_init, x_in, at, steps=3)
+        p_t = clone_req_grad(p_init)
+        (disk.mixed(p_t, x_in, at, steps=3)[0] ** 2).mean().backward()
+        lines = [json.loads(line) for line in log_file.read_text().splitlines()]
+        assert len(lines) == 2, f"expected 2 jsonl lines, got {len(lines)}"
+        check("jsonl disk log values", tol, torch.tensor(lines[0]["mixed/y/y/rms[step=::2]"], dtype=dtype), sizes)
 
         # bf16 storage residuals through split VJP
         prec = Path(folder) / "bf16.plan"

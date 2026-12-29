@@ -74,6 +74,22 @@ there. It computes in the format of the inputs, so a value in 16 bits is measure
 
 `--probe 'g/loss[step=::10]'` is the same as a line with `log`, for a quick look.
 
+From Python, say where the values go with `tensy.load(file, plan, log=...)`. It takes a
+function that gets a dict for each call, or a path such as `"run.jsonl"` that gets a line
+for each call, after what is already in the file. What your functions return stays the
+same. To keep whole arrays, pass a function that saves them.
+
+An entry has no step number of its own, and with JAX the order of the entries isn't
+guaranteed. If a training step counts its steps, as in `t = s.t + 1`, then `step/t: log`
+puts the number in each entry.
+
+## Profiling
+
+Every emitted StableHLO operation carries an MLIR source location (`loc("f/h")` for
+forward operations, `loc("grad/f/h")` for backward operations) built from the same Tensy
+paths used in plans. XLA, JAX and GPU profilers (XProf, Perfetto, Nsight) attribute kernel
+time and memory directly to those paths with no runtime overhead.
+
 ## Recomputing and layout
 
 `recompute` repeats the steps of a loop in the backward pass instead of storing

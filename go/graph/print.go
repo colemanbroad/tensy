@@ -63,6 +63,8 @@ type printer struct {
 	arm   map[*Node]bool    // what the branch being written computes
 
 	isFixed map[*Node]bool
+	locs    map[string]int
+	locList []string
 }
 
 // Module writes a function @main that returns outs.
@@ -72,7 +74,7 @@ func (g *Graph) Module(args, outs []*Node) string {
 
 // ModuleWithCasts writes @main, declaring any argument in cast with cast[a] and converting it to a.DT at entry.
 func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) string {
-	p := &printer{names: map[*Node]string{}, isArg: map[*Node]bool{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}}
+	p := &printer{names: map[*Node]string{}, isArg: map[*Node]bool{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}, locs: map[string]int{}}
 	var decls, types, names []string
 	for i, a := range args {
 		argName := fmt.Sprintf("%%arg%d", i)
@@ -98,7 +100,24 @@ func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) strin
 	} else {
 		p.line("return")
 	}
-	return fmt.Sprintf("module @tensy {\n  func.func @main(%s) -> (%s) {\n%s  }\n}\n", strings.Join(decls, ", "), strings.Join(types, ", "), p.b.String())
+	var tail strings.Builder
+	for i, loc := range p.locList {
+		fmt.Fprintf(&tail, "#loc%d = loc(%q)\n", i+1, loc)
+	}
+	return fmt.Sprintf("module @tensy {\n  func.func @main(%s) -> (%s) {\n%s  }\n}\n%s", strings.Join(decls, ", "), strings.Join(types, ", "), p.b.String(), tail.String())
+}
+
+func (p *printer) loc(n *Node) string {
+	if n == nil || n.Loc == "" {
+		return ""
+	}
+	id, ok := p.locs[n.Loc]
+	if !ok {
+		p.locList = append(p.locList, n.Loc)
+		id = len(p.locList)
+		p.locs[n.Loc] = id
+	}
+	return fmt.Sprintf(" loc(#loc%d)", id)
 }
 
 func (p *printer) line(format string, args ...any) {
@@ -325,7 +344,7 @@ func (p *printer) branch(n *Node, b *Block) bool {
 		p.line("stablehlo.return %s : %s", strings.Join(results, ", "), strings.Join(types, ", "))
 		p.pad, p.arm, head = saved, outer, "}, {"
 	}
-	p.line("}) : (tensor<i1>) -> (%s)", strings.Join(types, ", "))
+	p.line("}) : (tensor<i1>) -> (%s)%s", strings.Join(types, ", "), p.loc(picks[0]))
 	for i, m := range picks {
 		p.names[m] = fmt.Sprintf("%s#%d", out, i)
 	}
@@ -344,7 +363,9 @@ func (p *printer) write(n *Node) {
 	}
 	out := p.fresh()
 	p.names[n] = out
-	put := func(format string, args ...any) { p.line("%s = "+format, append([]any{out}, args...)...) }
+	put := func(format string, args ...any) {
+		p.line("%s = "+format+"%s", append(append([]any{out}, args...), p.loc(n))...)
+	}
 	switch n.Op {
 	case "const":
 		text := strconv.FormatInt(n.I, 10)
@@ -413,8 +434,8 @@ func (p *printer) write(n *Node) {
 		p.line("^bb0(%%a: %s, %%b: %s):", s, s)
 		p.line("  %%c = stablehlo.%s %%a, %%b : %s", n.S, s)
 		p.line("  stablehlo.return %%c : %s", s)
-		p.line("}) {window_dimensions = array<i64: %s>, window_strides = array<i64: %s>, window_dilations = array<i64: %s>, padding = dense<[%s]> : tensor<%dx2xi64>} : (%s, %s) -> %s",
-			along(n.N[0]), along(n.N[1]), along(n.N[2]), strings.Join(pads, ", "), k, n.In[0].typ(), s, n.typ())
+		p.line("}) {window_dimensions = array<i64: %s>, window_strides = array<i64: %s>, window_dilations = array<i64: %s>, padding = dense<[%s]> : tensor<%dx2xi64>} : (%s, %s) -> %s%s",
+			along(n.N[0]), along(n.N[1]), along(n.N[2]), strings.Join(pads, ", "), k, n.In[0].typ(), s, n.typ(), p.loc(n))
 	case "dot":
 		batchA, batchB, overA, overB := n.dotAxes()
 		batch := ""
@@ -449,7 +470,7 @@ func (p *printer) write(n *Node) {
 	case "argsort":
 		x := n.In[0]
 		ids := p.fresh()
-		p.line("%s = stablehlo.iota dim = %d : %s", ids, n.Ax[0], n.typ())
+		p.line("%s = stablehlo.iota dim = %d : %s%s", ids, n.Ax[0], n.typ(), p.loc(n))
 		s, kind := Type(nil, x.DT), "FLOAT"
 		if x.DT == "i64" {
 			kind = "SIGNED"
@@ -458,7 +479,7 @@ func (p *printer) write(n *Node) {
 		p.line("^bb0(%%a: %s, %%b: %s, %%i: tensor<i64>, %%j: tensor<i64>):", s, s)
 		p.line("  %%less = stablehlo.compare LT, %%a, %%b, %s : (%s, %s) -> tensor<i1>", kind, s, s)
 		p.line("  stablehlo.return %%less : tensor<i1>")
-		p.line("}) {dimension = %d : i64, is_stable = true} : (%s, %s) -> (%s, %s)", n.Ax[0], x.typ(), n.typ(), x.typ(), n.typ())
+		p.line("}) {dimension = %d : i64, is_stable = true} : (%s, %s) -> (%s, %s)%s", n.Ax[0], x.typ(), n.typ(), x.typ(), n.typ(), p.loc(n))
 		p.names[n] = out + "#1"
 	case "winner":
 		p.winner(n, out)
@@ -510,14 +531,14 @@ func (p *printer) slice(n *Node, out string) {
 	}
 	part := p.fresh()
 	if n.Op == "at" {
-		p.line("%s = stablehlo.dynamic_slice %s, %s, sizes = [%s] : (%s, %s) -> %s", part, p.names[x], strings.Join(starts, ", "),
-			list(one), x.typ(), strings.Join(types, ", "), Type(one, x.DT))
-		p.line("%s = stablehlo.reshape %s : (%s) -> %s", out, part, Type(one, x.DT), n.typ())
+		p.line("%s = stablehlo.dynamic_slice %s, %s, sizes = [%s] : (%s, %s) -> %s%s", part, p.names[x], strings.Join(starts, ", "),
+			list(one), x.typ(), strings.Join(types, ", "), Type(one, x.DT), p.loc(n))
+		p.line("%s = stablehlo.reshape %s : (%s) -> %s%s", out, part, Type(one, x.DT), n.typ(), p.loc(n))
 		return
 	}
-	p.line("%s = stablehlo.reshape %s : (%s) -> %s", part, p.names[n.In[1]], n.In[1].typ(), Type(one, x.DT))
-	p.line("%s = stablehlo.dynamic_update_slice %s, %s, %s : (%s, %s, %s) -> %s", out, p.names[x], part, strings.Join(starts, ", "),
-		x.typ(), Type(one, x.DT), strings.Join(types, ", "), n.typ())
+	p.line("%s = stablehlo.reshape %s : (%s) -> %s%s", part, p.names[n.In[1]], n.In[1].typ(), Type(one, x.DT), p.loc(n))
+	p.line("%s = stablehlo.dynamic_update_slice %s, %s, %s : (%s, %s, %s) -> %s%s", out, p.names[x], part, strings.Join(starts, ", "),
+		x.typ(), Type(one, x.DT), strings.Join(types, ", "), n.typ(), p.loc(n))
 }
 
 // positions stacks the indices of a gather or scatter along a last axis.
@@ -547,8 +568,8 @@ func (p *printer) gather(n *Node, out string) {
 	for _, i := range n.Ax[2 : 2+batch+k] {
 		sizes[i] = 1
 	}
-	p.line(`%s = "stablehlo.gather"(%s, %s) {dimension_numbers = #stablehlo.gather<offset_dims = [%s], collapsed_slice_dims = [%s], operand_batching_dims = [%s], start_indices_batching_dims = [%s], start_index_map = [%s], index_vector_dim = %d>, indices_are_sorted = false, slice_sizes = array<i64: %s>} : (%s, %s) -> %s`,
-		out, p.names[x], at, list(seq(lead, len(n.Dims)-lead)), list(slices.Sorted(slices.Values(targets))), list(seq(0, batch)), list(seq(0, batch)), list(targets), lead, list(sizes), x.typ(), typ, n.typ())
+	p.line(`%s = "stablehlo.gather"(%s, %s) {dimension_numbers = #stablehlo.gather<offset_dims = [%s], collapsed_slice_dims = [%s], operand_batching_dims = [%s], start_indices_batching_dims = [%s], start_index_map = [%s], index_vector_dim = %d>, indices_are_sorted = false, slice_sizes = array<i64: %s>} : (%s, %s) -> %s%s`,
+		out, p.names[x], at, list(seq(lead, len(n.Dims)-lead)), list(slices.Sorted(slices.Values(targets))), list(seq(0, batch)), list(seq(0, batch)), list(targets), lead, list(sizes), x.typ(), typ, n.typ(), p.loc(n))
 }
 
 func (p *printer) scatter(n *Node, out string) {
@@ -560,8 +581,8 @@ func (p *printer) scatter(n *Node, out string) {
 	p.line("^bb0(%%a: %s, %%b: %s):", s, s)
 	p.line("  %%c = stablehlo.%s %%a, %%b : %s", n.S, s)
 	p.line("  stablehlo.return %%c : %s", s)
-	p.line("}) {indices_are_sorted = false, unique_indices = false, scatter_dimension_numbers = #stablehlo.scatter<update_window_dims = [%s], inserted_window_dims = [%s], input_batching_dims = [%s], scatter_indices_batching_dims = [%s], scatter_dims_to_operand_dims = [%s], index_vector_dim = %d>} : (%s, %s, %s) -> %s",
-		list(seq(lead, len(y.Dims)-lead)), list(seq(batch, k)), list(seq(0, batch)), list(seq(0, batch)), list(seq(batch, k)), lead, x.typ(), typ, y.typ(), n.typ())
+	p.line("}) {indices_are_sorted = false, unique_indices = false, scatter_dimension_numbers = #stablehlo.scatter<update_window_dims = [%s], inserted_window_dims = [%s], input_batching_dims = [%s], scatter_indices_batching_dims = [%s], scatter_dims_to_operand_dims = [%s], index_vector_dim = %d>} : (%s, %s, %s) -> %s%s",
+		list(seq(lead, len(y.Dims)-lead)), list(seq(batch, k)), list(seq(0, batch)), list(seq(0, batch)), list(seq(batch, k)), lead, x.typ(), typ, y.typ(), n.typ(), p.loc(n))
 }
 
 // winner reduces (value, position) pairs. The lower position wins a tie, and NaN wins over numbers.
@@ -572,7 +593,7 @@ func (p *printer) winner(n *Node, out string) {
 		dir = "LT"
 	}
 	ids, idType := p.fresh(), Type(x.Dims, "i64")
-	p.line("%s = stablehlo.iota dim = %d : %s", ids, n.Ax[0], idType)
+	p.line("%s = stablehlo.iota dim = %d : %s%s", ids, n.Ax[0], idType, p.loc(n))
 	first, zero := p.constant(Start(n.S, x.DT), x.DT), p.constant(0, "i64")
 	p.line("%s:2 = stablehlo.reduce(%s init: %s), (%s init: %s) across dimensions = [%d] : (%s, %s, %s, tensor<i64>) -> (%s, %s)",
 		out, p.names[x], first, ids, zero, n.Ax[0], x.typ(), idType, s, Type(n.Dims, x.DT), n.typ())
@@ -603,7 +624,7 @@ func (p *printer) winner(n *Node, out string) {
 	p.line("  %%value = stablehlo.select %%pick, %%a, %%b : tensor<i1>, %s", s)
 	p.line("  %%index = stablehlo.select %%pick, %%i, %%j : tensor<i1>, tensor<i64>")
 	p.line("  stablehlo.return %%value, %%index : %s, tensor<i64>", s)
-	p.line("}")
+	p.line("}%s", p.loc(n))
 	p.names[n] = out + "#1"
 }
 
@@ -651,5 +672,5 @@ func (p *printer) while(n *Node, out string) {
 	})
 	p.line("stablehlo.return %s : %s", strings.Join(results, ", "), all)
 	p.pad = saved
-	p.line("}) : (%s) -> (%s)", all, all)
+	p.line("}) : (%s) -> (%s)%s", all, all, p.loc(n))
 }

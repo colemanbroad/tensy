@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 )
 
 // VJP returns the gradient of sum(outs * seeds) for each node in wrt.
@@ -116,8 +117,20 @@ func seq(from, n int) []int {
 	return out
 }
 
+func gradLoc(loc string) string {
+	if loc == "" || strings.HasPrefix(loc, "grad/") {
+		return loc
+	}
+	return "grad/" + loc
+}
+
 func (t *tape) rule(n, d *Node) {
 	g := t.g
+	prevLoc := g.Loc
+	if loc := gradLoc(n.Loc); loc != "" {
+		g.Loc = loc
+	}
+	defer func() { g.Loc = prevLoc }()
 	in := func(i int) *Node { return n.In[i] }
 	mul := func(a, b *Node) *Node { return g.Bin("multiply", a, b) }
 	div := func(a, b *Node) *Node { return g.Bin("divide", a, b) }
@@ -571,7 +584,12 @@ func (t *tape) while(w *Node, d []*Node) {
 	if len(init) == 0 {
 		return
 	}
+	prevLoc := g.Loc
+	if loc := gradLoc(w.Loc); loc != "" {
+		g.Loc = loc
+	}
 	out := g.loop(loop, init)
+	g.Loc = prevLoc
 	at = 0
 	for i, x := range w.In[:n] {
 		if carry[i] != nil {
@@ -621,6 +639,11 @@ func (c *copier) copy(n *Node) *Node {
 		return n
 	}
 	var m *Node
+	prevLoc := c.g.Loc
+	if loc := gradLoc(n.Loc); loc != "" {
+		c.g.Loc = loc
+	}
+	defer func() { c.g.Loc = prevLoc }()
 	if n.Blk == b && !c.cheap(n) {
 		m = c.g.At(c.g.save(c.w, n), 0, c.memo[b.Count])
 	} else {
@@ -716,6 +739,11 @@ func (g *Graph) save(w, n *Node) *Node {
 	b := w.Body
 	i, ok := b.saved[n]
 	if !ok {
+		prevLoc := g.Loc
+		if n.Loc != "" {
+			g.Loc = n.Loc
+		}
+		defer func() { g.Loc = prevLoc }()
 		i = len(w.In)
 		dims := append([]int64{b.N}, n.Dims...)
 		w.In = append(w.In, g.Fill(0, dims, n.DT))

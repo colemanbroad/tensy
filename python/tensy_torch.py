@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import re
+import threading
 import weakref
 from pathlib import Path
 
@@ -104,6 +105,24 @@ def nested(outs):
     top = tree_from_paths(outs)
     return top["out"] if "out" in top else tuple(top.values())
 
+## Turn nested dicts of tensors into JSON-safe Python numbers and lists.
+def _plain(x):
+    if isinstance(x, dict):
+        return {k: _plain(v) for k, v in x.items()}
+    return x.detach().cpu().tolist()
+
+## Send what a plan logs to a function, or append it to a .jsonl file with one line per call.
+def _make_sink(log):
+    if log is None or callable(log):
+        return log
+    path, lock = Path(log), threading.Lock()
+    assert path.suffix == ".jsonl", f"log takes a function or a path that ends in .jsonl, not {log}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    def write(logged):
+        with lock, path.open("a") as f:
+            f.write(json.dumps(_plain(logged)) + "\n")
+    return write
+
 class Program:
     """A compiled OpenXLA PJRT executable held in-process by libtensy."""
 
@@ -159,9 +178,11 @@ class _LastGradient(torch.autograd.Function):
 
 class _SplitVJP(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, fwd, in_keys, out_keys, orig_device, *in_tensors):
+    def forward(ctx, fwd, in_keys, out_keys, orig_device, log_sink, *in_tensors):
         in_dict = dict(zip(in_keys, in_tensors))
         all_outs = fwd(in_dict)
+        if fwd.probes and log_sink is not None:
+            log_sink(tree_from_paths({k.removeprefix("probe:"): all_outs[k].detach() for k in fwd.probes}))
         bwd = fwd.backward
         saved_keys = [p for p, _, _ in bwd.ins if not p.startswith("ct.")]
         saved_tensors = [in_dict[k].detach() if k in in_dict else all_outs[k] for k in saved_keys]
@@ -210,18 +231,18 @@ class _SplitVJP(torch.autograd.Function):
         if torch.is_grad_enabled():  # with create_graph=True
             last = iter(_LastGradient.apply(*(g.requires_grad_() for g in grads if g is not None)))
             grads = [g if g is None else next(last) for g in grads]
-        return (None, None, None, None, *grads)
+        return (None, None, None, None, None, *grads)
 
 class Function:
-    def __init__(self, file, plans, name, types, device, probes=()):
-        self.file, self.plans, self.name, self.types, self.device, self.probes = file, plans, name, types, device, probes
+    def __init__(self, file, plans, name, types, device, log=None, probes=()):
+        self.file, self.plans, self.name, self.types, self.device, self.log, self.probes = file, plans, name, types, device, log, probes
 
-    ## The same function, but it returns `(result, logged)` with a dict of inner values, as `log` in a plan does.
+    ## The same function, explicitly returning `(result, logged)` with a dict of inner values.
     ## No gradient flows back through them. The cache keeps a loop from compiling again.
     @functools.cache
     def probe(self, *paths):
         assert paths, "probe needs at least one path such as 'f/x'"
-        return Function(self.file, self.plans, self.name, self.types, self.device, (*self.probes, *paths))
+        return Function(self.file, self.plans, self.name, self.types, self.device, None, (*self.probes, *paths))
 
     @functools.cache
     def _compile(self, shapes, static, float_dt, split):
@@ -244,7 +265,7 @@ class Function:
 
     def _unpack(self, prog, out_dict):
         result = nested({k: out_dict[k] for k in prog.results})
-        if not prog.probes:
+        if not prog.probes or self.log is not None:
             return result
         logged = tree_from_paths({k.removeprefix("probe:"): out_dict[k] for k in prog.probes})
         return result, logged
@@ -273,17 +294,26 @@ class Function:
 
         if not needs_grad:
             prog = self._compile(shapes, static, float_dt, False)
-            out_dict = {k: v.to(orig_device) for k, v in prog(arrays).items()}
+            raw = prog(arrays)
+            if prog.probes:
+                if self.log is not None:
+                    self.log(tree_from_paths({k.removeprefix("probe:"): raw[k].detach() for k in prog.probes}))
+                else:
+                    assert self.probes, "plan has log lines; pass log=callback or log='path.jsonl' to tensy.load()"
+            out_dict = {k: v.to(orig_device) for k, v in raw.items()}
             return self._unpack(prog, out_dict)
 
         fwd = self._compile(shapes, static, float_dt, True)
+        if fwd.probes and self.log is None:
+            assert self.probes, "plan has log lines; pass log=callback or log='path.jsonl' to tensy.load()"
         in_keys = tuple(arrays.keys())
-        out_keys = tuple(fwd.results) + tuple(fwd.probes)
-        out_tensors = _SplitVJP.apply(fwd, in_keys, out_keys, orig_device, *(arrays[k] for k in in_keys))
+        out_keys = tuple(fwd.results) if self.log is not None else tuple(fwd.results) + tuple(fwd.probes)
+        out_tensors = _SplitVJP.apply(fwd, in_keys, out_keys, orig_device, self.log, *(arrays[k] for k in in_keys))
         return self._unpack(fwd, dict(zip(out_keys, out_tensors)))
 
 class Module:
-    def __init__(self, file, plans, device):
+    def __init__(self, file, plans, device, log=None):
+        sink = _make_sink(log)
         out = ctypes.c_void_p()
         err = ctypes.c_void_p()
         rc = _lib().tensy_shapes(file.encode(), ctypes.byref(out), ctypes.byref(err))
@@ -292,9 +322,9 @@ class Module:
             name, params = line.split(") → ")[0].split("(", 1)
             pairs = [re.fullmatch(r"([^\[ ]+)(.*)", p).groups() for p in params.split(", ") if p]
             types = {k: rest.removeprefix(" : ") for k, rest in pairs}
-            setattr(self, name, Function(file, plans, name, types, device))
+            setattr(self, name, Function(file, plans, name, types, device, sink))
 
 ## The functions of a file, as attributes. Plans say what to log inside them, how to run and how to round.
-## With `log` in a plan, a function returns `(result, logged)`.
-def load(file, *plans, device="cpu"):
-    return Module(str(file), tuple(map(str, plans)), device)
+## Pass `log=callback` or `log="path.jsonl"` to receive plan `log` entries without changing return types.
+def load(file, *plans, device="cpu", log=None):
+    return Module(str(file), tuple(map(str, plans)), device, log)

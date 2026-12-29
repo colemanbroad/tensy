@@ -24,6 +24,7 @@ type Node struct {
 	Conv *Conv
 	Body *Block // for "while"
 	Blk  *Block
+	Loc  string
 	id   int
 }
 
@@ -47,6 +48,7 @@ type Graph struct {
 	cur  *Block
 	next int
 	GPU  bool // keep convolutions, which only CPUs run faster as products of matrices
+	Loc  string
 }
 
 func New() *Graph {
@@ -73,6 +75,7 @@ func (g *Graph) add(n *Node) *Node {
 	}
 	g.next++
 	n.id = g.next
+	n.Loc = g.Loc
 	return n
 }
 

@@ -319,9 +319,12 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 	file := c.file(f.File)
 	s := &scope{Compiler: c, fn: f, vars: map[string]*Val{}, given: map[string]syntax.Pos{}, sizes: map[string]int64{}, inner: map[string][]int64{},
 		groups: map[string][]string{}, coords: map[string]*coord{}}
+	prevLoc := c.g.Loc
 	if f.ID != "" {
 		s.path, s.calls = []string{f.ID}, []syntax.Name{f.Name}
+		c.g.Loc = f.ID
 	}
+	defer func() { c.g.Loc = prevLoc }()
 	if s.trail = c.follow(); s.trail != nil {
 		c.report.Uses[c.homes.Key(f.Name)] = s.trail.uses
 	}

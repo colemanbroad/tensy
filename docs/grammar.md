@@ -523,13 +523,14 @@ function again for new shapes, and writes its gradient. Instead of `jax.vmap`,
 put `for b:` in the program.
 
 `tensy.load(file, "fast.plan")` applies one or more [plans](plan.md) to the functions
-that you call. If one of its lines says `log`, a function returns `(result, logged)`
-with the inner values in a dict, and `fn.probe("f/h", "g/loss[step=::10]")` does the
-same for single paths. Both work inside `jax.jit` and with
-`jax.value_and_grad(..., has_aux=True)`. The logged values are for looking only: a
-loss computed from them has a gradient of zero. Every line of a plan has to fit the
-function that you call, so load the file again without the plan for the others. On a GPU, Tensy's products use all
-bits of `f32`. Those of JAX only do if `jax_default_matmul_precision` is
+that you call. If a plan has `log` lines, `tensy.load(file, "fast.plan", log=...)` needs
+a function or a `.jsonl` path that [gets the values](plan.md#logging). This works inside
+`jax.jit`, `jax.grad` and `jax.lax.scan`, and on several devices. To get the values
+back as `(result, logged)` instead, call `fn.probe("f/h", "g/loss[step=::10]")`, also
+with `jax.value_and_grad(..., has_aux=True)`. Logged values are for looking only: a loss
+computed from them has a gradient of zero. Every line of a plan has to fit the function
+that you call, so load the file again without the plan for the others. On a GPU, Tensy's
+products use all bits of `f32`. Those of JAX only do if `jax_default_matmul_precision` is
 `"highest"`.
 
 ## Calling Tensy from PyTorch
@@ -548,8 +549,8 @@ loss.backward()
 
 Records are nested dicts of `torch.Tensor` or `nn.Parameter`. A function can be a
 whole loss or one layer of an `nn.Module`: the forward pass saves what the backward
-pass needs, as in PyTorch. `tensy.load(file, "fast.plan")` and `fn.probe(...)` work the
-same way as in the JAX bridge.
+pass needs, as in PyTorch. Plans, `log=...` and `fn.probe(...)` work the same way as in
+the JAX bridge.
 
 Programs run on the CPU, and tensors on a GPU are copied there and back. A gradient
 of a gradient, such as a gradient penalty, raises an error.

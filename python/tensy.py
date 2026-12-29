@@ -13,9 +13,12 @@ import json
 import re
 import shutil
 import subprocess
+import threading
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import export
 from jax.interpreters.mlir import make_ir_context
 from jaxlib.mlir import ir
@@ -52,6 +55,24 @@ def tree_from_paths(outs):
 def nested(outs):
     top = tree_from_paths(outs)
     return top["out"] if "out" in top else tuple(top.values())
+
+## Turn nested dicts of arrays into JSON-safe Python numbers and lists.
+def _plain(x):
+    if isinstance(x, dict):
+        return {k: _plain(v) for k, v in x.items()}
+    return np.asarray(x).tolist()
+
+## Send what a plan logs to a function, or append it to a .jsonl file with one line per call.
+def _make_sink(log):
+    if log is None or callable(log):
+        return log
+    path, lock = Path(log), threading.Lock()
+    assert path.suffix == ".jsonl", f"log takes a function or a path that ends in .jsonl, not {log}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    def write(logged):
+        with lock, path.open("a") as f:
+            f.write(json.dumps(_plain(logged)) + "\n")
+    return write
 
 ## Static metadata carried from forward to backward in custom_vjp without becoming JAX leaves.
 class _Static:
@@ -100,15 +121,15 @@ class Program:
         return dict(zip(self.outs, self.exported.call(*(arrays[k].astype(x.dtype) for k, x in self.ins.items()))))
 
 class Function:
-    def __init__(self, file, plans, name, types, probes=()):
-        self.file, self.plans, self.name, self.types, self.probes = file, plans, name, types, probes
+    def __init__(self, file, plans, name, types, log=None, probes=()):
+        self.file, self.plans, self.name, self.types, self.log, self.probes = file, plans, name, types, log, probes
 
-    ## The same function, but it returns `(result, logged)` with a dict of inner values, as `log` in a plan does.
+    ## The same function, explicitly returning `(result, logged)` with a dict of inner values.
     ## No gradient flows back through them. The cache keeps a loop from compiling again.
     @functools.cache
     def probe(self, *paths):
         assert paths, "probe needs at least one path such as 'f/x'"
-        return Function(self.file, self.plans, self.name, self.types, (*self.probes, *paths))
+        return Function(self.file, self.plans, self.name, self.types, None, (*self.probes, *paths))
 
     def __call__(self, *args, **named):
         inputs = dict(zip(self.types, args)) | named
@@ -127,6 +148,10 @@ class Function:
         if not prog.probes:
             return result
         logged = tree_from_paths({k.removeprefix("probe:"): outs[k] for k in prog.probes})
+        if self.log is not None:
+            jax.debug.callback(self.log, logged)  # ordered=True would fail on more than one device
+            return result
+        assert self.probes, "plan has log lines; pass log=callback or log='path.jsonl' to tensy.load()"
         return result, logged
 
     ## The function of its arrays, for some integers.
@@ -156,7 +181,7 @@ class Function:
             meta, saved = res
             fwd, in_tree, array_keys = meta.value
             bwd = fwd.backward
-            if fwd.probes:
+            if fwd.probes and self.log is None:
                 ct, _ = ct
             names = list(dict.fromkeys(k.split(".")[0] for k in fwd.results))
             parts = dict(zip(names, ct)) if len(names) > 1 else {names[0]: ct}
@@ -170,13 +195,14 @@ class Function:
         return f
 
 class Module:
-    def __init__(self, file, plans):
+    def __init__(self, file, plans, log=None):
+        sink = _make_sink(log)
         for line in tensy("shapes", file).splitlines():
             name, params = line.split(") → ")[0].split("(", 1)
             pairs = [re.fullmatch(r"([^\[ ]+)(.*)", p).groups() for p in params.split(", ") if p]
-            setattr(self, name, Function(file, plans, name, {k: rest.removeprefix(" : ") for k, rest in pairs}))
+            setattr(self, name, Function(file, plans, name, {k: rest.removeprefix(" : ") for k, rest in pairs}, sink))
 
 ## The functions of a file, as attributes. Plans say what to log inside them, how to run and how to round.
-## With `log` in a plan, a function returns `(result, logged)`.
-def load(file, *plans):
-    return Module(str(file), tuple(map(str, plans)))
+## Pass `log=callback` or `log="path.jsonl"` to receive plan `log` entries without changing return types.
+def load(file, *plans, log=None):
+    return Module(str(file), tuple(map(str, plans)), log)

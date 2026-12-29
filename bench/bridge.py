@@ -1,12 +1,16 @@
 """Check the Python bridge against JAX, inside jit, grad and scan. Run with just bridge."""
 
+import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 
+os.environ.setdefault("XLA_FLAGS", "--xla_force_host_platform_device_count=2")  # two devices on a CPU
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.sharding import NamedSharding, PartitionSpec
 
 sys.path.insert(0, "python")
 import tensy
@@ -99,19 +103,53 @@ def compare(wide):
             tensy.tensy = orig_tensy
         check("single-compile non-scalar grad", 1e-12 * loose, g, jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x))
 
-        # A plan that recomputes a loop and logs from it, and one with bf16 between the forward and backward programs.
+        # A plan that recomputes a loop and logs from it, without changing the return type.
         plan = Path(folder) / "mixed.plan"
         plan.write_text("mixed/y: recompute\nmixed/y/y[step=::2]: log rms\n")
-        planned = tensy.load(file, plan)
 
-        def planned_loss(p, x):
-            out, logged = planned.mixed(p, x, at, steps=3)
-            return (out[0] ** 2).mean(), logged["mixed/y/y/rms[step=::2]"]
+        # Omitting log= when a plan has log lines is an error.
+        try:
+            tensy.load(file, plan).mixed(p, x, at, steps=3)
+            refused = False
+        except AssertionError as e:
+            refused = "log=" in str(e)
+        assert refused, "a plan with log lines and no log= sink is not refused"
+
+        entries = []
+        planned = tensy.load(file, plan, log=entries.append)
+        planned_g = jax.jit(jax.grad(lambda p, x: (planned.mixed(p, x, at, steps=3)[0] ** 2).mean()))(p, x)
+        jax.effects_barrier()
 
         y0 = x @ p["w"] + p["b"]
         sizes = jnp.stack([jnp.sqrt(jnp.mean(y ** 2)) for y in (y0, jnp.sin(jnp.sin(y0)))])
-        check("recompute and log in a plan", 1e-12 * loose, jax.jit(jax.grad(planned_loss, has_aux=True))(p, x),
-              (jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x), sizes))
+        check("recompute and log callback in a plan", 1e-12 * loose, planned_g,
+              jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x))
+        assert len(entries) == 1, f"expected 1 log entry, got {len(entries)}"
+        check("logged rms from callback", 1e-12 * loose, entries[0]["mixed/y/y/rms[step=::2]"], sizes)
+
+        # A scan that trains on a batch split between all devices, and appends the logged values of the whole batch to a file.
+        devices = jax.devices()
+        spread = NamedSharding(jax.make_mesh((len(devices),), ("device",)), PartitionSpec("device"))
+        xs, ats = (jax.device_put(jnp.concatenate([a] * len(devices)), spread) for a in (x, at))
+        log_file = Path(folder) / "run.jsonl"
+        disk = tensy.load(file, plan, log=log_file)
+        def disk_step(p, _):
+            g = jax.grad(lambda p: (disk.mixed(p, xs, ats, steps=3)[0] ** 2).mean())(p)
+            return jax.tree.map(lambda a, b: a - 0.1 * b, p, g), p
+        _, ps = jax.jit(lambda p: jax.lax.scan(disk_step, p, length=3))(p)
+        jax.effects_barrier()
+        lines = [json.loads(line) for line in log_file.read_text().splitlines()]
+        assert len(lines) == 3, f"expected 3 jsonl lines from 3-step scan, got {len(lines)}"
+        y0 = x @ ps["w"] + ps["b"][:, None]
+        want = jnp.stack([jnp.sqrt(jnp.mean(y ** 2, (1, 2))) for y in (y0, jnp.sin(jnp.sin(y0)))], 1)
+        check(f"jsonl scan entries on {len(devices)} devices", 1e-12 * loose, jnp.array([line["mixed/y/y/rms[step=::2]"] for line in lines]), want)
+
+        try:
+            tensy.load(file, plan, log=Path(folder) / "run.npz")
+            refused = False
+        except AssertionError as e:
+            refused = ".jsonl" in str(e)
+        assert refused, "a log file that is not .jsonl is not refused"
 
         bf16_file = Path(folder) / "bf16.plan"
         bf16_file.write_text("*: f32\nmixed/y: storage bf16\n")

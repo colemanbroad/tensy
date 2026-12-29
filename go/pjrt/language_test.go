@@ -534,3 +534,34 @@ func TestSummary(t *testing.T) {
 		t.Errorf("%v: expected one scatter, got:\n%s", err, m.Summary)
 	}
 }
+
+func TestLocations(t *testing.T) {
+	files := load(t, "gpt2", "")
+	dims := parseDims(t, "b=2 pos=4 dim=8 h=2 c=4 f=16 vo=16 l=2")
+	for _, tc := range []struct {
+		name string
+		opts compile.Options
+	}{
+		{"grad", compile.Options{Float: "f32", Grad: "p", Dims: dims}},
+		{"split_save", compile.Options{Float: "f32", Split: true, Dims: dims}},
+		{"split_recompute", compile.Options{Float: "f32", Split: true, Plan: planned(t, "*: recompute"), Dims: dims}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := compiled(t, files, "loss", tc.opts).Module
+			for _, want := range []string{`loc("loss/gpt2/x/block/r/mha/z")`, `loc("loss/gpt2/x/block/mlp")`, `loc("loss/gpt2/x")`} {
+				if !strings.Contains(m.MLIR, want) {
+					t.Errorf("forward MLIR missing %s", want)
+				}
+			}
+			bwd := m.MLIR
+			if m.Backward != nil {
+				bwd = m.Backward.MLIR
+			}
+			for _, want := range []string{`loc("grad/loss/gpt2/x/block/r/mha/z")`, `loc("grad/loss/gpt2/x/block/mlp")`, `loc("grad/loss/gpt2/x")`} {
+				if !strings.Contains(bwd, want) {
+					t.Errorf("backward MLIR missing %s", want)
+				}
+			}
+		})
+	}
+}

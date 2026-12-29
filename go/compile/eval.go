@@ -793,10 +793,11 @@ func (s *scope) named(n string) *scope {
 }
 
 func (s *scope) assign(st *syntax.Assign) {
-	saved := s.mode
-	defer func() { s.mode = saved }()
+	saved, prevLoc := s.mode, s.g.Loc
+	defer func() { s.mode, s.g.Loc = saved, prevLoc }()
 	if first := st.Targets[0]; len(st.Targets) == 1 {
 		in := s.named(first.ID)
+		s.g.Loc = strings.Join(in.path, "/")
 		v := in.eval(st.Value)
 		s.mode = in.mode
 		s.set(first, v, false)
@@ -804,6 +805,7 @@ func (s *scope) assign(st *syntax.Assign) {
 	}
 	in := s.named(st.Targets[0].ID) // the path takes the first name, but a precision rule for it covers only its storage
 	in.mode = saved
+	s.g.Loc = strings.Join(in.path, "/")
 	v := in.eval(st.Value)
 	if v.Node != nil || v.Rec != nil || len(v.Items) != len(st.Targets) {
 		hint := ""
@@ -813,6 +815,7 @@ func (s *scope) assign(st *syntax.Assign) {
 		s.fail(st.Pos, "%d names cannot unpack %s%s", len(st.Targets), v, hint)
 	}
 	for i, t := range st.Targets {
+		s.g.Loc = strings.Join(append(slices.Clone(s.path), t.ID), "/")
 		s.mode = s.plan.Mode(append(s.path, t.ID), saved)
 		s.set(t, v.Items[i], true)
 	}
