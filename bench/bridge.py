@@ -69,7 +69,7 @@ def check(name, limit, got, want):
 def fused():
     def plain(scale, q, k, v):
         p = jax.nn.softmax(scale * jnp.einsum("bnth,bnsh->bnts", q, k, preferred_element_type="f"))
-        return jnp.einsum("bnts,bnsh->bnth", p, v, preferred_element_type="f").astype(q.dtype), jnp.zeros(q.shape[:3])
+        return jnp.einsum("bnts,bnsh->bnth", p, v, preferred_element_type="f").astype(q.dtype), jnp.zeros(q.shape[:3], "f")
     def plain_back(scale, q, k, v, stat, out, d):
         return jax.vjp(lambda *x: plain(scale, *x)[0], q, k, v)[1](d)
     def heads(q, k, v):
