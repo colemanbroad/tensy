@@ -148,14 +148,14 @@ Now start with fresh noise and follow the velocity.
 
 ```tensy
 flow(z[c n d], p : Net) → [s c n d]
-    |s| = 100
-    dt  = 1 / |s|
-    scan s with z = z:
+    steps = 100
+    dt    = 1 / steps
+    scan s < steps with z = z:
         t  = s * dt
         v  = velocity(clean(z, t, p), z, t)
         z' = z + dt * v
         v' = velocity(clean(z', t + dt, p), z', t + dt)
-        z' if s == |s| - 1 else z + dt * (v + v') / 2
+        z' if s == steps - 1 else z + dt * (v + v') / 2
 ```
 
 Here `t` is one number for all points, and `clean` and `velocity` take that just as
@@ -199,8 +199,7 @@ target? Ask for the gradient of the miss, through all 100 steps of the flight.
 miss(v[d], target[d]) = sum{d} (throw(v) - target)^2
 
 aim(target[d]) → [d]
-    start = for d: 5.0
-    fold step < 200 with v = start: v - 0.1 * grad{v}(miss)(v, target)
+    fold step < 200 with v = (for d < 2: 5.0): v - 0.1 * grad{v}(miss)(v, target)
 ```
 
 For a target on the ground 10 meters away, `aim` finds `[10.76, 14.39]`. That
@@ -231,14 +230,14 @@ attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     q    = z[j=0]
     k    = z[j=1]{t → t'}
     v    = z[j=2]{t → t'}
-    mask = for t t': t' ≤ t
-    a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)
+    mask = for t < x.t, t' < x.t: t' ≤ t
+    a    = softmax{t'}(q *d k / sqrt(q.d) if mask else -inf)
     a *t' v *{head d} out
 ```
 
 `{t → t'}` gives the times of the keys and values a second name. So each time `t`
-can score every time `t'`, and the mask hides the future. `|d|` is the length of
-`d`. Nothing gets transposed, because no axis has a position to be in. The batch
+can score every time `t'`, and the mask hides the future. `q.d` is the length of
+`q` along `d`. Nothing gets transposed, because no axis has a position to be in. The batch
 `b` appears only in the signature. The heads come along on their own until the last
 line sums them away.
 
@@ -286,17 +285,13 @@ axes. In Tensy the axes are the only thing that changes.
 batch_norm(x[b c h w])    = znorm{(b h w)}(x, 1e-5)
 layer_norm(x[b c h w])    = znorm{(c h w)}(x, 1e-5)
 instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
-
-group_norm(x[b c h w])
-    |g| = 32
-    y   = znorm{(k h w)}(x{c → (g k)}, 1e-5)
-    y{(g k) → c}
+group_norm(x[b c h w])    = znorm{(k h w)}(x{c → (g<32 k)}, 1e-5){(g k) → c}
 ```
 
 `znorm` is an ordinary function from the standard library. It subtracts the mean
 and divides by the standard deviation along one axis `i`. The braces say what
 `i` stands for, and it can be several axes at once. Group norm splits `c` into
-`|g| = 32` groups of `k` channels, then puts them back.
+32 groups `g` of `k` channels, then puts them back.
 
 ## A gradient for every example
 
@@ -327,8 +322,8 @@ that stops being a problem.
 
 ```tensy
 neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
-    total = for v: sum{e} x[v=src] * (dst == v)
-    count = for v: sum{e} (dst == v)
+    total = for v < x.v: sum{e} x[v=src] * (dst == v)
+    count = for v < x.v: sum{e} (dst == v)
     total / (count if count > 0 else 1)
 ```
 
@@ -347,16 +342,16 @@ contribution of every triangle to one big sparse matrix. Here you write the
 energy of the triangles, and that's all.
 
 ```tensy
-neo_hookean(y[v d'], node : [e a]&v, basis_grad[e a d], mu, lam) → [e]
+neo_hookean(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], mu, lam) → [e]
     f     = y[v=node] *a basis_grad
     det   = f[d'=0 d=0] * f[d'=1 d=1] - f[d'=0 d=1] * f[d'=1 d=0]
     norm2 = sum{d' d} f^2
     mu / 2 * (norm2 - 2) - mu * log(det) + lam / 2 * log(det)^2
 
-stored(y[v d'], node : [e a]&v, basis_grad[e a d], area[e], mu, lam)
+stored(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], area[e], mu, lam)
     area *e neo_hookean(y, node, basis_grad, mu, lam)
 
-elasticity(x[v d], y[v d'], node : [e a]&v, mu, lam)
+elasticity(x[v d<2], y[v d'<2], node : [e a<3]&v, mu, lam)
     area, basis_grad = triangle_geometry(x, node)
     energy, g        = value_and_grad{y}(stored)(y, node, basis_grad, area, mu, lam)
     energy, -g
@@ -411,14 +406,14 @@ over an image, multiply, and sum.
 
 ```tensy
 conv2d(x[h w c], kernel[kh kw c c']) → [h' w' c']
-    |h'| = |h| - |kh| + 1
-    |w'| = |w| - |kw| + 1
-    (for h' w' kh kw: x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel
+    rows = x.h - kernel.kh + 1
+    cols = x.w - kernel.kw + 1
+    for h' < rows, w' < cols: sum{kh kw c} for kh kw: x[h=h' + kh, w=w' + kw] * kernel
 ```
 
 The compiler recognizes the pattern and hands XLA a single convolution. So you
 can change the definition without looking for the right argument. Read `x` at
-`h' + 2 * kh` and `w' + 2 * kw`, adjust the lengths, and the convolution is
+`h' + 2 * kh` and `w' + 2 * kw`, adjust `rows` and `cols`, and the convolution is
 dilated.
 
 ## Write it for one point
@@ -483,9 +478,8 @@ rows and `p'` its columns.
 
 ```tensy
 rope(x[t d ...]) → [t d ...]
-    |p|   = 2
-    pairs = x{d → (k p)}
-    angle = for t k: t / 10000^(k / |k|)
+    pairs = x{d → (k p<2)}
+    angle = for t < x.t, k < pairs.k: t / 10000^(k / pairs.k)
     turn  = [p p': [cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
     (pairs *p turn){(k p') → d}
 ```
@@ -499,7 +493,7 @@ over the images, so you name them.
 ```tensy
 clip_loss(image[b d], text[b d], scale)
     z    = scale * image *d text{b → b'}
-    pair = for b b': b == b'
+    pair = for b < z.b, b' < z.b': b == b'
     -mean{b} sum{b'} pair * (logsoftmax{b'}(z) + logsoftmax{b}(z)) / 2
 ```
 
@@ -543,9 +537,9 @@ three of the lines it prints for U-Net and the standard library.
 
 ```text
 $ tensy shapes examples/stdlib.tensy examples/unet.tensy
-concat(x[i ...], y[i' ...]) → [i" ...]float where |i"| = |i| + |i'|
-maxpool(x[p ...]) → [p' ...]float where |p'| = |p| // 2
-unet(x[b p c], w : Weights) → [b p k]float where |p| % 16 = 0 and …
+concat(x[i ...], y[i' ...]) → [i" ...]float where out.i" = x.i + y.i'
+maxpool(x[p ...]) → [p ...]float where out.p = x.p // 2
+unet(x[b p c], w : Weights) → [b p k]float where x.p % 16 = 0 and …
 ```
 
 Nobody wrote that last rule down. This U-Net halves its signal four times and
@@ -565,9 +559,9 @@ the length is a multiple of 16.
 | `x[:, None] - x[None, :]` | `for i j: x - y`, where `y = x{i → j}` |
 | `emb[tokens]` | `emb[vocab=tokens]` |
 | `x[:, 5:10]` | `x{t[5:10] → s}` |
-| `cross_entropy(z[:, :-1].mT, y[:, 1:])` | `mean{b s} xent(z{t[:\|t\| - 1] → s}, y{t[1:] → s})` |
-| `x.view(B, T, H, C // H)` | `x{c → (h d)}` |
-| `F.one_hot(y, n)` | `for c: y == c` |
+| `cross_entropy(z[:, :-1].mT, y[:, 1:])` | `mean{b s} xent(z{t[:z.t - 1] → s}, y{t[1:] → s})` |
+| `x.view(B, T, H, C // H)` | `x{c → (h<8 d)}` |
+| `F.one_hot(y, n)` | `for c < n: y == c` |
 | `lax.scan(step, x0, layers)` | `fold l with x = x0:` |
 | `tree_map(lambda p, g: p - lr * g, params, grads)` | `params - lr * grads` |
 | `jax.grad(loss)(params, x)` | `grad{params}(loss)(params, x)` |
@@ -623,7 +617,7 @@ regression.
 misfit(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
 main(x[i d], y[i])
-    start = for d: 0.0
+    start = for d < x.d: 0.0
     w     = fold step < 500 with w = start: w - 0.1 * grad{w}(misfit)(w, x, y)
     w
 ```

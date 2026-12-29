@@ -44,6 +44,7 @@ type table struct {
 	links   map[*Symbol][]*Symbol         // indices that match by name
 	letters map[string]map[string]*Symbol // what the index blocks of each file declare
 	modules map[string]*Symbol            // the files
+	lengths map[syntax.Pos]bool           // the i of every x.i
 }
 
 // use says that a function uses something of this type from another function, type or file.
@@ -51,7 +52,7 @@ type use struct{ owner, from, typ string }
 
 func newTable(files []*syntax.File) *table {
 	t := &table{files, compile.Check(files), map[syntax.Pos]site{}, map[string]*Symbol{}, map[string]*Symbol{},
-		map[string]map[string]*Symbol{}, nil, map[*Symbol][]*Symbol{}, map[string]map[string]*Symbol{}, map[string]*Symbol{}}
+		map[string]map[string]*Symbol{}, nil, map[*Symbol][]*Symbol{}, map[string]map[string]*Symbol{}, map[string]*Symbol{}, map[syntax.Pos]bool{}}
 	key := t.report.Homes.Key
 	declare := func(kind, member string, n syntax.Name, params []syntax.Param) {
 		t.globals[key(n)] = t.define(n, kind, n.File, "")
@@ -89,6 +90,25 @@ func newTable(files []*syntax.File) *table {
 		top := walker{t, f.Path, map[string]site{}}
 		for _, st := range f.Consts {
 			top.statement(st)
+		}
+		types := []*syntax.Type{}
+		for _, r := range f.Records {
+			for _, p := range r.Fields {
+				types = append(types, p.Type)
+			}
+		}
+		for _, fn := range f.Funcs {
+			for _, p := range fn.Params {
+				types = append(types, p.Type)
+			}
+			types = append(types, fn.Result)
+		}
+		for _, typ := range types {
+			for i := 0; typ != nil && i < len(typ.Slots); i++ {
+				if size := typ.Slots[i].Size; size != nil {
+					top.expr(size)
+				}
+			}
 		}
 		for _, fn := range f.Funcs {
 			w := walker{t, key(fn.Name), maps.Clone(top.vars)}
@@ -135,7 +155,11 @@ func (t *table) link() {
 
 // indexNames lists the words of a type or signature.
 func indexNames(typ string) []string {
-	return strings.FieldsFunc(typ, func(c rune) bool { return strings.ContainsRune("[]() ,:&.→", c) })
+	out := strings.FieldsFunc(typ, func(c rune) bool { return strings.ContainsRune("[]() ,:&.→", c) })
+	for i, n := range out {
+		out[i], _, _ = strings.Cut(n, "<") // [j<3 d]
+	}
+	return out
 }
 
 // same lists the symbols that must share a name with s. Reading w.k needs the
@@ -198,8 +222,6 @@ func (w walker) statement(st syntax.Stmt) {
 		for _, x := range st.Targets {
 			w.bind(x)
 		}
-	case *syntax.SetLen:
-		w.expr(st.Value)
 	case *syntax.Assert:
 		w.expr(st.Cond)
 	}
@@ -227,55 +249,18 @@ func (w walker) expr(e syntax.Expr) {
 			w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 		}
 		w.mention(e.Pos, site{s.Symbol, w.report.Exprs[e]})
-	case *syntax.Unary:
-		w.expr(e.X)
-	case *syntax.Binary:
-		w.expr(e.L)
-		w.expr(e.R)
-	case *syntax.Contract:
-		w.expr(e.L)
-		w.expr(e.R)
-	case *syntax.If:
-		w.expr(e.Then)
-		w.expr(e.Cond)
-		w.expr(e.Else)
-	case *syntax.Tuple:
-		for _, x := range e.Items {
-			w.expr(x)
-		}
-	case *syntax.Array:
-		for _, x := range e.Items {
-			w.expr(x)
-		}
-	case *syntax.Reduce:
-		w.expr(e.X)
 	case *syntax.For:
+		w.parts(e)
 		w.inner().block(e.Body)
 	case *syntax.Loop:
-		for _, x := range e.Init {
-			w.expr(x)
-		}
+		w.parts(e)
 		in := w.inner()
 		for _, n := range e.Vars {
 			in.bind(n)
 		}
 		in.block(e.Body)
-	case *syntax.Gather:
-		w.expr(e.X)
-		for _, x := range e.Items {
-			w.expr(x.X)
-		}
-	case *syntax.Rename:
-		w.expr(e.X)
-		for _, it := range e.Items {
-			for _, end := range []syntax.Expr{it.From, it.To} {
-				if end != nil {
-					w.expr(end)
-				}
-			}
-		}
 	case *syntax.Field:
-		w.expr(e.X)
+		w.parts(e)
 		typ := w.report.Exprs[e.X]
 		if n, ok := e.X.(*syntax.Name); ok && typ == "" { // after an error
 			typ = w.vars[n.ID].Type
@@ -283,6 +268,8 @@ func (w walker) expr(e syntax.Expr) {
 		if s := w.field(e.File, typ, e.Name); s != nil {
 			w.mention(e.Pos, site{s, w.report.Exprs[e]})
 			w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
+		} else {
+			w.lengths[e.Pos] = slices.Contains(indexNames(typ), e.Name)
 		}
 	case *syntax.Call:
 		// A list names the indices of the parameters, and → those of the result. Other names have to match.
@@ -317,9 +304,15 @@ func (w walker) expr(e syntax.Expr) {
 				w.reads = append(w.reads, use{w.owner, s.Owner, w.sites[s.Def].Type})
 			}
 		}
-		for _, x := range e.Args {
-			w.expr(x)
-		}
+		w.parts(e)
+	default:
+		w.parts(e)
+	}
+}
+
+func (w walker) parts(e syntax.Expr) {
+	for _, x := range syntax.Parts(e) {
+		w.expr(x)
 	}
 }
 
@@ -354,9 +347,6 @@ func (t *table) indices(f *syntax.File) {
 	parsed := map[int]bool{} // the lines where definitions start
 	for _, st := range f.Consts {
 		parsed[st.At().Line] = true
-		if s, ok := st.(*syntax.SetLen); ok {
-			shared[s.Index.ID] = &Symbol{Name: s.Index.ID, Kind: "index", Owner: f.Path, Def: s.Index.Pos}
-		}
 	}
 	for _, r := range f.Records {
 		parsed[r.Line] = true
@@ -367,7 +357,7 @@ func (t *table) indices(f *syntax.File) {
 	var own map[string]*Symbol
 	owner, skip := f.Path, false
 	for i, tok := range toks {
-		if tok.Col == 0 && (tok.Kind == "name" || tok.Text == "|") {
+		if tok.Col == 0 && tok.Kind == "name" {
 			skip = !parsed[tok.Line]
 			own, owner = shared, f.Path
 			at := tok
@@ -379,7 +369,7 @@ func (t *table) indices(f *syntax.File) {
 				t.own[owner] = own
 			}
 		}
-		if skip || i > 0 && toks[i-1].Text == "." && toks[i-1].End == tok.Col { // an unknown field
+		if skip || i > 0 && toks[i-1].Text == "." && toks[i-1].End == tok.Col && !t.lengths[tok.Pos] { // an unknown field
 			continue
 		}
 		// muon.adam or spiral.Net, unless muon is a variable here
@@ -406,9 +396,6 @@ func (t *table) indices(f *syntax.File) {
 			if s == nil {
 				s = &Symbol{Name: n.ID, Kind: "index", Owner: owner, Def: n.Pos}
 				own[n.ID] = s
-			}
-			if _, ok := f.Lengths[n.Pos]; ok {
-				s.Def = n.Pos
 			}
 			x, _ := f.Index(n.ID)
 			t.mention(n.Pos, site{s, x.Tag.ID})

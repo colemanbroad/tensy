@@ -11,7 +11,7 @@ import (
 	"tensy/syntax"
 )
 
-// formula says how a length follows from those of a function's parameters, as in |p| // 2.
+// formula says how a length follows from those of a function's parameters, as in x.p // 2.
 type formula struct {
 	op    string // an operator, min, max, or "" for a name or number. The parts of "if" are then, condition and else
 	parts []*formula
@@ -22,16 +22,28 @@ type formula struct {
 func number(n int64) *formula     { return &formula{n: n} }
 func named(name string) *formula  { return &formula{name: name} }
 func (f *formula) isNumber() bool { return f.op == "" && f.name == "" }
-func (f *formula) isLength() bool { return strings.HasPrefix(f.name, "|") }
+func (f *formula) isLength() bool { return strings.Contains(f.name, ".") }
 
 // branches says whether the value is one of several.
 func (f *formula) branches() bool {
 	return f.op == "if" || f.op == "min" || f.op == "max" || slices.ContainsFunc(f.parts, (*formula).branches)
 }
 
-// short is the letter of a length, which is c for |w.c|.
-func (f *formula) short() string {
-	return f.name[strings.LastIndexAny(f.name[:len(f.name)-1], "|.")+1:]
+// short is the letter of a length, which is c for w.wa.c.
+func (f *formula) short() string { return f.name[strings.LastIndex(f.name, ".")+1:] }
+
+// mentions says whether a part of the formula is as wanted.
+func (f *formula) mentions(want func(*formula) bool) bool {
+	return want(f) || slices.ContainsFunc(f.parts, func(p *formula) bool { return p.mentions(want) })
+}
+
+// depth is 1 for a formula about arrays, and 2 for one about arrays in records.
+func (f *formula) depth() int {
+	n := min(2, strings.Count(f.name, "."))
+	for _, p := range f.parts {
+		n = max(n, p.depth())
+	}
+	return n
 }
 
 var precedence = map[string]int{"if": 1, "or": 2, "and": 3, "=": 4, "≠": 4, "<": 4, "≤": 4, ">": 4, "≥": 4, "+": 5, "-": 5, "*": 6, "//": 6, "%": 6, "^": 7, "min": 8, "max": 8}
@@ -152,7 +164,7 @@ func build(op string, parts ...*formula) *formula {
 	l, r := parts[0], parts[1]
 	is := func(f *formula, n int64) bool { return f.isNumber() && f.n == n }
 	switch op {
-	case "if": // k if k < |i| else |i|
+	case "if": // k if k < x.i else x.i
 		if c := r; len(c.parts) == 2 && c.parts[0].String() == l.String() && c.parts[1].String() == parts[2].String() {
 			if to := map[string]string{"<": "min", "≤": "min", ">": "max", "≥": "max"}[c.op]; to != "" {
 				return build(to, l, parts[2])
@@ -164,7 +176,7 @@ func build(op string, parts ...*formula) *formula {
 		} else if is(l, 0) && op == "+" {
 			return r
 		}
-	case "*": // The number goes first, as in 4 * |p|.
+	case "*": // The number goes first, as in 4 * x.p.
 		if r.isNumber() {
 			l, r = r, l
 		}
@@ -232,18 +244,17 @@ type tracer struct {
 	stated map[string]bool // laws that an assertion states
 }
 
-// visible turns the key of a made-up length into a name for the reader.
-func visible(key string) (string, bool) {
-	hidden := strings.HasPrefix(key, "…") || strings.HasPrefix(key, "-") || strings.Contains(key, "|")
-	return "|" + strings.ReplaceAll(key, "/", ".") + "|", !hidden
+// visible tells whether the key of a made-up length, such as x.p, is a name for the reader.
+func visible(key string) bool {
+	return !strings.HasPrefix(key, "…") && !strings.HasPrefix(key, "-") && !strings.Contains(key, "|")
 }
 
 // numbers are the values of all names in formulas.
 func (t *sampler) numbers() map[string]int64 {
 	out := maps.Clone(t.given)
 	for key, n := range t.value {
-		if name, ok := visible(key); ok {
-			out[name] = n
+		if visible(key) {
+			out[key] = n
 		}
 	}
 	return out
@@ -253,8 +264,8 @@ func (t *sampler) numbers() map[string]int64 {
 func (t *sampler) formulas(n int64) []*formula {
 	var out []*formula
 	for _, key := range slices.Sorted(maps.Keys(t.value)) {
-		if name, ok := visible(key); ok && t.value[key] == n {
-			out = append(out, named(name))
+		if visible(key) && t.value[key] == n {
+			out = append(out, named(key))
 		}
 	}
 	out = append(out, t.how[n]...)
@@ -332,7 +343,7 @@ func (t *sampler) equal(a, b *formula, stated bool) {
 	}
 	b1 := a.isNumber()
 	b2 := b.isLength() && !a.isLength() && !b1
-	b3 := a.isLength() && b.isLength() && strings.Trim(b.name, "|") < strings.Trim(a.name, "|")
+	b3 := a.isLength() && b.isLength() && b.name < a.name
 	if b1 || b2 || b3 {
 		a, b = b, a
 	}
@@ -417,27 +428,30 @@ func rules(files []*syntax.File, f *syntax.Func, rounds ...*sampler) (out []*for
 		return agree(f, func(*sampler) (int64, bool) { return 1, true })
 	}
 	for _, axis := range t.order {
-		name := named("|" + axis + "|")
+		name, want := named("out."+axis), func(t *sampler) (int64, bool) { return t.result[axis], true }
 		all := t.formulas(t.result[axis])
-		b1 := slices.ContainsFunc(f.Slots(), func(s syntax.Slot) bool { return s.Name == axis })
-		b2 := slices.ContainsFunc(all, func(f *formula) bool { return f.isLength() && f.short() == name.short() })
-		if b1 || b2 {
+		// An index of a parameter can have the same name and length, at least once the other rules hold.
+		if slices.ContainsFunc(slices.Collect(maps.Keys(t.value)), func(key string) bool {
+			f := named(key)
+			return visible(key) && f.isLength() && f.short() == axis && agree(f, want)
+		}) {
 			continue
 		}
-		if at := slices.IndexFunc(all, func(f *formula) bool {
-			return agree(f, func(t *sampler) (int64, bool) { return t.result[axis], true })
-		}); at >= 0 {
+		if at := slices.IndexFunc(all, func(f *formula) bool { return agree(f, want) }); at >= 0 {
 			out = append(out, build("=", name, all[at]))
 		}
 	}
 	own = len(out)
 	for _, f := range divisors(t.laws) {
 		b1 := t.stated[f.String()] || holds(f)
-		if b1 && !contains(out, f) {
+		b2 := !t.stated[f.String()] && f.op == "=" && f.parts[0].isLength() && f.parts[1].mentions(func(x *formula) bool {
+			return x.isLength() && x.short() == f.parts[0].short() && holds(build("=", f.parts[0], x)) // as in y.p = 16 * (x.p // 16)
+		})
+		if b1 && !b2 && !contains(out, f) {
 			out = append(out, f)
 		}
 	}
-	// Without a rest, |p| = 2 * |q| says |q| = |p| // 2 and |p| % 2 = 0.
+	// Without a rest, x.p = 2 * y.q says y.q = x.p // 2 and x.p % 2 = 0.
 	for i := 0; i < len(out); i++ {
 		if out[i].op == "=" && out[i].parts[0].isLength() && out[i].parts[1].op == "//" {
 			q := out[i].parts[1]
@@ -451,9 +465,7 @@ func rules(files []*syntax.File, f *syntax.Func, rounds ...*sampler) (out []*for
 		}
 	}
 	// Lengths inside records come last.
-	slices.SortStableFunc(out[own:], func(a, b *formula) int {
-		return cmp.Compare(min(1, strings.Count(a.String(), ".")), min(1, strings.Count(b.String(), ".")))
-	})
+	slices.SortStableFunc(out[own:], func(a, b *formula) int { return cmp.Compare(a.depth(), b.depth()) })
 	return out, own
 }
 
@@ -473,7 +485,7 @@ func where(rules []*formula, own int) string {
 	return " where " + strings.Join(out, " and ")
 }
 
-// divisors merges |p| % 2 = 0 and (|p| // 2) % 2 = 0 into |p| % 4 = 0.
+// divisors merges x.p % 2 = 0 and (x.p // 2) % 2 = 0 into x.p % 4 = 0.
 func divisors(laws []*formula) []*formula {
 	// parts reads x % n = 0.
 	parts := func(f *formula) (x *formula, n int64) {

@@ -91,12 +91,12 @@ because both sides have the same index `e`.
 pair. This time we want a similarity score between each query and each key `s`.
 
 ```tensy
-attn(q[d ...], k[(s) d ...], v[(s) e ...]) = softmax{s}(q *d k / sqrt(|d|)) *s v
+attn(q[d ...], k[(s) d ...], v[(s) e ...]) = softmax{s}(q *d k / sqrt(q.d)) *s v
 ```
 
 Read `q *d k` as **multiply and sum over `d`**. A product like this pairs up
 the indices that are left, so it needs no `for`. Dividing by the square root of
-the length `|d|` gives a scaled score for each pair. Softmax turns the scores of
+the length `q.d` gives a scaled score for each pair. Softmax turns the scores of
 each query into weights over `s`, and the last product uses those weights to
 average the value vectors.
 

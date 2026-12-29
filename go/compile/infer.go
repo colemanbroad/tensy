@@ -205,7 +205,7 @@ func fits(f *syntax.Func, slots []syntax.Slot, pick [][]string, args []*Val, has
 
 // several tells whether the current function declares an index as (i).
 func (s *scope) several(index string) bool {
-	return s.fn != nil && slices.Contains(s.fn.Slots(), syntax.Slot{Name: index, Many: true})
+	return s.fn != nil && slices.ContainsFunc(s.fn.Slots(), func(x syntax.Slot) bool { return x.Name == index && x.Many })
 }
 
 // ordered rejects a use of the order of several indices if the caller did not list them.

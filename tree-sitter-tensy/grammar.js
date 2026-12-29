@@ -14,7 +14,7 @@ module.exports = grammar({
   conflicts: $ => [[$.target, $._expression], [$.call, $._expression], [$.qualified, $._expression]],
 
   rules: {
-    source_file: $ => repeat(choice($.type_definition, $.index_definition, $.function_definition, $.length_statement, $.assignment)),
+    source_file: $ => repeat(choice($.type_definition, $.index_definition, $.function_definition, $.assignment)),
 
     // ---- definitions ----
 
@@ -50,22 +50,24 @@ module.exports = grammar({
 
     shape_only: $ => $.shape,
 
-    // [b (h w) ...]&vo
+    // [b j<3 (h w) ...]&vo
     type: $ => choice(seq($.shape, optional($._element)), $._element),
     _element: $ => choice(field('element', choice($.identifier, $.qualified)), $.position_type),
     position_type: $ => seq('&', field('index', $.identifier)),
-    shape: $ => seq('[', repeat(choice($._index, $.group, $.ellipsis)), ']'),
+    shape: $ => seq('[', repeat(choice($._index, alias($.sized, $.bound), $.group, $.ellipsis)), ']'),
+
+    // j<3 in a type or a split. Other indices can follow, so the length is a number or a name such as n or x.p.
+    sized: $ => seq($._index, '<', field('length', $._size)),
+    _size: $ => choice($.number, $.identifier, alias($.path, $.member)),
+    path: $ => seq(field('value', choice($.identifier, alias($.path, $.member))), '.', field('name', $.identifier)),
 
     // ---- statements ----
 
     block: $ => seq($._indent, repeat1($._statement), $._dedent),
 
-    _statement: $ => choice($.assert_statement, $.length_statement, $.assignment, $._value_line),
+    _statement: $ => choice($.assert_statement, $.assignment, $._value_line),
 
     assert_statement: $ => seq('assert', field('condition', $._expression), $._newline),
-
-    // |p'| = |p| // 2
-    length_statement: $ => prec(1, seq(field('left', $.length), '=', field('right', $._expression), $._newline)),
 
     // a, b = …
     assignment: $ => seq(field('left', commaSep1($.target)), '=', $._value_line),
@@ -91,8 +93,8 @@ module.exports = grammar({
     for_expression: $ => prec.right(PREC.LOOP, seq($._for, field('body', $._expression))),
     for_block: $ => seq($._for, $._newline, field('body', $.block)),
 
-    // for p k < 3, r < 2:
-    _for: $ => seq('for', repeat1(choice($._index, seq($.bound, optional(',')))), ':'),
+    // for p q, r < 2:
+    _for: $ => seq('for', commaSep1(choice(repeat1($._index), $.bound)), ':'),
     bound: $ => prec.left(PREC.COMPARE, seq($._index, '<', field('length', $._expression))),
 
     // scan l < 3 with x = a, y = b:
@@ -106,7 +108,7 @@ module.exports = grammar({
 
     _expression: $ => choice(
       $.for_expression, $.fold, $.if_expression, $.binary_expression, $.contraction, $.reduction, $.unary_expression, $.power,
-      $.call, $.gradient, $.selection, $.rename, $.member, $.length, $.parenthesized, $.tuple, $.array, $.identifier, $.number,
+      $.call, $.gradient, $.selection, $.rename, $.member, $.parenthesized, $.tuple, $.array, $.identifier, $.number,
     ),
 
     if_expression: $ => prec.right(PREC.IF, seq(
@@ -173,12 +175,10 @@ module.exports = grammar({
     // p[5:10] in x{p[5:10] → q}
     slice: $ => seq($._index, '[', optional(field('from', $._expression)), ':', optional(field('to', $._expression)), ']'),
 
-    // x{old → new}, x{(f g) → e}, x{e → (f g)} and x{p[5:10] → q}
+    // x{old → new}, x{(f g) → e}, x{e → (f<4 g)} and x{p[5:10] → q}
     rename: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), field('indices', $.index_list))),
 
     member: $ => prec(PREC.POSTFIX, seq(field('value', $._expression), '.', field('name', $.identifier))),
-
-    length: $ => seq('|', $._index, '|'),
 
     parenthesized: $ => seq('(', $._expression, ')'),
     tuple: $ => seq('(', $._expression, repeat1(seq(',', $._expression)), ')'),
@@ -194,7 +194,7 @@ module.exports = grammar({
     qualified: $ => seq(field('module', $.identifier), '.', field('name', $.identifier)),
 
     _index: $ => alias($.identifier, $.index),
-    group: $ => seq('(', repeat1($._index), ')'),
+    group: $ => seq('(', repeat1(choice($._index, alias($.sized, $.bound))), ')'),
     _name_or_group: $ => choice($._index, $.group),
 
     comment: $ => /#.*/,

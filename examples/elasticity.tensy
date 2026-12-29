@@ -11,28 +11,25 @@ index
     frame               # picture of the film
     step                # step on the way to rest
 
-|d|  = 2
-|d'| = 2
-
 # Energy per area of each triangle, from how far it is stretched.
-neo_hookean(y[v d'], node : [e a]&v, basis_grad[e a d], mu, lam) → [e]
+neo_hookean(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], mu, lam) → [e]
     f     = y[v=node] *a basis_grad
     det   = f[d'=0 d=0] * f[d'=1 d=1] - f[d'=0 d=1] * f[d'=1 d=0]
     norm2 = sum{d' d} f^2
     mu / 2 * (norm2 - 2) - mu * log(det) + lam / 2 * log(det)^2
 
-stored(y[v d'], node : [e a]&v, basis_grad[e a d], area[e], mu, lam)
+stored(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], area[e], mu, lam)
     area *e neo_hookean(y, node, basis_grad, mu, lam)
 
 # Energy and force on each vertex. x is the undeformed mesh.
-elasticity(x[v d], y[v d'], node : [e a]&v, mu, lam)
+elasticity(x[v d<2], y[v d'<2], node : [e a<3]&v, mu, lam)
     area, basis_grad = poisson.triangle_geometry(x, node)
     energy, g        = value_and_grad{y}(stored)(y, node, basis_grad, area, mu, lam)
     energy, -g
 
 # Lets the forces move the vertices, with friction, until they rest. The left end is fixed.
 # Returns the positions after every step.
-bend(x[v d], node : [e a]&v, weight) → [step v d']
+bend(x[v d<2], node : [e a<3]&v, weight) → [step v d']
     y, u = scan step < 8000 with y = x{d → d'}, u = 0 * x{d → d'}:
         energy, force = elasticity(x, y, node, 1, 1)
         pull          = [d': 0, weight]
@@ -50,20 +47,17 @@ beam()
     x, node
 
 # The value of the triangle around each pixel. Nothing is drawn at -inf, outside of the mesh.
-draw(value[e], x[v d], node : [e a]&v, pixel[row col d]) → [row col]
+draw(value[e], x[v d<2], node : [e a<3]&v, pixel[row col d]) → [row col]
     area, basis_grad = poisson.triangle_geometry(x, node)
     center           = mean{a} x[v=node]
     share            = for row col e: 1 / 3 + basis_grad *d (pixel - center)
     max{e} (value if min{a} share ≥ 0 else -inf)
 
 main() → [frame row col]
-    |frame|          = 100
-    |row|            = 42
-    |col|            = 80
-    pixel            = for row col: [d: col - 2, 11 - row] / 9.5
+    pixel            = for row < 42, col < 80: [d: col - 2, 11 - row] / 9.5
     x, node          = beam()
     area, basis_grad = poisson.triangle_geometry(x, node)
     path             = bend(x, node, 0.00007)
-    y                = for frame: path[step=80 * frame + 79]
+    y                = for frame < 100: path[step=80 * frame + 79]
     strain           = sqrt(abs(for frame: neo_hookean(y, node, basis_grad, 1, 1)))
     for frame: draw(strain, y{d' → d}, node, pixel)

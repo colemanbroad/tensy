@@ -13,13 +13,12 @@ type parser struct {
 	file *File
 	toks []Token
 	at   int
-	sets []Stmt // the lengths that loops of this statement set
 }
 
 // Parse reads one file. After an error it continues at the next top-level line.
 func Parse(path, src string) *File {
 	toks, comments, err := Lex(path, src)
-	f := &File{Path: path, Tokens: toks, Lengths: map[Pos]Pos{}}
+	f := &File{Path: path, Tokens: toks}
 	if err != nil {
 		f.Errors = append(f.Errors, err)
 		return f
@@ -60,7 +59,6 @@ func (p *parser) top(doc func(int) string) {
 		}
 	}()
 	t := p.peek()
-	p.sets = nil
 	switch {
 	case t.Text == "type":
 		r := p.record()
@@ -77,7 +75,7 @@ func (p *parser) top(doc func(int) string) {
 		if _, ok := s.(*Assert); ok || s == nil {
 			p.fail(t, "expected a function, a type, a constant or an index block")
 		}
-		p.file.Consts = append(append(p.file.Consts, p.sets...), s)
+		p.file.Consts = append(p.file.Consts, s)
 	}
 }
 
@@ -205,10 +203,10 @@ func (p *parser) typ() *Type {
 			case p.accept("..."):
 				t.Rest = true
 			case p.accept("("):
-				t.Slots = append(t.Slots, Slot{p.name("an index").ID, true})
+				t.Slots = append(t.Slots, Slot{Name: p.name("an index").ID, Many: true})
 				p.expect(")")
 			default:
-				t.Slots = append(t.Slots, Slot{p.name("an index").ID, false})
+				t.Slots = append(t.Slots, Slot{Name: p.name("an index").ID, Size: p.size()})
 			}
 		}
 	}
@@ -218,6 +216,24 @@ func (p *parser) typ() *Type {
 		t.Elem = p.outside("a type").ID
 	}
 	return t
+}
+
+// size reads the length in [j<3 d] or x{e → (h<4 w)}, or gives nil. Other indices can follow, so it is a number or a name.
+func (p *parser) size() Expr {
+	if !p.accept("<") {
+		return nil
+	}
+	if t := p.peek(); t.Kind == "num" {
+		p.next()
+		return &Num{t.Pos, t.Text}
+	}
+	n := p.name("a number, or a name such as n or x.p")
+	x := Expr(&n)
+	for p.accept(".") {
+		n := p.name("a field or an index")
+		x = &Field{n.Pos, x, n.ID}
+	}
+	return x
 }
 
 func (p *parser) function() *Func {
@@ -242,8 +258,7 @@ func (p *parser) function() *Func {
 		fn.Result = p.typ()
 	}
 	if p.accept("=") {
-		result := p.exprs()
-		fn.Body = &Block{p.sets, result}
+		fn.Body = &Block{Result: p.exprs()}
 		p.endLine()
 	} else {
 		fn.Body = p.block()
@@ -261,23 +276,20 @@ func (p *parser) function() *Func {
 func (p *parser) block() *Block {
 	p.kind("line", "a new line and an indented body")
 	p.kind("indent", "an indented body")
-	b, outer := &Block{}, p.sets
+	b := &Block{}
 	for p.peek().Kind != "dedent" {
-		p.sets = nil
 		if b.Result != nil {
 			p.fail(p.peek(), "the result must be the last line of the body")
 		}
 		start := p.at
 		if s := p.statement(); s != nil {
-			b.Stmts = append(append(b.Stmts, p.sets...), s)
+			b.Stmts = append(b.Stmts, s)
 			continue
 		}
 		p.at = start
 		b.Result = p.exprs()
-		b.Stmts = append(b.Stmts, p.sets...)
 		p.endLine()
 	}
-	p.sets = outer
 	if b.Result == nil {
 		p.fail(p.peek(), "the last line of a body must be an expression")
 	}
@@ -302,16 +314,6 @@ func (p *parser) statement() Stmt {
 	}
 	if t.Text == "for" || t.Text == "fold" || t.Text == "scan" || !p.assigns() {
 		return nil
-	}
-	if p.accept("|") {
-		s := &SetLen{Pos: t.Pos, Index: p.name("an index")}
-		p.expect("|")
-		p.expect("=")
-		from := p.peek().Pos
-		s.Value = p.expr()
-		p.sized(s.Index, from)
-		p.endLine()
-		return s
 	}
 	s := &Assign{Pos: t.Pos}
 	for {
@@ -372,38 +374,36 @@ func (p *parser) expr() Expr {
 }
 
 // loop reads `for i: x`, `fold i with x = a: y` or `scan i with x = a: y`. The body extends as far
-// as possible. A bound sets a length, as in `for i < 3, j < 4: x`.
+// as possible. A bound says how long an index is, as in `for b, i < 3, j < x.j: y`.
 func (p *parser) loop() Expr {
 	t := p.next()
-	var names []Name
-	for more := true; more || !p.is(":") && !p.is("with"); {
-		n := p.name("an index")
-		names, more = append(names, n), false
-		if p.accept("<") {
-			from := p.peek().Pos
-			p.sets = append(p.sets, &SetLen{n.Pos, n, p.binary(4)})
-			p.sized(n, from)
-			if more = p.accept(","); !more {
-				break
+	var over []string
+	var sizes []Expr
+	for first := 0; ; first = len(over) {
+		for p.peek().Kind == "name" && !p.is("with") || first == len(over) {
+			over, sizes = append(over, p.name("an index").ID), append(sizes, nil)
+		}
+		if at := p.peek(); p.accept("<") {
+			if last := len(over) - 1; first < last {
+				p.fail(at, "this bound is only for '%s'. Put a comma in front, as in `%s %s, %s < 3`", over[last], t.Text, strings.Join(over[first:last], " "), over[last])
 			}
+			sizes[first] = p.binary(4)
+		}
+		if !p.accept(",") {
+			break
 		}
 	}
 	if t.Text == "for" {
 		if p.is("with") {
 			p.fail(p.peek(), "`for` carries no values from step to step. Use fold or scan")
 		}
-		f := &For{Pos: t.Pos}
-		for _, n := range names {
-			f.Over = append(f.Over, n.ID)
-		}
-		f.Body = p.body()
-		return f
+		return &For{t.Pos, over, sizes, p.body()}
 	}
 	p.expect("with")
-	if len(names) != 1 {
+	if len(over) != 1 {
 		p.fail(t, "a %s runs over one index", t.Text)
 	}
-	l := &Loop{Pos: t.Pos, Scan: t.Text == "scan", Over: names[0].ID}
+	l := &Loop{Pos: t.Pos, Scan: t.Text == "scan", Over: over[0], Size: sizes[0]}
 	for {
 		l.Vars = append(l.Vars, p.name("a loop variable"))
 		p.expect("=")
@@ -414,14 +414,6 @@ func (p *parser) loop() Expr {
 	}
 	l.Body = p.body()
 	return l
-}
-
-// sized notes the length that was just read.
-func (p *parser) sized(n Name, from Pos) {
-	if last := p.toks[p.at-1]; last.Line == from.Line {
-		from.End = last.End
-	}
-	p.file.Lengths[n.Pos] = from
 }
 
 // body reads what follows the header of a loop: one expression, or indented lines.
@@ -539,7 +531,8 @@ func (p *parser) postfix() Expr {
 				if n := p.peek(); n.Text == "}" || n.Text == "=" {
 					p.fail(n, "a rename looks like x{old → new}, and a call like f{i}(x)")
 				}
-				it := Swap{Pos: p.peek().Pos, Old: p.group()}
+				it := Swap{Pos: p.peek().Pos}
+				it.Old, _ = p.group(false)
 				if it.Slice = p.accept("["); it.Slice {
 					p.slice(&it)
 				}
@@ -549,8 +542,8 @@ func (p *parser) postfix() Expr {
 			n := 0
 			for ; !p.accept("}"); n++ {
 				at := p.peek()
-				if to := p.group(); n < len(r.Items) {
-					if r.Items[n].New = to; r.Items[n].Slice && len(to) > 1 {
+				if to, sizes := p.group(true); n < len(r.Items) {
+					if r.Items[n].New, r.Items[n].Sizes = to, sizes; r.Items[n].Slice && len(to) > 1 {
 						p.fail(at, "a slice gets one new name, as in x{p[5:10] → q}")
 					}
 				}
@@ -579,16 +572,18 @@ func (p *parser) slice(it *Swap) {
 	p.expect("]")
 }
 
-// group reads i or (h w).
-func (p *parser) group() []string {
+// group reads i or (h w). The new indices of a split can have lengths, as in (h<4 w).
+func (p *parser) group(sized bool) (out []string, sizes []Expr) {
 	if !p.accept("(") {
-		return []string{p.name("an index").ID}
+		return []string{p.name("an index").ID}, []Expr{nil}
 	}
-	var out []string
 	for !p.accept(")") {
-		out = append(out, p.name("an index").ID)
+		out, sizes = append(out, p.name("an index").ID), append(sizes, nil)
+		if sized {
+			sizes[len(sizes)-1] = p.size()
+		}
 	}
-	return out
+	return out, sizes
 }
 
 func (p *parser) primary() Expr {
@@ -599,10 +594,6 @@ func (p *parser) primary() Expr {
 	case t.Kind == "num":
 		p.next()
 		return &Num{t.Pos, t.Text}
-	case p.accept("|"):
-		n := p.name("an index. |…| is a length, abs(x) an absolute value")
-		p.expect("|")
-		return &Len{Pos{t.File, t.Line, t.Col, n.End + 1}, n.ID}
 	case p.accept("("):
 		x := p.exprs()
 		p.expect(")")
@@ -706,10 +697,12 @@ func (p *parser) lists(c *Call) {
 		for !p.accept("}") {
 			if p.accept("->") {
 				c.Out = [][]string{}
-			} else if c.Out != nil {
-				c.Out = append(c.Out, p.group())
+				continue
+			}
+			if over, _ := p.group(false); c.Out != nil {
+				c.Out = append(c.Out, over)
 			} else {
-				c.In = append(c.In, p.group())
+				c.In = append(c.In, over)
 			}
 		}
 	}

@@ -13,8 +13,7 @@ index
     h   : Head      # attention head
     l   : Layer     # transformer block
     s               # training step
-
-|j| = 3  # query, key and value
+    j               # query, key and value
 
 lr = 1e-4
 d1 = 0.9
@@ -27,8 +26,8 @@ type NormW
     g sh : [dim]float  # LayerNorm scale and shift
 
 type AttnW
-    w  : [j dim h c]float
-    bw : [j h c]float
+    w  : [j<3 dim h c]float
+    bw : [j<3 h c]float
     u  : [h c dim]float
     bu : [dim]float
 
@@ -55,7 +54,7 @@ mha(x[pos dim ...], p : AttnW)
     z  = x *dim p.w + p.bw
     k  = z[j=1]{pos → pos'}
     v  = z[j=2]{pos → pos'}
-    mk = for pos pos': pos' ≤ pos
+    mk = for pos < x.pos, pos' < x.pos: pos' ≤ pos
     attn_masked(z[j=0], k, v, mk) *{h c} p.u + p.bu
 
 mlp(x[dim ...], p : MlpW) = gelutanh(x *dim p.wa + p.ba) *f p.wb + p.bb

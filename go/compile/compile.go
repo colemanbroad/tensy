@@ -24,7 +24,7 @@ type Compiler struct {
 	opts      Options
 	inputs    []Leaf
 	args      []*graph.Node
-	lengths   map[string]int64 // of each index of a parameter or record in it
+	lengths   map[string]int64 // of the indices around the records of a parameter
 	binders   int
 	probes    map[int]*probe    // the log settings by their place in the plan
 	found     []*found          // for the probes
@@ -38,7 +38,7 @@ type Compiler struct {
 type Options struct {
 	Grad       string             // also return the gradient for this parameter
 	Float      string             // format of floating inputs and outputs, f32 unless f64
-	Dims       map[string]int64   // length of each index name
+	Dims       map[string]int64   // length of an index in all inputs, or in one as in x.p
 	Shapes     map[string][]int64 // shapes of single inputs, such as "w.inc.wa"
 	Static     map[string]int64   // integer arguments fixed when compiling
 	Plan       plan.Plan
@@ -101,7 +101,7 @@ func (c *Compiler) file(path string) *scope {
 	if s := c.constants[path]; s != nil {
 		return s
 	}
-	s := &scope{Compiler: c, vars: map[string]*Val{}, given: map[string]syntax.Pos{}, sizes: map[string]int64{}, inner: map[string][]int64{}, coords: map[string]*coord{}, mode: c.host}
+	s := &scope{Compiler: c, vars: map[string]*Val{}, given: map[string]syntax.Pos{}, coords: map[string]*coord{}, mode: c.host}
 	c.constants[path] = s
 	for _, st := range c.files[path].Consts {
 		s.statement(st)
@@ -318,7 +318,7 @@ func differentiated(f *syntax.Func, wrt string) *syntax.Func {
 // enter evaluates the function being compiled or checked.
 func (c *Compiler) enter(f *syntax.Func) *Val {
 	file := c.file(f.File)
-	s := &scope{Compiler: c, fn: f, vars: map[string]*Val{}, given: map[string]syntax.Pos{}, sizes: map[string]int64{}, inner: map[string][]int64{},
+	s := &scope{Compiler: c, fn: f, vars: map[string]*Val{}, given: map[string]syntax.Pos{},
 		groups: map[string][]string{}, coords: map[string]*coord{}}
 	prevLoc := c.g.Loc
 	if f.ID != "" {
@@ -332,9 +332,6 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 	for k, v := range file.vars {
 		s.vars[k] = v
 	}
-	for k, n := range file.sizes {
-		s.sizes[k] = n
-	}
 	s.mode = c.plan.Mode(s.path, c.host)
 	s.visit(s.path, "function", f.Pos)
 	for _, p := range f.Params {
@@ -342,23 +339,6 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 		s.mode = c.plan.Mode(append(s.path, p.ID), saved)
 		s.bindParam(p, s.input(p))
 		s.mode = saved
-	}
-	// An index that only the result or a type &i has gets its length from the caller.
-	var open []string
-	for _, p := range f.Params {
-		if i, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok {
-			open = append(open, i)
-		}
-	}
-	if f.Result != nil {
-		for _, slot := range f.Result.Slots {
-			open = append(open, slot.Name)
-		}
-	}
-	for _, i := range open {
-		if n := s.length(f.Pos, "", "", i); n >= 0 && s.sizes[i] == 0 && s.groups[i] == nil {
-			s.inner[i] = []int64{n}
-		}
 	}
 	v := s.result(f, s.block(f.Body))
 	s.record(f.Name, v, false)
@@ -392,11 +372,11 @@ func (s *scope) input(p syntax.Param) *Val {
 	if s.sample != nil && !t.Shaped && t.Elem == "int" {
 		return &Val{Node: s.g.Int(s.sample.integer(p.ID)), from: named(p.ID)}
 	}
-	return s.leaf(p.ID, "", t, nil, nil, 0)
+	return s.leaf(p.ID, t, nil, nil, nil, 0)
 }
 
-// leaf builds the tensors of a type. home is the record holding it, and depth how many records enclose it.
-func (s *scope) leaf(path, home string, t *syntax.Type, axes []string, dims []int64, depth int) *Val {
+// leaf builds the tensors of a type. The axes of the records around it come first, and each has a key such as w.bl.l.
+func (s *scope) leaf(path string, t *syntax.Type, axes, keys []string, dims []int64, depth int) *Val {
 	dots := strings.Repeat(".", depth)
 	for _, slot := range t.Slots {
 		if slot.Many && s.sample != nil {
@@ -405,21 +385,21 @@ func (s *scope) leaf(path, home string, t *syntax.Type, axes []string, dims []in
 			for k := range 2 {
 				a := fmt.Sprintf("%s|%d", slot.Name, k)
 				s.groups[slot.Name] = append(s.groups[slot.Name], a)
-				axes, dims = append(axes, a), append(dims, s.sample.length(a))
+				axes, keys, dims = append(axes, a), append(keys, ""), append(dims, s.sample.length(path+"."+a))
 			}
 			continue
 		}
-		axes = append(axes, dots+slot.Name)
-		dims = append(dims, s.length(t.Pos, path, home, slot.Name))
+		key := path + "." + slot.Name
+		axes, keys, dims = append(axes, dots+slot.Name), append(keys, key), append(dims, s.length(key, slot))
 	}
 	if t.Rest && s.sample != nil {
-		axes, dims = append(axes, "…extra"), append(dims, s.sample.length("…extra"))
+		axes, keys, dims = append(axes, "…extra"), append(keys, ""), append(dims, s.sample.length("…"+path))
 	}
 	if r := s.typeOf(t); r != nil {
 		out := &Val{Rec: r}
 		for _, f := range r.Fields {
 			out.Keys = append(out.Keys, f.ID)
-			out.Items = append(out.Items, s.leaf(path+"."+f.ID, path, f.Type, axes, dims, depth+1))
+			out.Items = append(out.Items, s.leaf(path+"."+f.ID, f.Type, slices.Clone(axes), slices.Clone(keys), slices.Clone(dims), depth+1))
 		}
 		return out
 	}
@@ -427,16 +407,17 @@ func (s *scope) leaf(path, home string, t *syntax.Type, axes []string, dims []in
 		if len(want) != len(axes) {
 			s.fail(t.Pos, "%s has %d indices, but the shape given for it has %d", path, len(axes), len(want))
 		}
+		for _, slot := range t.Slots {
+			if i := slices.Index(axes, dots+slot.Name); slot.Size != nil && want[i] != dims[i] {
+				s.fail(t.Pos, "index '%s' of %s has length %d, but its type says %d", slot.Name, path, want[i], dims[i])
+			}
+		}
 		dims = want
 		for i, a := range axes {
-			key := plain(a)
-			if home := s.home(path, a); home != "" {
-				key = home + "/" + key
-			}
-			if n, ok := s.lengths[key]; ok && n != dims[i] {
+			if n, ok := s.lengths[keys[i]]; ok && n != dims[i] {
 				s.fail(t.Pos, "index '%s' of %s has length %d, but it has length %d elsewhere in the same record", plain(a), path, dims[i], n)
 			}
-			s.lengths[key] = dims[i]
+			s.lengths[keys[i]] = dims[i]
 		}
 	}
 	for i, n := range dims {
@@ -467,34 +448,17 @@ func (s *scope) leaf(path, home string, t *syntax.Type, axes []string, dims []in
 	return v
 }
 
-// home is the path of the record that an axis belongs to.
-func (s *scope) home(path, axis string) string {
-	depth := len(axis) - len(strings.TrimLeft(axis, "."))
-	parts := strings.Split(path, ".")
-	return strings.Join(parts[:depth], ".")
-}
-
 // length finds how long an index of a parameter is, or -1 when nothing says so.
-// A top-level |j| = 3 applies to every type written in that file.
-func (s *scope) length(at syntax.Pos, path, home, name string) int64 {
-	key := name
-	if home != "" {
-		key = home + "/" + name
-	}
-	fixed, ok := s.file(at.File).sizes[name]
-	switch {
-	case ok:
-		if s.sample != nil && home == "" {
-			s.sample.equal(named("|"+name+"|"), number(fixed), true)
-		}
-		return fixed
+func (s *scope) length(key string, slot syntax.Slot) int64 {
+	switch n, one := s.opts.Dims[key]; {
+	case slot.Size != nil:
+		return s.file(slot.Size.At().File).whole(slot.Size, slot.Name)
 	case s.sample != nil:
 		return s.sample.length(key)
-	}
-	if n, ok := s.lengths[key]; ok {
+	case one:
 		return n
 	}
-	if n, ok := s.opts.Dims[name]; ok {
+	if n, ok := s.opts.Dims[slot.Name]; ok {
 		return n
 	}
 	return -1

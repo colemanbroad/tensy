@@ -127,8 +127,6 @@ func (b *builder) expr(e syntax.Expr, hint string) string {
 		return b.node(e.ID, "input", axes)
 	case *syntax.Num:
 		return b.node(e.Text, "input", nil)
-	case *syntax.Len:
-		return b.node("|"+e.Index+"|", "input", nil)
 	case *syntax.Field:
 		if path := chain(e); path != "" {
 			if b.at[path] == "" {

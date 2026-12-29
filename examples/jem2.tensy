@@ -16,7 +16,7 @@ target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]jem.Head
 
 jem2(w : jem.Weights, tw : jem.TeachW, d : jem.Inputs, st : int)
     t_patch  = jem.tembed(d, tw)
-    pos      = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
+    pos      = vit3d.positions(t_patch, t_patch.dim)
     s_patch  = vit3d.patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
     t_stream = vit3d.residreg{(gz gy gx) dim reg}(t_patch + pos, tw.enc, tw.rg)
     s_stream = vit3d.residreg{(gz gy gx) dim reg}((w.mt if d.ms else s_patch) + pos, w.core.enc, w.core.rg)
@@ -26,13 +26,13 @@ jem2(w : jem.Weights, tw : jem.TeachW, d : jem.Inputs, st : int)
     t_logits    = jem.align(target_logits(t_stream, d.lt, tw.hd), d)
     s_logp      = logsoftmax{proto}(target_logits(s_stream, d.lt, w.core.hd))
     kl          = jem.kldiv(t_logits, s_logp)
-    layer_w     = jem.lweight(d.lt, |l|)
+    layer_w     = jem.lweight(d.lt, t_stream.l)
     visible     = for tgt: wmean{(b gz gy gx)}(kl, overlap and not d.ms)
     masked      = for tgt: wmean{(b gz gy gx)}(kl, overlap and d.ms)
     global_loss = for tgt: jem.collapse_logp(s_logp)
 
     # Compare pairwise cosine similarities. Teacher layer zero means raw patches.
-    s_final     = layernorm(s_stream[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
+    s_final     = layernorm(s_stream[l=s_stream.l - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
     struct_loss = for str:
         t = t_patch if d.ls == 0 else jem.layerat(d.ls, t_stream)
         jem.structure(s_final, jem.align(t, d), d.rn, overlap, w.sh)

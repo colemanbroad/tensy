@@ -8,19 +8,18 @@ index
     z y x      : Position  # voxel
     p          : Position  # place along one axis
     k kz ky kx : Offset    # place in a filter
+    d                      # z, y and x
     lb                     # object
-
-|d| = 3  # z, y and x
 
 # One voxel. Only offsets and variances have a component axis.
 type Descriptor
-    off va       : [d]float
+    off va       : [d<3]float
     zy zx yx cnt : float
 
 # Zero-padded filter along one axis.
 blur1(a[p ...], g[k]) → [p ...]
-    r   = (|k| - 1) // 2
-    win = for p k: a[p=p + k - r] if 0 ≤ p + k - r < |p| else 0
+    r   = (g.k - 1) // 2
+    win = for p < a.p, k < g.k: a[p=p + k - r] if 0 ≤ p + k - r < a.p else 0
     win *k g
 
 # 3D separable filter over any scalar, vector or tensor volume.
@@ -30,8 +29,7 @@ blur3(a[z y x ...], gz[kz], gy[ky], gx[kx]) → [z y x ...]
     blur1{x kx}(ay, gx)
 
 gaussian(size : int, sigma) → [k]
-    |k| = size
-    softmax{k}(for k: -0.5 * ((k - (size - 1) // 2) / sigma)^2)
+    softmax{k}(for k < size: -0.5 * ((k - (size - 1) // 2) / sigma)^2)
 
 # Correlation of two axes, from the mean m of their product.
 correlation(m[...], mu1[...], mu2[...], v1[...], v2[...])
@@ -39,7 +37,7 @@ correlation(m[...], mu1[...], mu2[...], v1[...], v2[...])
     clamp((m - mu1 * mu2) / (norm if norm > 1e-6 else 1e-6), -1, 1)
 
 # Local statistics of the object `id`.
-describe(seg : [z y x]int, coords[d z y x], id : int, gz[kz], gy[ky], gx[kx], sigma[d]) → [z y x]Descriptor
+describe(seg : [z y x]int, coords[d<3 z y x], id : int, gz[kz], gy[ky], gx[kx], sigma[d<3]) → [z y x]Descriptor
     m    = 1.0 if seg == id else 0.0
     mc   = coords * m
     cnt0 = blur3(m, gz, gy, gx)
@@ -61,12 +59,12 @@ describe(seg : [z y x]int, coords[d z y x], id : int, gz[kz], gy[ky], gx[kx], si
 
 # Descriptors of every object in lbs. Labels below 1 are padding. The filters
 # span nz × ny × nx voxels, with standard deviations sv in voxels of size vs.
-lsd(seg : [z y x]int, lbs : [lb]int, sv[d], vs[d], nz : int, ny : int, nx : int) → [z y x]Descriptor
+lsd(seg : [z y x]int, lbs : [lb]int, sv[d<3], vs[d<3], nz : int, ny : int, nx : int) → [z y x]Descriptor
     sigma  = sv * vs
     gz     = gaussian{→ kz}(nz, sv[d=0])
     gy     = gaussian{→ ky}(ny, sv[d=1])
     gx     = gaussian{→ kx}(nx, sv[d=2])
-    coords = for z y x: [d: z, y, x] * vs
+    coords = for z < seg.z, y < seg.y, x < seg.x: [d: z, y, x] * vs
     raw = fold lb with acc = 0:
         acc if lbs ≤ 0 else acc + describe(seg, coords, lbs, gz, gy, gx, sigma)
     fg = 1.0 if seg ≠ 0 else 0.0

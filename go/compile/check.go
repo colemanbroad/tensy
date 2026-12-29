@@ -412,6 +412,20 @@ func (c *Compiler) unify(a, b int64) bool {
 	return true
 }
 
+// settled gives a value the lengths that this evaluation has moved to since it made the value.
+func (c *Compiler) settled(v *Val) *Val {
+	if c.sample == nil || len(c.sample.same) == 0 {
+		return v
+	}
+	return v.each(func(x *Val) *Val {
+		out := *x
+		for i, n := range x.Node.Dims {
+			out.Node = c.resize(out.Node, i, c.sample.find(n))
+		}
+		return &out
+	})
+}
+
 // resize changes a made-up length. The result only has the right shape.
 func (c *Compiler) resize(n *graph.Node, axis int, size int64) *graph.Node {
 	if axis < 0 || n.Dims[axis] == size {

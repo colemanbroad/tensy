@@ -47,9 +47,9 @@ func (s *scope) call(e *syntax.Call) *Val {
 		s.fail(e.Pos, "%s takes %d arguments, not %d", id, len(f.Params), len(args))
 	}
 	if e.Grad != "" {
-		return s.select_(s.grad(e, f, args))
+		return s.select_(e.Pos, s.grad(e, f, args))
 	}
-	return s.select_(s.apply(e, f, args))
+	return s.select_(e.Pos, s.apply(e, f, args))
 }
 
 func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {
@@ -60,30 +60,20 @@ func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {
 		s.fail(e.Pos, "name the fields, as in %s(%s=…)", r.ID, r.Fields[0].ID)
 	}
 	out := &Val{Rec: r, Items: make([]*Val, len(r.Fields))}
-	sizes := map[string]int64{}
 	for i, f := range r.Fields {
 		out.Keys = append(out.Keys, f.ID)
 		at := slices.IndexFunc(e.Fields, func(n syntax.Name) bool { return n.ID == f.ID })
 		if at < 0 {
 			s.fail(e.Pos, "%s needs a value for its field '%s'", r.ID, f.ID)
 		}
-		v, own := s.convert(e.Fields[at].Pos, "field '"+f.ID+"'", args[at], f.Type, ""), []string{}
+		v, own := s.convert(e.Fields[at].Pos, "field '"+f.ID+"'", args[at], f.Type, "", math.MaxInt64), []string{}
 		for _, slot := range f.Type.Slots {
 			if !v.has(slot.Name) {
 				s.fail(e.Fields[at].Pos, "field '%s' needs index '%s', but this is %s", f.ID, slot.Name, v)
 			}
 			own = append(own, slot.Name)
 		}
-		for _, x := range v.leaves() {
-			for j, a := range x.Axes {
-				if slices.Contains(own, a) {
-					if n, ok := sizes[a]; ok && n != x.Node.Dims[j] && !s.unify(n, x.Node.Dims[j]) {
-						s.clash(e.Fields[at].Pos, a, n, x.Node.Dims[j])
-					}
-					sizes[a] = x.Node.Dims[j]
-				}
-			}
-		}
+		v = s.fixed(e.Fields[at].Pos, "'"+f.ID+"'", v, f.Type, map[string][]string{})
 		out.Items[i] = v.each(func(x *Val) *Val {
 			y := *x
 			y.Axes = slices.Clone(x.Axes)
@@ -124,8 +114,8 @@ func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {
 }
 
 // convert checks an element type. An int also works where a float is expected.
-// position is the index that &i means here, if it is not i.
-func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, position string) *Val {
+// position is the index that &i means here, if it is not i, and n is how long that is.
+func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, position string, n int64) *Val {
 	if t == nil || t.Elem == "" {
 		return v
 	}
@@ -163,25 +153,53 @@ func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, posi
 				s.fail(at, "%s should hold positions along '%s', but this is %s", what, plain(position), v)
 			}
 			out.Index = position
-			n, ok := s.span(position)
-			if !ok {
-				n = math.MaxInt64
-			}
 			s.reach(at, v.Node, position, n)
 		}
 	}
 	return &out
 }
 
-// span is the length of the index that some positions belong to, if there is only one.
-func (s *scope) span(index string) (int64, bool) {
-	if n, ok := s.sizes[index]; ok {
-		return n, true
+// along is how long an index is in some values, or the largest number if they disagree or don't have it.
+func along(index string, vs []*Val) int64 {
+	n := int64(math.MaxInt64)
+	for _, v := range vs {
+		if !v.has(index) {
+			continue
+		} else if d := v.dim(index); n != math.MaxInt64 && n != d {
+			return math.MaxInt64
+		} else {
+			n = d
+		}
 	}
-	if all := s.inner[index]; len(all) == 1 {
-		return all[0], true
+	return n
+}
+
+// fixed checks the lengths that a type gives, as in [j<3 d]. parts are the names that v has for its indices.
+func (s *scope) fixed(at syntax.Pos, what string, v *Val, t *syntax.Type, parts map[string][]string) *Val {
+	if t == nil {
+		return v
 	}
-	return 0, false
+	for _, slot := range t.Slots {
+		if slot.Size == nil {
+			continue
+		}
+		a := slot.Name
+		if to := parts[a]; len(to) == 1 {
+			a = to[0]
+		}
+		want := s.file(t.File).whole(slot.Size, slot.Name)
+		v = v.each(func(x *Val) *Val {
+			i := slices.Index(x.Axes, a)
+			if i < 0 || x.Node.Dims[i] == want {
+				return x
+			}
+			if !s.unify(x.Node.Dims[i], want) {
+				s.fail(at, "%s needs %d entries along '%s', but this has %d", what, want, slot.Name, x.Node.Dims[i])
+			}
+			return &Val{Node: s.resize(x.Node, i, want), Axes: x.Axes, Index: x.Index}
+		})
+	}
+	return v
 }
 
 // apply evaluates a function body with its own names for the caller's indices.
@@ -190,7 +208,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		s.fail(e.Pos, "%s calls itself without end", f.ID)
 	}
 	file := s.file(f.File)
-	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), given: map[string]syntax.Pos{}, sizes: maps.Clone(file.sizes), inner: map[string][]int64{},
+	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), given: map[string]syntax.Pos{},
 		groups: map[string][]string{}, coords: map[string]*coord{},
 		path: append(slices.Clone(s.path), f.ID), calls: append(slices.Clone(s.calls), syntax.Name{Pos: e.Pos, ID: e.Fn.ID})}
 	in.mode = s.plan.Mode(in.path, s.mode)
@@ -236,13 +254,8 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	}
 	// If no parameter has index i itself, &i takes the index that the caller's positions belong to.
 	for i, p := range f.Params {
-		to, ok := strings.CutPrefix(typeElem(p.Type), "&")
-		if n, known := s.span(args[i].Index); ok && known && parts[to] == nil {
+		if to, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok && args[i].Index != "" && parts[to] == nil {
 			parts[to], back[to] = []string{args[i].Index}, args[i].Index
-			if own, ok := in.sizes[to]; ok && own != n && !s.unify(own, n) {
-				s.clash(e.Args[i].At(), to, own, n)
-			}
-			in.inner[to] = []int64{n}
 		}
 	}
 	var extras [][]string
@@ -252,7 +265,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		if to, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok && len(parts[to]) == 1 {
 			position = parts[to][0]
 		}
-		v := s.convert(at, "'"+p.ID+"'", args[i], p.Type, position)
+		v := s.convert(at, "'"+p.ID+"'", args[i], p.Type, position, along(position, args))
 		var extra []string
 		to := map[string]string{}
 		if p.Type != nil {
@@ -296,6 +309,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 				}
 			}
 		}
+		v = s.fixed(at, "'"+p.ID+"' of "+f.ID, v, p.Type, parts)
 		extras = append(extras, extra)
 		in.mode = s.plan.Mode(append(in.path, p.ID), in.mode)
 		v = v.rename(to)
@@ -317,21 +331,13 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 				f.ID, strings.Join(names(extras[0]), " "), strings.Join(names(x), " "))
 		}
 	}
-	// The caller may know the length of an index that only the result has.
-	var results []string
-	if f.Result != nil {
-		for i, slot := range f.Result.Slots {
-			results = append(results, slot.Name)
-			name := slot.Name
-			if i < len(e.Out) && len(e.Out[i]) == 1 {
-				name = e.Out[i][0]
-			}
-			if n, ok := s.sizes[name]; ok && parts[slot.Name] == nil {
-				in.inner[slot.Name] = []int64{n}
+	if e.Out != nil {
+		var results []string
+		if f.Result != nil {
+			for _, slot := range f.Result.Slots {
+				results = append(results, slot.Name)
 			}
 		}
-	}
-	if e.Out != nil {
 		if len(e.Out) != len(results) {
 			s.fail(e.Pos, "the result of %s declares %d indices, but this names %d", f.ID, len(results), len(e.Out))
 		}
@@ -416,7 +422,6 @@ func typeElem(t *syntax.Type) string {
 
 func (s *scope) bindParam(p syntax.Param, v *Val) {
 	v = s.store(v)
-	s.note(p.Pos, v)
 	s.vars[p.ID], s.given[p.ID] = v, p.Pos
 	s.record(p.Name, v, true)
 	s.visit(append(slices.Clone(s.path), p.ID), "parameter", p.Pos)
@@ -428,7 +433,11 @@ func (s *scope) result(f *syntax.Func, v *Val) *Val {
 	if v = s.store(v); f.Result == nil {
 		return v
 	}
-	v = s.convert(at, "the result", v, f.Result, "")
+	var given []*Val
+	for _, p := range f.Params {
+		given = append(given, s.vars[p.ID])
+	}
+	v = s.convert(at, "the result", v, f.Result, "", along(strings.TrimPrefix(f.Result.Elem, "&"), given))
 	if !f.Result.Shaped && f.Result.Elem != "" && len(v.free()) == 0 {
 		return v
 	}
@@ -447,13 +456,13 @@ func (s *scope) result(f *syntax.Func, v *Val) *Val {
 			s.fail(at, "the result has index '%s', which its type does not list. This is %s", plain(a), v)
 		}
 	}
-	return v
+	return s.fixed(at, "the result", v, f.Result, map[string][]string{})
 }
 
 // ---- loops ----
 
 func (s *scope) loop(e *syntax.Loop) *Val {
-	n := s.size(e.Pos, e.Over)
+	n := s.size(e.Pos, map[bool]string{true: "scan", false: "fold"}[e.Scan], e.Over, e.Size, e.Body)
 	s.used(e.Pos, map[bool]string{true: "scan ", false: "fold "}[e.Scan]+e.Over, e.Over)
 	state := make([]*Val, len(e.Vars))
 	modes := make([]plan.Mode, len(e.Vars))
@@ -466,9 +475,9 @@ func (s *scope) loop(e *syntax.Loop) *Val {
 		out, next := s.run(e, n, state, modes)
 		if out != nil {
 			if len(out) == 1 {
-				return s.select_(out[0])
+				return s.select_(e.Pos, out[0])
 			}
-			return s.select_(&Val{Items: out})
+			return s.select_(e.Pos, &Val{Items: out})
 		}
 		state = next
 	}
@@ -486,8 +495,7 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []plan.Mode) (o
 	}
 	done := s.g.Loop(max(n, 1), init, func(i *graph.Node, now []*graph.Node) []*graph.Node {
 		in := s.child()
-		in.sizes[e.Over] = n
-		in.coords[e.Over] = &coord{at: i}
+		in.coords[e.Over] = &coord{at: i, n: n}
 		delete(in.vars, e.Over)
 		cur := all.with(now)
 		for _, v := range e.Vars {

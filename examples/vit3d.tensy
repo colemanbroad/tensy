@@ -18,15 +18,14 @@ index
     c        : Channel   # feature inside one head
     h        : Head      # attention head
     l        : Layer     # transformer block
-
-|j| = 3  # query, key and value
+    j                    # query, key and value
 
 # ---- weights ----
 
 type BlockW
     g1 t1 g2 t2 : [dim]float
-    wq          : [j dim h c]float
-    bq          : [j h c]float
+    wq          : [j<3 dim h c]float
+    bq          : [j<3 h c]float
     wo          : [h c dim]float
     bo          : [dim]float
     wa          : [dim f]float
@@ -56,7 +55,7 @@ block(x[tok dim ...], p : BlockW)
 
 # Splits each spatial index into grid and patch and applies one linear map.
 patchembed(x[ch vz vy vx ...], wp[ch pz py px dim], bp[dim]) → [gz gy gx dim ...]
-    x{vz vy vx → (gz pz) (gy py) (gx px)} *{ch pz py px} wp + bp
+    x{vz vy vx → (gz pz<wp.pz) (gy py<wp.py) (gx px<wp.px)} *{ch pz py px} wp + bp
 
 # Entry u of a sine and cosine embedding with d entries.
 band(co[...], u : [...]int, d : int)
@@ -64,14 +63,18 @@ band(co[...], u : [...]int, d : int)
     w = 10000 ^ (-2 * i / d)
     sin(co * w) if u < d / 2 else cos(co * w)
 
-# Position embedding of token coordinates, which may be fractional.
-sincos(cz[...], cy[...], cx[...]) → [d ...]float
-    dz = 2 * (|d| // 6)
-    for d:
+# Position embedding of token coordinates, which may be fractional, with n entries.
+sincos(cz[...], cy[...], cx[...], n : int) → [d ...]float
+    dz = 2 * (n // 6)
+    for d < n:
         z = band(cz, d, dz)
         y = band(cy, d - dz, dz)
-        x = band(cx, d - 2 * dz, |d| - 2 * dz)
+        x = band(cx, d - 2 * dz, n - 2 * dz)
         z if d < dz else y if d < 2 * dz else x
+
+# The position embedding with n entries of every token in a grid x.
+positions(x[gz gy gx ...], n : int) → [gz gy gx dim]
+    for gz < x.gz, gy < x.gy, gx < x.gx: sincos{→ dim}(gz, gy, gx, n)
 
 # Tokens after every block, before the final norm.
 resid(h0[tok dim ...], p : EncW) → [l tok dim ...]
@@ -81,14 +84,13 @@ resid(h0[tok dim ...], p : EncW) → [l tok dim ...]
 residreg(h0[(grid) dim ...], p : EncW, rg[reg dim]) → [l (grid) dim ...]
     xl = scan l with x = concat{→ tok'}(h0{(grid) → tok}, rg):
         block(x, p.bl[l=l])
-    (for tok < |grid|: xl[tok'=tok]){tok → (grid)}
+    xl{tok'[:h0.grid] → tok}{tok → (grid<h0.grid)}
 
 # Final features of the patch tokens.
 trunk(h0[tok dim ...], p : EncW)
     xl = resid(h0, p)
-    layernorm(xl[l=|l| - 1], p.gn, p.bn, 1e-5)
+    layernorm(xl[l=xl.l - 1], p.gn, p.bn, 1e-5)
 
 loss(p : EncW, x[b ch vz vy vx], y[b dim])
     patches = patchembed(x, p.wp, p.bp)
-    pos     = for gz gy gx: sincos{→ dim}(gz, gy, gx)
-    mse(mean{tok} trunk((patches + pos){(gz gy gx) → tok}, p), y)
+    mse(mean{tok} trunk((patches + positions(patches, patches.dim)){(gz gy gx) → tok}, p), y)

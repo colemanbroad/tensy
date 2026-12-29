@@ -100,34 +100,32 @@ shead(x[dim ...], p : SHeadW) = affine(headmlp(x, p.mlp), p.w3, p.b3)
 # ---- views, tokens and their overlap ----
 
 # Layer ix of a residual stream, counted from one. Zero outside the stream.
-layerat(ix : int, x[l ...]) = x[l=ix - 1] if 0 < ix ≤ |l| else 0
+layerat(ix : int, x[l ...]) = x[l=ix - 1] if 0 < ix ≤ x.l else 0
 
 # Patch tokens of the teacher view, before position embedding.
 tembed(d : Inputs, tw : TeachW) = vit3d.patchembed(d.vt, tw.enc.wp, tw.enc.bp)
 
 # Residual stream of the teacher after each block.
 tstream(d : Inputs, tw : TeachW)
-    te  = tembed(d, tw)
-    pos = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
-    vit3d.residreg{(gz gy gx) dim reg}(te + pos, tw.enc, tw.rg)
+    te = tembed(d, tw)
+    vit3d.residreg{(gz gy gx) dim reg}(te + vit3d.positions(te, te.dim), tw.enc, tw.rg)
 
 # The same for the student, with masked tokens replaced by w.mt.
 sstream(d : Inputs, w : Weights)
-    se  = vit3d.patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
-    pos = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
-    vit3d.residreg{(gz gy gx) dim reg}((w.mt if d.ms else se) + pos, w.core.enc, w.core.rg)
+    se = vit3d.patchembed(d.vs, w.core.enc.wp, w.core.enc.bp)
+    vit3d.residreg{(gz gy gx) dim reg}((w.mt if d.ms else se) + vit3d.positions(se, se.dim), w.core.enc, w.core.rg)
 
 # Where each student token sits in the teacher view, per axis.
-dz(d : Inputs) = for gz: gz + d.so.z - d.t_o.z
-dy(d : Inputs) = for gy: gy + d.so.y - d.t_o.y
-dx(d : Inputs) = for gx: gx + d.so.x - d.t_o.x
+dz(d : Inputs) = for gz < d.ms.gz: gz + d.so.z - d.t_o.z
+dy(d : Inputs) = for gy < d.ms.gy: gy + d.so.y - d.t_o.y
+dx(d : Inputs) = for gx < d.ms.gx: gx + d.so.x - d.t_o.x
 
 # Student tokens that fall inside the teacher crop.
 inside(d : Inputs)
     z = dz(d)
     y = dy(d)
     x = dx(d)
-    for gz gy gx: 0 ≤ z < |gz| and 0 ≤ y < |gy| and 0 ≤ x < |gx|
+    for gz gy gx: 0 ≤ z < z.gz and 0 ≤ y < y.gy and 0 ≤ x < x.gx
 
 # Teacher values at the student's tokens. Tokens outside the crop read the
 # nearest one, and `inside` gives them no weight.
@@ -141,7 +139,7 @@ collapse_logp(logp[b (tok) proto])
     conditional = mean{b tok} (-sum{proto} prob * logp)
     avg         = mean{b} prob
     marginal    = mean{tok} (-sum{proto} avg * log(avg if avg > 1e-8 else 1e-8))
-    log(|proto|) + conditional - marginal
+    log(logp.proto) + conditional - marginal
 
 tokens(x[gz gy gx ...]) → [tok ...] = x{(gz gy gx) → tok}
 
@@ -173,18 +171,18 @@ klterm(d : Inputs, w : Weights, tw : TeachW, iv : int)
     sum{tgt} for tgt:
         tl = head(layerat(d.lt, ts), tw.hd)
         lq = logsoftmax{proto}(head(layerat(d.lt, ss), w.core.hd))
-        lweight(d.lt, |l|) * wmean{(b gz gy gx)}(kldiv(align(tl, d), lq), use)
+        lweight(d.lt, ts.l) * wmean{(b gz gy gx)}(kldiv(align(tl, d), lq), use)
 
 rglobal(d : Inputs, w : Weights)
     ss = sstream(d, w)
     sum{tgt} for tgt:
         logp = logsoftmax{proto}(head(layerat(d.lt, ss), w.core.hd))
-        lweight(d.lt, |l|) * collapse_logp(logp)
+        lweight(d.lt, ss.l) * collapse_logp(logp)
 
 # Structural targets include the raw patch embedding at layer zero.
 rstruct(d : Inputs, w : Weights, tw : TeachW)
     ss = sstream(d, w)
-    s  = layernorm(ss[l=|l| - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
+    s  = layernorm(ss[l=ss.l - 1], w.core.enc.gn, w.core.enc.bn, 1e-5)
     ts = tstream(d, tw)
     te = tembed(d, tw)
     mean{str} for str:

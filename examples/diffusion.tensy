@@ -7,22 +7,21 @@ index
     f            # frequency of the time embedding
     t            # step of the noise schedule
     s            # sampling step, which counts t down
-
-|j| = 2  # sine and cosine
+    j            # sine and cosine
 
 b1 = 1e-4
 b2 = 0.02
 
 type DenW
     w1 : [d k]float
-    wt : [j f k]float
+    wt : [j<2 f k]float
     c1 : [k]float
     w2 : [k d]float
     c2 : [d]float
     om : [f]float
 
 # Noise added at each step t.
-beta() → [t] = for t: b1 + (b2 - b1) * t / (|t| - 1)
+beta(steps : int) → [t] = for t < steps: b1 + (b2 - b1) * t / (steps - 1)
 
 # Fraction of the signal left after step t.
 abar(be[t]) → [t]
@@ -43,7 +42,7 @@ loss(w : DenW, x0[b d], ep[b d], tt : [b]&t, ab[t])
 sample(x[b d], z[s b d], be[t], w : DenW) → [b d]
     ab = abar(be)
     fold s with x = x:
-        tv    = |s| - 1 - s
+        tv    = z.s - 1 - s
         bt    = be[t=tv]
         at    = ab[t=tv]
         noise = sqrt(bt) * z if tv > 0 else 0

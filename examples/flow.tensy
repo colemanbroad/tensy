@@ -41,7 +41,7 @@ spiral(u[c ...]) → [c d ...]
 
 # Predicts the clean point that a noisy one at time t comes from. Time 0 is noise and 1 is data.
 clean(z[c d ...], t, p : Net) → [c d ...]
-    wave = for f: cos(pi * f * t)
+    wave = for f < p.wt.f: cos(pi * f * t)
     h    = sin(z *d p.wx + wave *f p.wt + p.wc)
     h1   = h{k → k'} + silu(h *k p.w1 + p.b1)
     h2   = h1 + silu(h1{k' → k} *k p.w2 + p.b2)
@@ -57,63 +57,56 @@ loss(p : Net, x[c n d], noise[c n d], t[n])
     mean{c n d} (velocity(x, z, t) - velocity(clean(z, t, p), z, t))^2
 
 fit(p : Net) → [step]Net
-    |n| = 128
-    |c| = 2
-    trained, m, v = scan step < 4000 with p = p, m = 0, v = 0:
-        seed      = for c n: n + |n| * (c + |c| * step)
+    points, steps = 128, 4000
+    trained, m, v = scan step < steps with p = p, m = 0, v = 0:
+        seed      = for c < 2, n < points: n + points * (c + 2 * step)
         x         = spiral(uniform(3 * seed))
-        t         = uniform(for n: 3 * |c| * |n| * step + 3 * n + 1)
+        t         = uniform(for n < points: 6 * points * step + 3 * n + 1)
         g         = grad{p}(loss)(p, x, cloud(seed + 10^9), t)
         a, m', v' = muon.adam(g, m, v)
-        p - 0.003 * (1 - step / |step|) * a, m', v'
+        p - 0.003 * (1 - step / steps) * a, m', v'
     trained
 
 # Weights to start from.
 start() → Net
-    |d|  = 2
-    |k|  = 128
-    |k'| = 128
-    w    = for k k': sum{d} cloud(k + |k| * k' + 1000)
+    n = 128
+    w = for k < n, k' < n: sum{d} cloud(k + n * k' + 1000)
     Net(
-        wx = for d k: 12 * cloud(k)[d=d],
-        wt = for f < 8, k: cloud(k + |k| * (f + 1))[d=0],
-        wc = for c < 2, k: cloud(k + |k| * (c + 20))[d=0],
+        wx = for d < 2, k < n: 12 * cloud(k)[d=d],
+        wt = for f < 8, k < n: cloud(k + n * (f + 1))[d=0],
+        wc = for c < 2, k < n: cloud(k + n * (c + 20))[d=0],
         w1 = w / 12,
-        b1 = for k': 0.0,
+        b1 = for k' < n: 0.0,
         w2 = w{k k' → k' k} / 12,
-        b2 = for k': 0.0,
-        wo = for k' d: 0.0
+        b2 = for k' < n: 0.0,
+        wo = for k' < n, d < 2: 0.0
     )
 
 # Follows the velocity from noise to data, and returns the points at every step.
 # Heun's method averages the velocities at both ends of a step.
 flow(z[c n d], p : Net) → [s c n d]
-    |s| = 100
-    dt  = 1 / |s|
-    scan s with z = z:
+    steps = 100
+    dt    = 1 / steps
+    scan s < steps with z = z:
         t  = s * dt
         v  = velocity(clean(z, t, p), z, t)
         z' = z + dt * v
         v' = velocity(clean(z', t + dt, p), z', t + dt)
-        z' if s == |s| - 1 else z + dt * (v + v') / 2
+        z' if s == steps - 1 else z + dt * (v + v') / 2
 
 # Draws the points of both spirals as spots of orange and blue.
 spots(x[s c n d]) → [s row col rgb]
-    |row|  = 72
-    |col|  = 72
-    pixel  = 1.3 * for row col: [d: 2 * col / (|col| - 1) - 1, 1 - 2 * row / (|row| - 1)]
+    size   = 72
+    pixel  = 1.3 * for row < size, col < size: [d: 2 * col / (size - 1) - 1, 1 - 2 * row / (size - 1)]
     square = min{n} for s row col c n: sum{d} (pixel - x)^2
     color  = [c rgb: [1, 0.5, 0], [0, 0.5, 1]]
     max{c} for s row col rgb c: color * exp(-900 * square)
 
 main()
-    |c|  = 2
-    |n|  = 500
     nets = fit(start())
-    path = flow(cloud(for c n: n + |n| * c + 2 * 10^9), nets[step=3999])
+    path = flow(cloud(for c < 2, n < 500: n + 500 * c + 2 * 10^9), nets[step=3999])
     # How far the points end from the nearest of 1000 on their spiral.
-    |i|  = 1000
-    arm  = spiral(for c i: i / |i|)
+    arm  = spiral(for c < 2, i < 1000: i / 1000)
     end  = path[s=99]
     miss = mean{n} sqrt(min{i} for c n i: sum{d} (end - arm)^2)
     film = spots(path)

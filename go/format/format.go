@@ -40,9 +40,9 @@ func Source(src string, ascii bool) string {
 	}
 	var rows []*row
 	fields := false
-	inner := inArrays(tokens)
+	inner, sizes := inArrays(tokens), sizes(tokens)
 	for i, text := range lines {
-		r := parse([]rune(strings.TrimRight(text, " ")), byLine[i+1], ascii, &fields)
+		r := parse([]rune(strings.TrimRight(text, " ")), byLine[i+1], ascii, &fields, sizes)
 		if inner[i+1] {
 			r.cells, r.after = cells(r.code)
 		}
@@ -70,12 +70,12 @@ func Source(src string, ascii bool) string {
 	return strings.TrimLeft(strings.TrimRight(out.String(), "\n")+"\n", "\n")
 }
 
-func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
+func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool, sizes map[syntax.Pos]bool) *row {
 	r := &row{split: -1, op: "="}
 	depth, first, found, call, end := 0, "", 0, false, 0
 	var loops []int // the depth of each loop header that is still open
 	tight := false  // one space comes next
-	for _, t := range tokens {
+	for i, t := range tokens {
 		if t.Kind == "comment" {
 			r.comment = string(text[t.Col:])
 			if first == "" {
@@ -103,6 +103,8 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 			loops = loops[:len(loops)-1]
 		} else if inside && t.Text == "<" || tight {
 			r.code = strings.TrimRight(r.code, " ") + " "
+		} else if sizes[t.Pos] || i > 0 && sizes[tokens[i-1].Pos] || i > 1 && sizes[tokens[i-2].Pos] && (t.Text == ")" || t.Text == "]") {
+			r.code = strings.TrimRight(r.code, " ")
 		}
 		tight = inside && (t.Text == ":" || t.Text == "<")
 		if t.Kind == "name" && slices.Contains([]string{"for", "fold", "scan"}, t.Text) {
@@ -141,6 +143,32 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool) *row {
 		r.split = -1
 	}
 	return r
+}
+
+// sizes finds the < of lengths as in [j<3 d] and x{e → (h<4 w)}, which have no spaces around them.
+func sizes(tokens []syntax.Token) map[syntax.Pos]bool {
+	out := map[syntax.Pos]bool{}
+	plain := func(t syntax.Token) bool {
+		return t.Kind == "name" || t.Kind == "num" || slices.Contains([]string{"<", ".", "..."}, t.Text)
+	}
+	for i, t := range tokens {
+		if t.Text != "<" {
+			continue
+		}
+		from, to := i, i
+		for from > 0 && (plain(tokens[from]) || tokens[from].Text == ")") {
+			if from--; tokens[from+1].Text == ")" {
+				from = max(0, from-2) // a group such as (i)
+			}
+		}
+		for plain(tokens[to]) {
+			to++
+		}
+		b1 := tokens[from].Text == "["
+		b2 := tokens[from].Text == "(" && from > 0 && tokens[from-1].Text == "->" && tokens[to].Text == ")"
+		out[t.Pos] = (b1 && tokens[to].Text == "]") || b2
+	}
+	return out
 }
 
 // inArrays finds the lines that start inside an array such as [i d: …].

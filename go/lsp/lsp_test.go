@@ -167,7 +167,7 @@ func (c *client) open(name, text string) string {
 
 func dump(v any) string {
 	b, _ := json.Marshal(v)
-	return strings.ReplaceAll(string(b), `\n`, "\n")
+	return strings.NewReplacer(`\n`, "\n", `\u003c`, "<").Replace(string(b))
 }
 
 // ask sends a request about the place marked by ‸ in a line of the text.
@@ -209,7 +209,7 @@ dense(x : [i ...]float, w : Layer) = x *i w.k + w.b
 square(x[i]) = sum{i} x^2
 `
 
-const app = `|j| = 3
+const app = `gap = 3
 eps = 0.5
 
 loss(x : [n i]float, w : lib.Layer, t : [n]&o)
@@ -217,8 +217,8 @@ loss(x : [n i]float, w : lib.Layer, t : [n]&o)
     v = y + eps
     z = for n: v[o=t]
     acc = fold i with s = 0:
-        s + sum{n} z *n x
-    acc + sum{j} for j: j * eps
+        s + sum{n} z * x
+    acc + sum{j} for j < gap: j * eps
 
 size(w : lib.Layer) = lib.square(w.b)
 `
@@ -243,12 +243,12 @@ func TestEditor(t *testing.T) {
 		{"hover", "‸v[o=t]", []string{"v : [o]float", "local of `loss`"}},
 		{"hover", "v[‸o=t]", []string{"index o", "First used on line 4."}},
 		{"hover", "sum{‸n} z", []string{"Index of `x : [n i]float`"}},
-		{"hover", "sum{‸j}", []string{"|j| = 3"}},
+		{"hover", "sum{‸j}", []string{"index j\nj < gap"}},
 		{"hover", "+ e‸ps", []string{"eps = 0.5", "eps : float"}},
 		{"definition", "de‸nse(x, w)", []string{"lib.tensy", `"line":6`}},
 		{"definition", "for n: ‸v[", []string{`"line":5`}},
 		{"definition", "v = ‸y + eps", []string{`"line":4`}},
-		{"definition", "sum{‸j}", []string{`"character":1,"line":0`}},
+		{"definition", "j < g‸ap", []string{`"character":0,"line":0`}},
 		{"definition", "    ‸s + sum", []string{`"character":22,"line":7`}},
 		{"prepareRename", "+ e‸ps", []string{`"placeholder":"eps"`}},
 		{"prepareRename", "s‸um{j}", []string{"null"}},
@@ -363,12 +363,12 @@ func TestIndexNamedLikeFunction(t *testing.T) {
 
 // The ends of a slice are expressions, and its indices are names like all others.
 func TestSlices(t *testing.T) {
-	text := "cut(x[p], start : int) = x{p[start:|p| - 1] → q}\n"
+	text := "cut(x[p], start : int) = x{p[start:x.p - 1] → q}\n"
 	c := start(t, nil)
 	if got := c.open("a.tensy", text); got != "[]" {
 		t.Error(got)
 	}
-	for mark, want := range map[string]int{"[sta‸rt": 2, "|‸p|": 3, "→ ‸q": 1} {
+	for mark, want := range map[string]int{"[sta‸rt": 2, "x.‸p": 3, "→ ‸q": 1} {
 		if got := c.ask("rename", "a.tensy", text, mark, object{"newName": "r"}); strings.Count(got, "newText") != want {
 			t.Errorf("renaming at %s should change %d places, not %s", mark, want, got)
 		}
@@ -402,10 +402,10 @@ const letters = `index
     k   # class
 
 pool(x[b p c]) → [b p' c]
-    |p'| = |p| // 2
-    for p': x[p=2 * p']
+    n = x.p // 2
+    for p' < n: x[p=2 * p']
 
-halves(x[b p c]) = mean{k} for p' < |p| // 2, k < 2: x[p=2 * p' + k]
+halves(x[b p c]) = mean{k} for p' < x.p // 2, k < 2: x[p=2 * p' + k]
 
 self(x[b p c], w[c k]) = attn(x, x{p → p'}, x{p → p'}) *c w
 `
@@ -420,30 +420,29 @@ func TestIndices(t *testing.T) {
 		method, mark, to string
 		want             []string
 	}{
-		{"hover", "|‸p'| =", "", []string{"index p' : Position\n|p'| = |p| // 2", "\n\nplace"}},
+		{"hover", "for ‸p' < n", "", []string{"index p' : Position\np' < n\n", "\n\nplace"}},
 		{"hover", "[b p ‸c], w", "", []string{"index c : Channel", "\n\nfeature", "Index of `x : [b p c]`"}},
 		{"hover", "w[c ‸k]", "", []string{"index k\n", "\n\nclass"}},
 		{"hover", "‸c m :", "", []string{"index c : Channel", "\n\nfeature"}},
 		{"hover", ": Chan‸nel", "", []string{"tag Channel", "Tag of `c`, `m`."}},
 		{"hover", "at‸tn(", "", []string{"# here: attn{c p' c} →"}},
 		{"hover", "at‸tn(", "", []string{"s : Position  # entry that attention reads", "[b p c]float\nindex\n    c : Channel   # feature\n    p : Position  # place\n    b : Batch     # example\n```"}},
-		{"hover", "‸pool(x", "", []string{"→ [b p' c]float\n    where |p'| = |p| // 2\nindex\n    b : Batch     # example\n    p : Position  # place\n    c : Channel   # feature\n```"}},
+		{"hover", "‸pool(x", "", []string{"→ [b p' c]float\n    where out.p' = x.p // 2\nindex\n    b : Batch     # example\n    p : Position  # place\n    c : Channel   # feature\n```"}},
 		{"hover", ", ‸w[c", "", []string{"w : [c k]float\nindex\n    c : Channel  # feature\n    k            # class\n```"}},
 		{"hover", "pool(x[‸b", "", []string{"Only passed along. Every `b` is computed on its own, in the same way."}},
-		{"hover", "pool(x[b ‸p", "", []string{"Used by\n- `|p|`, `[p=…]`"}},
+		{"hover", "pool(x[b ‸p", "", []string{"Used by\n- `x.p`, `[p=…]`"}},
 		{"hover", "self(x[b ‸p", "", []string{"Renamed to `p'`."}},
 		{"hover", "x{p → ‸p'}, x", "", []string{"Used by\n- `*s` in `attn`\n- `max{i}`, `sum{i}` in `softmax`, through `attn`\n\nRenamed from `p`."}},
 		{"hover", "‸b   : B", "", []string{"Only passed along in this file."}},
-		{"hover", "‸p   : P", "", []string{"Used in\n- `pool`: `|p|`, `[p=…]`", "\n- `self`: `*s` in `attn`\n"}},
-		{"hover", "for ‸p' <", "", []string{"index p' : Position\n|p'| = |p| // 2", "\n\nplace", "Used by\n- `p'` as a number"}},
-		{"hover", "* p' + ‸k", "", []string{"index k\n|k| = 2", "`mean{k}`"}},
+		{"hover", "‸p   : P", "", []string{"Used in\n- `pool`: `x.p`, `[p=…]`, `p'` as a number", "\n- `self`: `*s` in `attn`\n"}},
+		{"hover", "for ‸p' < x", "", []string{"index p' : Position\np' < x.p // 2", "\n\nplace", "Used by\n- `p'` as a number"}},
+		{"hover", "* p' + ‸k", "", []string{"index k\nk < 2", "`mean{k}`"}},
 		{"definition", "* p' + ‸k", "", []string{`"line":4`}},
-		{"definition", "for ‸p':", "", []string{`"line":2`}},
 		{"references", "‸k   #", "", []string{`"line":10`, `"line":12`}},
 		{"rename", "w[c ‸k]", "q", []string{"newText"}},
 		{"rename", "x[b p ‸c], w", "m", []string{"newText"}},
 		{"rename", "x[b p ‸c], w", "q", []string{"'c' and 'q' need the same tag in the index block of a.tensy"}},
-		{"rename", "‸p   : P", "t", []string{`"character":4,"line":2`, `"character":5,"line":7`, `"newText":"t'"`}},
+		{"rename", "‸p   : P", "t", []string{`"character":4,"line":2`, `"character":10,"line":7`, `"newText":"t'"`}},
 		{"rename", "‸p   : P", "t'", []string{"cannot be a name"}},
 		{"rename", "‸p   : P", "b", []string{"already used"}},
 		{"rename", "‸Batch", "Example", []string{"newText"}},

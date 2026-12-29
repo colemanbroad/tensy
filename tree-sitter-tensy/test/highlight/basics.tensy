@@ -27,8 +27,8 @@ relu(x[...]) = x if x > 0 else 0
 #            ^ operator
 #                ^ keyword
 
-|j| = 3
-#<- operator
+eps = 3
+#   ^ operator
 #     ^ number
 
 look(w : GptW, tk : [t]&vo)
@@ -55,21 +55,22 @@ look(w : GptW, tk : [t]&vo)
 #       ^ keyword
 #            ^ variable.parameter
         x + w.b
-    v = for t: t / |t|
+    v = for t < z.t: t
 #       ^ keyword
 #           ^ variable.parameter
-#                   ^ variable.parameter
+#             ^ operator
+#                 ^ variable.other.member
     n = scan l with x = v:
 #       ^ keyword
 #            ^ variable.parameter
 #              ^ keyword
         block(x, w)
 #       ^ function.call
-    o = for t r < |t| // 2: t + r
+    o = for t, r < z.t // 2: t + r
 #           ^ variable.parameter
-#             ^ variable.parameter
-#               ^ operator
-#                         ^ punctuation.delimiter
+#              ^ variable.parameter
+#                ^ operator
+#                          ^ punctuation.delimiter
     grad{w}(loss)(w, n)
 #   ^ function.builtin
 #           ^ function.call

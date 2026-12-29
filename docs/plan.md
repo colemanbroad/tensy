@@ -13,11 +13,7 @@ project(x[b i], w[i o])
     h = x *i w
     sum{o} h
 
-main()
-    |b| = 2
-    |i| = 3
-    |o| = 5
-    project(for b i: b + i / 3, for i o: sin(i + 3 * o))
+main() = project(for b < 2, i < 3: b + i / 3, for i < 3, o < 5: sin(i + 3 * o))
 ```
 
 Save this as `project.plan`.

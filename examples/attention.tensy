@@ -18,7 +18,7 @@ index
 
 # Keeps every token and weighs them all again for each query.
 softmax_attention(q[t k ...], key[t k ...], value[t v ...]) → [t v ...]
-    past = for t t' < |t|: t' ≤ t
+    past = for t < q.t, t' < q.t: t' ≤ t
     attn_masked(q, key{t → t'}, value{t → t'}, past)
 
 # Adds every token to the memory and forgets nothing. The features are positive, so
@@ -61,18 +61,16 @@ delta2(q[t k ...], key[t k ...], value[t v ...], keep[t k ...], erase[t k ...], 
 # topics. Mamba forgets with time, delta2 only when a topic returns: orange erases
 # nothing, blue a quarter of what is there, and green all of it.
 main()
-    |t|   = 48
-    |v|   = |t|
-    |k|   = 3
-    topic = for t: floor(3 * uniform(t // 3 + 90))
-    key   = for t k: 1.0 if topic == k else 0
-    value = for t v: 1.0 if t == v else 0
-    erase = for t: [k: 0, 0.25, 1]
+    n     = 48
+    topic = for t < n: floor(3 * uniform(t // 3 + 90))
+    key   = for t, k < 3: 1.0 if topic == k else 0
+    value = for t < n, v < n: 1.0 if t == v else 0
+    erase = for t < n: [k: 0, 0.25, 1]
 
     softmax = shade(softmax_attention(8 * key, key, value), key)
     linear  = shade(linear_attention(key, key, value), key)
-    mamba   = shade(mamba(key, key, value, for t v: 1.0, for k v: 0.1), key)
-    delta2  = shade(delta2(key, key, value, for t k: 1.0, erase, for t v: 1.0), key)
+    mamba   = shade(mamba(key, key, value, for t < n, v < n: 1.0, for k < 3, v < n: 0.1), key)
+    delta2  = shade(delta2(key, key, value, for t < n, k < 3: 1.0, erase, for t < n, v < n: 1.0), key)
     softmax, linear, mamba, delta2
 
 # Colors what token t reads by the topic of the token that it reads.

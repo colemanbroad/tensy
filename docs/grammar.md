@@ -12,39 +12,43 @@ smooth(x[n d], y[n], at[m d], width) → [m]
     w *n y
 ```
 
-`x[n d]` has a length for `n` and one for `d`. The result has one number per
+`x[n d]` has the indices `n` and `d`. The result has one number per
 `m`. Nothing here says which dimension comes first in memory, because no rule
 of the language depends on it.
 
-## Indices
+## Indices and lengths
 
-An index is a name with one length. Within a function a name always means the
-same index, and a tensor uses each of its indices once.
+An index is the name of a dimension. A tensor uses each of its indices once, and
+`x.i` is its length along `i`.
 
 | Write | Meaning |
 | --- | --- |
-| `\|i\|` | the length of `i` |
+| `x.i` | how many entries `x` has along `i`, an integer known when compiling |
 | `i` | the position along `i`, inside `for i:` or a loop over `i` |
-| `for i < 3:` | a new index of length 3 |
-| `\|i\| = 3` | the same, on a line of its own |
+| `for i < 3:` | goes through the positions 0, 1 and 2 |
+| `x[i<3 d]` | in a signature or a type: `i` always has 3 entries |
 
-Parameters bring their indices with them. Any other index needs a length
-before you use it. The length must be an integer known when compiling, such as
-`|p| // 2` or an `int` parameter passed with `--static`.
+Lengths belong to tensors, not to names. So `x` and `y` can both have an index `p`,
+one with 64 entries and the other with 32. The lengths only have to agree where the
+two meet, as in `x + y` or `x *p y`.
+
+`for i:` finds its length in the tensors that it reads along `i`. If it reads none, write
+the length. It can be any integer known when compiling, such as `x.p // 2` or an
+`int` parameter passed with `--static`.
 
 ```tensy
-ramp(n : int) = for i < n: i / |i|
+ramp(n : int) = for i < n: i / n
 
-halve(x[p]) = mean{r} for q < |p| // 2, r < 2: x[p=2 * q + r]
+halve(x[p]) = mean{r} for q < x.p // 2, r < 2: x[p=2 * q + r]
+
+shifted(x[t d]) = for t < x.t: x[t=t + 1]
 ```
 
-The `<` belongs to the name in front of it, and a comma ends the length. So
-`for i j < 3:` gives a length only to `j`. The index keeps its length for the rest of
-the function. Write `|i| = n` on its own line if several loops use the index, or
-if its length is needed before the first one.
+The last one needs `t < x.t`, because `x[t=t + 1]` reads `x` along `t` in an order of its
+own. The `<` belongs to the name in front of it, and a comma comes before the next
+bound, as in `for t, k < 3:`.
 
-A line such as `|j| = 3` or `eps = 1e-5` at the top of a file holds for that
-file.
+A line such as `eps = 1e-5` at the top of a file holds for that file.
 
 ### Using other files
 
@@ -129,8 +133,7 @@ To use the position `i` in it, add a `for`, as in `sum{i} for i: i * x`.
 
 The indices of a function's result come from its body. A declared result such
 as `→ [m]` must list exactly those, and sets their order for the caller.
-Without one, they follow the order in which the function first names them,
-leaving out lengths such as `|i|`.
+Without one, they follow the order in which the function first names them.
 
 ## Listing entries
 
@@ -149,8 +152,8 @@ edge_score(patch[h w]) = patch *{h w} [h w:
 ]
 ```
 
-The number of items sets the length. So `quarter_turn` accepts only a `v` with
-`|d| = 2`, and calling it with vectors in space is an error.
+The number of items is the length. The last example multiplies by a list of 3 rows, so
+it accepts only a `patch` with 3 rows and 3 columns.
 
 An item can be any expression, including a tensor or a record. Items combine like
 the operands of `+`, so one of them must have every index of the others:
@@ -173,7 +176,7 @@ To take a tensor apart, select its entries, as in `x, y = p[d=0], p[d=1]`.
 | `x[h=row w=col]` | both at once, one entry per pair of positions |
 | `x{i → j}` | the same tensor with `i` called `j` |
 | `x{(h w) → e}` | `h` and `w` joined into one index, with `w` moving fastest |
-| `x{e → (h w)}` | the reverse. All but one of the lengths must be known |
+| `x{e → (h w<4)}` | the reverse. All but one of the new indices need a length |
 | `x{i j → j i}` | several renames at once, paired by their order. This one swaps two names |
 | `x{t[5:10] → s}` | the entries 5 to 9 along `t`, along a new index `s` |
 
@@ -182,23 +185,23 @@ another value there. It is an error if all the positions are known to be
 outside, or if the index is empty.
 
 A slice has fewer entries than `t`, so it needs a new name. Leave out an end to start
-at the first entry or stop after the last one, and count from the back with `|t|`:
+at the first entry or stop after the last one, and count from the back with `z.t`:
 
 ```tensy
-next_token(z[t word], text : [t]&word) = xent(z{t[:|t| - 1] → s}, text{t[1:] → s})
+next_token(z[t word], text : [t]&word) = xent(z{t[:z.t - 1] → s}, text{t[1:] → s})
 ```
 
-Both slices have `|t| - 1` entries, which the compiler checks. The ends are
-integers known when compiling, from 0 to `|t|`. A start that depends on data works
+Both slices need the same number of entries, which the compiler checks. The ends are
+integers known when compiling, from 0 to `z.t`. A start that depends on data works
 with a selection such as `for s < 3: x[t=start + s]`. A step does too, as in
-`for s < |t| // 2: x[t=2 * s]`.
+`for s < x.t // 2: x[t=2 * s]`.
 
 ```tensy
 diagonal(m[i j]) = for i: m[j=i]
 
 blur(x[p], k[u])
-    r   = |u| // 2
-    win = for p u: x[p=p + u - r] if 0 ≤ p + u - r < |p| else 0
+    r   = k.u // 2
+    win = for p < x.p, u < k.u: x[p=p + u - r] if 0 ≤ p + u - r < x.p else 0
     win *u k
 ```
 
@@ -212,17 +215,15 @@ select along any index. So is the result of arithmetic on a position, but
 lookup(table[word dim], text : [t]&word) = table[word=text]
 ```
 
-An index can also occur only as `&i`. Then it is the one that the caller's positions
-belong to, with its name and length. Below, `votes(labels)` has the index `class`.
+An index can also occur only as `&i`. Then it has the name of the index that the
+caller's positions belong to. Below, the result of `votes` has the index `class`. Positions
+don't say how many there could be, so that number is a parameter.
 
 ```tensy
-count(x : [n]&i) → [i] = for i: sum{n} (x == i)
+count(x : [n]&i, most : int) → [i] = for i < most: sum{n} (x == i)
 
-votes(label : [n]&class) → [class] = count(label) / |n|
+votes(label : [n]&class, classes : int) → [class] = count(label, classes) / label.n
 ```
-
-Plain integers belong to no index. So if you pass those, `count` gets the length of
-`i` from the caller only if that has an `i` of its own.
 
 ## Functions
 
@@ -278,7 +279,7 @@ The names after `→` in a call rename the result. They follow the order of the
 declared result.
 
 ```tensy
-half(x[p ...]) → [q ...] = for q < |p| // 2: x[p=2 * q]
+half(x[p ...]) → [q ...] = for q < x.p // 2: x[p=2 * q]
 
 quarter(x[h w]) = half{w → w'}(half{h → h'}(x))
 ```
@@ -320,8 +321,9 @@ Write `gain[t=t - 1]` to read another one.
 
 ## Records
 
-A record groups tensors. Its fields' indices stay out of sight until you read
-the field, so records with different internal sizes combine freely.
+A record groups tensors. A type says which indices each field has, and gives a length
+only where it is always the same, as in `k : [r<2 c]float`. The indices of the fields stay
+out of sight until you read one, so records with different sizes combine freely.
 
 ```tensy
 type Layer
@@ -337,40 +339,29 @@ blend(a, p : Layer, q : Layer) = Layer(k=a * p.k + (1 - a) * q.k, b=a * p.b + (1
 
 An array of records is a record of arrays. Arithmetic, reductions, selections
 and `for` act on every field, and reading a field gives the same answer before
-or after. Each record that a function makes has its own lengths.
+or after.
 
-### Naming indices across resolutions
+## Naming indices across resolutions
 
-Use index names for the roles of axes and variable names for the stages of a
+Use index names for the roles of dimensions, and variable names for the stages of a
 model. In [UNETR](../examples/unetr.tensy), the transformer uses `tok` for tokens
-and `dim` for embedding features. Every decoder stage uses `p` for spatial
-positions and `c` for channels.
+and `dim` for their features. Every decoder stage uses `p` for places and `c` for
+channels, at every resolution.
 
 ```tensy
-type FeatureMap
-    data : [p c]float
-
 type UpW
-    wt : [r c c']float
+    wt : [r<2 c c']float
     k  : [u c c']float
 
-up(x : FeatureMap, skip : FeatureMap, w : UpW) → FeatureMap
-    fine = upconv(x.data, w.wt)
-    both = concat{→ join}(fine, skip.data{p c → p' c"})
-    next = conv{p' join u c'}(both, w.k{c → join})
-    FeatureMap(data=relu(next){p' c' → p c})
+up(x[p c], skip[p c], w : UpW) → [p c]
+    fine = upconv(x, w.wt)
+    relu(conv(concat{c' c → c}(fine, skip), w.k)){c' → c}
 ```
 
-The call `y3 = up(y4, skip3, w.u4)` tells you which skip the decoder
-uses. Each map has its own `p` and `c`, so `y4` can have 32 positions while
-`skip3` has 64. No function mentions a batch, since the network treats each
-example on its own. The loss runs it with `for b: unetr(x, w)`.
-
-Keep the renames where the tensors meet. Here `upconv` doubles the resolution,
-giving `fine` the indices `[p' c']`. Naming the skip's positions `p'` requires
-the two maps to have the same number of positions. Naming its channels `c"`
-keeps them separate from `c'` until `concat` joins them. The next stage gets
-a fresh map with the familiar names `p` and `c`.
+In the call `y3 = up(y4, skip3, w.u4)`, `y4` can have 32 places while `skip3` has 64. `up`
+doubles those of `x`, so `fine` and `skip` have the same number where they meet. No function
+mentions a batch, since the network treats each example on its own. The loss runs it
+with `for b: unetr(x, w)`.
 
 ## Gradients
 
@@ -422,14 +413,13 @@ lengths, such as `x[i=5]` when `i` has 3 entries, is reported when you compile.
 callers cannot see from the indices.
 
 ```text
-maxpool(x[p ...]) → [p' ...]float where |p'| = |p| // 2
-patchify(x[p c ...], w[r c m]) → [p' m ...]float where |p| = |p'| * |r|
-cholesky(m[i j ...]) → [i j ...]float where |i| = |j|
-up(x : [b]Level, skip : [b]Level, k : UpW) → [b]Level where |skip.p| = 2 * |x.p| and |k.k.c| = |skip.c| + |k.c'|
+maxpool(x[p ...]) → [p ...]float where out.p = x.p // 2
+patchify(x[p c ...], w[r c m]) → [p m ...]float where x.p = out.p * w.r
+cholesky(m[i j ...]) → [i j ...]float where m.i = m.j
 ```
 
-These are the lengths of indices that only the result has, lengths that have to
-match although their names differ, and what the assertions say. They include what
+`out` is the result. These are its lengths if they differ from those of the parameters,
+lengths that have to match although their names differ, and what the assertions say. They include what
 the functions inside need. After three requirements, it only counts the rest.
 Positions that could fall outside an index are not mentioned.
 
@@ -491,7 +481,7 @@ tensy run distances.tensy x='[[0, 0], [3, 0], [0, 4]]'
 
 An input is a number, a nested list, or a `.csv`, `.npy` or `.npz` file. Its
 shape sets the lengths of its indices. A parameter `n : int` can set others,
-as in `|k| = n`. `w=weights.npz` fills the fields of a record `w`, and an
+as in `for k < n:`. `w=weights.npz` fills the fields of a record `w`, and an
 `.npz` file without a name holds several inputs. `-o out.npz` before the files
 saves every result under its name, for NumPy or for the next run.
 
@@ -562,16 +552,16 @@ file      = (record | indices | function | constant)*
 record    = "type" NAME NEWLINE INDENT (NAME+ ":" type NEWLINE)+ DEDENT
 indices   = "index" NEWLINE INDENT (NAME+ [":" NAME] NEWLINE)+ DEDENT
 function  = NAME "(" [param ("," param)*] ")" ["→" type] ("=" values NEWLINE | body)
-constant  = length | assign
+constant  = assign
 param     = NAME [shape | ":" type]
 type      = shape [elem] | elem
-shape     = "[" (NAME | "(" NAME ")" | "...")* "]"
+shape     = "[" (NAME ["<" size] | "(" NAME ")" | "...")* "]"
+size      = NUMBER | NAME ("." NAME)*          # 3, n or w.k.r
 elem      = "float" | "int" | "bool" | "&" NAME | path
 path      = [NAME "."] NAME                    # muon.adam is the adam of another file
 
 body      = NEWLINE INDENT statement* values NEWLINE DEDENT
-statement = "assert" expr NEWLINE | length | assign
-length    = "|" NAME "|" "=" expr NEWLINE
+statement = "assert" expr NEWLINE | assign
 assign    = NAME ("," NAME)* "=" values NEWLINE
 values    = expr ("," expr)*
 
@@ -582,17 +572,17 @@ contract  = "*" NAME | "*{" NAME+ "}"          # a space before, none after the 
 unary     = "-" unary | REDUCTION "{" NAME+ "}" product | postfix ["^" unary]
 postfix   = primary ("." NAME | "[" (NAME "=" expr)+ "]" | "{" (names | slice)+ "→" names+ "}")*
 slice     = NAME "[" [expr] ":" [expr] "]"
-primary   = NUMBER | NAME | "|" NAME "|" | "(" values ")" | array | call | loop
+primary   = NUMBER | NAME | "(" values ")" | array | call | loop
 array     = "[" NAME+ ":" items "]"
 items     = item ("," item)* [","]
 item      = expr | "[" items "]"               # as many levels of brackets as there are names
 call      = path ["{" names* ["→" names*] "}"] "(" [arg ("," arg)*] ")"
           | ("grad" | "value_and_grad") "{" NAME "}" "(" path ")" "(" [arg ("," arg)*] ")"
 arg       = [NAME "="] expr                    # names are for the fields of a record
-names     = NAME | "(" NAME+ ")"
-loop      = "for" bounds ":" (expr | body)
+names     = NAME | "(" (NAME ["<" size])+ ")"
+loop      = "for" bound ("," bound)* ":" (expr | body)
           | ("fold" | "scan") NAME ["<" sum] "with" NAME "=" expr ("," NAME "=" expr)* ":" (expr | body)
-bounds    = NAME+ ["<" sum ["," bounds]]       # the length belongs to the name in front
+bound     = NAME+ | NAME "<" sum
 ```
 
 A name starts with a letter and can end in primes, as in `p'`. Comments start

@@ -29,11 +29,7 @@ mean_square(pred[b o], y[b]) = mean{b o} (pred - y)^2
 batch_norm(x[b c h w])    = znorm{(b h w)}(x, 1e-5)
 layer_norm(x[b c h w])    = znorm{(c h w)}(x, 1e-5)
 instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
-
-group_norm(x[b c h w])
-    |g| = 32
-    y   = znorm{(k h w)}(x{c → (g k)}, 1e-5)
-    y{(g k) → c}
+group_norm(x[b c h w])    = znorm{(k h w)}(x{c → (g<32 k)}, 1e-5){(g k) → c}
 
 # Causal multi-head attention. The declared result fixes the order for the caller.
 attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
@@ -41,8 +37,8 @@ attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     q    = z[j=0]
     k    = z[j=1]{t → t'}
     v    = z[j=2]{t → t'}
-    mask = for t t': t' ≤ t
-    a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)
+    mask = for t < x.t, t' < x.t: t' ≤ t
+    a    = softmax{t'}(q *d k / sqrt(q.d) if mask else -inf)
     a *t' v *{head d} out
 
 # Attend over time, then over space. attn averages over the indices that only the keys and values have.
@@ -64,8 +60,8 @@ clipped_grad(w[d], x[b d], y[b]) → [d]
 
 # Every edge e carries a message from node src[e] to node dst[e].
 neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
-    total = for v: sum{e} x[v=src] * (dst == v)
-    count = for v: sum{e} (dst == v)
+    total = for v < x.v: sum{e} x[v=src] * (dst == v)
+    count = for v < x.v: sum{e} (dst == v)
     total / (count if count > 0 else 1)
 
 # The distance between every pair of points.
@@ -75,9 +71,9 @@ distances(x[i d])
 
 # A convolution from its definition. It compiles to a single XLA convolution.
 conv2d(x[h w c], kernel[kh kw c c']) → [h' w' c']
-    |h'| = |h| - |kh| + 1
-    |w'| = |w| - |kw| + 1
-    (for h' w' kh kw: x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel
+    rows = x.h - kernel.kh + 1
+    cols = x.w - kernel.kw + 1
+    for h' < rows, w' < cols: sum{kh kw c} for kh kw: x[h=h' + kh, w=w' + kw] * kernel
 
 # Shortest distance between all towns. road is 0 from a town to itself and inf where there is no road.
 shortest(road[i j]) → [i j]
@@ -92,16 +88,15 @@ lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank h
 
 # Rotary position embeddings. Each pair of features turns by an angle that grows with t.
 rope(x[t d ...]) → [t d ...]
-    |p|   = 2
-    pairs = x{d → (k p)}
-    angle = for t k: t / 10000^(k / |k|)
+    pairs = x{d → (k p<2)}
+    angle = for t < x.t, k < pairs.k: t / 10000^(k / pairs.k)
     turn  = [p p': [cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
     (pairs *p turn){(k p') → d}
 
 # CLIP: image b belongs to text b.
 clip_loss(image[b d], text[b d], scale)
     z    = scale * image *d text{b → b'}
-    pair = for b b': b == b'
+    pair = for b < z.b, b' < z.b': b == b'
     -mean{b} sum{b'} pair * (logsoftmax{b'}(z) + logsoftmax{b}(z)) / 2
 
 # Learning to learn: how well w does on each task after five steps of training.

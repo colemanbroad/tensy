@@ -6,30 +6,27 @@
 # sees one example, and only the loss has a batch.
 
 index
-    b          : Batch     # example in the batch
-    p          : Position  # place in the signal or in a feature map
-    tok        : Position  # token
-    ch         : Channel   # channel of the signal
-    dim        : Channel   # feature of a token
-    c c2 c3 c4 : Channel   # feature of a map
-    join       : Channel   # feature of two maps side by side
-    d          : Channel   # feature inside one head
-    f          : Channel   # hidden unit of the MLP
-    h          : Head      # attention head
-    l          : Layer     # transformer block
-    patch      : Offset    # place in a patch
-    u          : Offset    # place in the kernel
-    k          : Class     # output class
-
-|j|     = 3   # query, key and value
-|patch| = 16  # patch size
-|r|     = 2   # each step up doubles the resolution
+    b     : Batch     # example in the batch
+    p     : Position  # place in the signal or in a feature map
+    tok   : Position  # token
+    ch    : Channel   # channel of the signal
+    dim   : Channel   # feature of a token
+    c     : Channel   # feature of a map
+    d     : Channel   # feature inside one head
+    f     : Channel   # hidden unit of the MLP
+    h     : Head      # attention head
+    l     : Layer     # transformer block
+    patch : Offset    # place in a patch
+    u     : Offset    # place in the kernel
+    r     : Offset    # place in a step up, which doubles the resolution
+    j                 # query, key and value
+    k     : Class     # output class
 
 # ---- weights ----
 
 type VitBlockW
     ga sa gb sb : [dim]float
-    w           : [j dim h d]float
+    w           : [j<3 dim h d]float
     u           : [h d dim]float
     bu          : [dim]float
     wa          : [dim f]float
@@ -38,7 +35,7 @@ type VitBlockW
     bb          : [dim]float
 
 type VitW
-    we    : [patch ch dim]float
+    we    : [patch<16 ch dim]float
     be    : [dim]float
     pe    : [tok dim]float
     gf sf : [dim]float
@@ -54,19 +51,19 @@ type ResPW
     wp : [c c"]float
 
 type StepW
-    wt : [r c c']float
+    wt : [r<2 c c']float
     k  : ResW
 
 type UpW
-    wt : [r c c']float
+    wt : [r<2 c c']float
     k  : ResPW
 
 type Weights
     vt      : VitW
     e1      : ResPW
-    t2      : [r dim c2]float
-    t3      : [r dim c3]float
-    t4      : [r dim c4]float
+    t2      : [r<2 dim c]float
+    t3      : [r<2 dim c]float
+    t4      : [r<2 dim c]float
     s2a s2b : StepW
     s3      : StepW
     u5 u4   : UpW
@@ -96,48 +93,37 @@ res(x[p c], k : ResW) → [p c]float
     y = lrelu(znorm{p}(conv(x, k.wa), 1e-5), 0.01)
     lrelu(x + znorm{p}(conv(y, k.wb), 1e-5), 0.01)
 
-resp(x[p c], k : ResPW) → [p c"]float
+resp(x[p c], k : ResPW) → [p c]float
     y = lrelu(znorm{p}(conv(x, k.wa), 1e-5), 0.01)
     s = znorm{p}(x *c k.wp, 1e-5)
-    lrelu(s + znorm{p}(conv(y, k.wb), 1e-5), 0.01)
+    lrelu(s + znorm{p}(conv(y, k.wb), 1e-5), 0.01){c" → c}
 
-# Each resolution owns its spatial and channel lengths.
-type FeatureMap
-    data : [p c]float
+project(x[tok dim], wt[r dim c]) → [p c]float = upconv{→ p c}(x, wt)
 
-project(x[tok dim], wt[r dim c]) → FeatureMap
-    FeatureMap(data=upconv{→ p c}(x, wt))
+step(x[p c], w : StepW) → [p c]float = res(upconv(x, w.wt), w.k){c' → c}
 
-step(x : FeatureMap, w : StepW) → FeatureMap
-    fine = upconv(x.data, w.wt)
-    FeatureMap(data=res{→ p c}(fine, w.k))
+up(x[p c], skip[p c], w : UpW) → [p c]float
+    fine = upconv(x, w.wt)
+    resp(concat{c' c → c}(fine, skip), w.k)
 
-up(x : FeatureMap, skip : FeatureMap, w : UpW) → FeatureMap
-    fine = upconv(x.data, w.wt)
-    both = concat{→ join}(fine, skip.data{p c → p' c"})
-    FeatureMap(data=resp{→ p c}(both, w.k))
-
-unetr(x[p ch], w : Weights) → [p k]float
-    z      = vit_enc(x, w.vt)
-    last   = layernorm(z[l=|l| - 1], w.vt.gf, w.vt.sf, 1e-5)
-    bottom = FeatureMap(data=last{tok dim → p c})
+unetr(x[p c], w : Weights) → [p k]float
+    z    = vit_enc(x, w.vt)
+    last = layernorm(z[l=z.l - 1], w.vt.gf, w.vt.sf, 1e-5)
 
     # Project the transformer taps to 1/8 resolution.
-    tap2 = project(z[l=3], w.t2{c2 → c})
-    tap3 = project(z[l=6], w.t3{c3 → c})
-    tap4 = project(z[l=9], w.t4{c4 → c})
+    tap2 = project(z[l=3], w.t2)
+    tap3 = project(z[l=6], w.t3)
+    tap4 = project(z[l=9], w.t4)
 
-    # Build skips at full, half, quarter and eighth resolution.
-    skip1     = FeatureMap(data=resp{→ p c}(x, w.e1))
-    skip2_mid = step(tap2, w.s2a)
-    skip2     = step(skip2_mid, w.s2b)
-    skip3     = step(tap3, w.s3)
-    skip4     = tap4
+    # Build skips at full, half and quarter resolution. The fourth is tap4.
+    skip1 = resp(x, w.e1)
+    skip2 = step(step(tap2, w.s2a), w.s2b)
+    skip3 = step(tap3, w.s3)
 
-    y4 = up(bottom, skip4, w.u5)
+    y4 = up(last{tok dim → p c}, tap4, w.u5)
     y3 = up(y4, skip3, w.u4)
     y2 = up(y3, skip2, w.u3)
     y1 = up(y2, skip1, w.u2)
-    y1.data *c w.wo + w.bo
+    y1 *c w.wo + w.bo
 
-loss(w : Weights, x[b p ch], y[b p k]) = mse(for b: unetr(x, w), y)
+loss(w : Weights, x[b p c], y[b p k]) = mse(for b: unetr(x, w), y)

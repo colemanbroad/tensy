@@ -29,28 +29,27 @@ type Weights
 # Normalizes each clean patch with its sample variance, as in torch.var.
 normalize(patch[v ...])
     centered = patch - mean{v} patch
-    centered / sqrt((sum{v} centered^2) / (|v| - 1) + 1e-6)
+    centered / sqrt((sum{v} centered^2) / (patch.v - 1) + 1e-6)
 
 mae(w : Weights, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok, hidden : [b masked]&tok)
     # Only visible tokens enter the encoder.
     patches = vit3d.patchembed(view, w.enc.wp, w.enc.bp)
-    pos     = for gz gy gx: vit3d.sincos{→ dim}(gz, gy, gx)
-    tokens  = (patches + pos){(gz gy gx) → tok}
-    assert |seen| + |masked| == |tok|
+    tokens  = (patches + vit3d.positions(patches, patches.dim)){(gz gy gx) → tok}
+    assert visible.seen + hidden.masked == tokens.tok
     encoded = fold l with x = tokens[tok=visible]: vit3d.block(x, w.enc.bl[l=l])
     latent = layernorm(encoded, w.enc.gn, w.enc.bn, 1e-5)
 
     # Keep the shuffled order. Each token carries its original 3D position.
     projected = latent *dim w.proj + w.bias
-    decpos    = (for gz gy gx: vit3d.sincos{→ dim'}(gz, gy, gx)){(gz gy gx) → tok}
+    decpos    = vit3d.positions(patches, w.bias.dim'){(gz gy gx) dim → tok dim'}
     known     = projected + decpos[tok=visible]
     missing   = w.mask + decpos[tok=hidden]
     decoded = fold l' with x = concat{→ tok'}(known, missing):
         vit3d.block(x, w.blocks[l'=l'])
 
     # Predict and score only the hidden patches, in the same order.
-    tail   = decoded{tok'[|seen|:] → masked}
+    tail   = decoded{tok'[visible.seen:] → masked}
     pred   = layernorm(tail, w.gain, w.shift, 1e-5) *dim' w.head + w.out
-    grid   = clean{vz vy vx → (gz pz) (gy py) (gx px)}
+    grid   = clean{vz vy vx → (gz pz<w.enc.wp.pz) (gy py<w.enc.wp.py) (gx px<w.enc.wp.px)}
     target = grid{(gz gy gx) (ch pz py px) → tok v}
     mean{b masked v} (pred - normalize(target[tok=hidden]))^2

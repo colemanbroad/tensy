@@ -18,15 +18,12 @@ turn(x[a ...]) → [z ...] = x{a → z}
 pass(x[a ...]) → [a ...]
     y = x{a → c}
     y{c → a}
-turn2(x[a ...]) → [n ...] = x{a → (n r)}[r=0]
-|r| = 2
-half(x[a ...]) → [b ...] = x{a → (b r)}[r=0]
-|r| = 2
+turn2(x[a ...]) → [n ...] = x{a → (n r<2)}[r=0]
+half(x[a ...]) → [b ...] = x{a → (b r<2)}[r=0]
 inner(x[a ...]) = sum{c} x{a → c}
 plus(x[a ...]) → [a ...] = x + [c: 1, 2]{c → a}
 early(x[a ...]) → [a ...]
-    |b| = |a|
-    y = for b: 2 * b
+    y = for b < x.a: 2 * b
     y{b → a} * x
 total(x : Lev) = sum{n} x.data
 mix(x[a c ...], w[c d]) = x *c w
@@ -42,14 +39,14 @@ mix(x[a c ...], w[c d]) = x *c w
 		"f(x[b p], w[b q]) = mix{p b q}(x, w)":                "*c in mix",
 		"f(x[b p], w[p q]) = mix{b p q}(x, w)":                "",
 		"f(x[b p]) = for b: x * b":                            "b as a number",
-		"f(x[b p]) = x / |b|":                                 "|b|",
+		"f(x[b p]) = x / x.b":                                 "x.b",
 		"f(x[b p]) = x[b=0]":                                  "[b=…]",
 		"f(x[b p]) = x{(b p) → q}":                            "{(b p) → q}",
 		"f(x[b p])\n    fold b with s = 0:\n        s + x":    "fold b",
 		"f(x[b p]) = turn{b}(x)":                              "→ z",
 		"f(x[b p]) = pass{b}(x)":                              "",
 		"f(x[b p]) = inner{b}(x)":                             "sum{c} in inner",
-		"f(x[b p]) = early{b}(x)":                             "|a| in early, b as a number in early",
+		"f(x[b p]) = early{b}(x)":                             "x.a in early, b as a number in early",
 		"f(x[b p]) = x * [b: 1, 2]":                           "[b: …]",
 		"f(x[b p]) = x * k\nk = [b: 1, 2]":                    "k",
 		"f(x[b p]) = plus{b}(x)":                              "[c: …] in plus",
@@ -57,7 +54,7 @@ mix(x[a c ...], w[c d]) = x *c w
 		"f(x[b p], w : W) = x + w.shift":                      "with w.shift",
 		"f(x[a p]) = half{a}(x)":                              "by half",
 		"f(x[a p]) = turn2{a}(x){n → b}":                      "← n",
-		"f(x[a p]) = x{a → (b q)}\n|q| = 2":                   "{a → (b q)}",
+		"f(x[a p]) = x{a → (b q<2)}":                          "{a → (b q)}",
 		"f(x[b n]) = for b: total(Lev(data=x))":               "",
 		"f(x[b]) = total(Lev(data=x{b → n}))":                 "→ n",
 		"f(x[b p]) = grad{x}(sq)(x)\nsq(x[(i)]) = sum{i} x^2": "sum{i} in sq",

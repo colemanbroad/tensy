@@ -21,8 +21,6 @@ func show(e Expr) string {
 		return e.Text
 	case *Name:
 		return e.ID
-	case *Len:
-		return "|" + e.Index + "|"
 	case *Unary:
 		return "(" + e.Op + " " + show(e.X) + ")"
 	case *Binary:
@@ -100,7 +98,7 @@ func TestExpressions(t *testing.T) {
 		"grad{w}(f)(w, x)":                 "grad{w}(f)(w, x)",
 		"value_and_grad{w}(f)(w)":          "value_and_grad{w}(f)(w)",
 		"p.a.b[i=0]":                       "p.a.b[i=0]",
-		"|i| - 1":                          "(|i| - 1)",
+		"x.i - 1":                          "(x.i - 1)",
 		"a // b % c":                       "((a // b) % c)",
 		"[d: 1, -x] * 2":                   "([d[2]: 1, (- x)] * 2)",
 		"[i d: [1, 2], [3, 4],]":           "[i d[2×2]: 1, 2, 3, 4]",
@@ -116,59 +114,49 @@ func TestExpressions(t *testing.T) {
 	}
 }
 
-// A bound sets a length in front of the statement, as a line |i| = n would.
-func TestBounds(t *testing.T) {
-	for short, long := range map[string]string{
-		"f(x[p]) = max{r} for q < |p| // 2, r < 2: x[p=2 * q + r]\n":  "f(x[p])\n    |q| = |p| // 2\n    |r| = 2\n    max{r} for q r: x[p=2 * q + r]\n",
-		"f(x[p])\n    y = for p k < 3: x\n    y\n":                    "f(x[p])\n    |k| = 3\n    y = for p k: x\n    y\n",
-		"f(a) = fold s < 6 with x = 1: (x + a / x) / 2\n":             "f(a)\n    |s| = 6\n    fold s with x = 1:\n        (x + a / x) / 2\n",
-		"f(a)\n    for i < 2:\n        y = for j < 3: i\n        y\n": "f(a)\n    |i| = 2\n    for i:\n        |j| = 3\n        y = for j: i\n        y\n",
-		"k = for i < 3: i\n": "|i| = 3\nk = for i: i\n",
+// Only the last name of an item in a loop header can have a bound, and sizes stand behind indices in types and splits.
+func TestSizes(t *testing.T) {
+	for src, want := range map[string]string{
+		"f(x) = for p, q < x.p // 2, r < 2: x\n":         "p - q (x.p//2) r 2",
+		"f(x) = for p q, r < (1 if x.p < 3 else 2): x\n": "p - q - r (1 if (x.p < 3) else 2)",
+		"f(x[j<3 h c]) = x\n":                            "j 3 h - c -",
+		"f(x) → [j<x.p h] = x\n":                         "j x.p h -",
+		"f(x) = x{p → (q r<w.r)}\n":                      "q - r w.r",
 	} {
-		var texts [2]string
-		for i, src := range []string{short, long} {
-			f := Parse("a", src)
-			if len(f.Errors) > 0 {
-				t.Fatalf("%s: %s", src, f.Errors[0])
-			}
-			texts[i] = statements(f.Consts)
-			for _, fn := range f.Funcs {
-				texts[i] += body(fn.Body)
-			}
-			for _, tok := range f.Tokens {
-				if at, ok := f.Lengths[tok.Pos]; ok {
-					texts[i] += fmt.Sprintf(" %s has %q", tok.Text, string([]rune(strings.Split(src, "\n")[at.Line-1])[at.Col:at.End]))
-				}
+		f := Parse("a", src)
+		if len(f.Errors) > 0 {
+			t.Errorf("%s: %s", src, f.Errors[0])
+			continue
+		}
+		var got []string
+		add := func(name string, size Expr) {
+			if got = append(got, name, "-"); size != nil {
+				got[len(got)-1] = show(size)
 			}
 		}
-		if texts[0] != texts[1] {
-			t.Errorf("%s\n  gives %s\n  want  %s", short, texts[0], texts[1])
+		fn := f.Funcs[0]
+		slots := fn.Result
+		if len(fn.Params) > 0 && fn.Params[0].Type != nil {
+			slots = fn.Params[0].Type
 		}
-	}
-}
-
-func statements(all []Stmt) string {
-	out := ""
-	for _, st := range all {
-		switch st := st.(type) {
-		case *SetLen:
-			out += "|" + st.Index.ID + "| = " + show(st.Value) + "; "
-		case *Assign:
-			out += st.Targets[0].ID + " = "
-			if loop, ok := st.Value.(*For); ok {
-				out += fmt.Sprint(loop.Over) + body(loop.Body)
+		switch e := fn.Body.Result.(type) {
+		case *For:
+			for i, n := range e.Over {
+				add(n, e.Sizes[i])
 			}
-			out += "; "
+		case *Rename:
+			for i, n := range e.Items[0].New {
+				add(n, e.Items[0].Sizes[i])
+			}
+		default:
+			for _, s := range slots.Slots {
+				add(s.Name, s.Size)
+			}
+		}
+		if text := strings.ReplaceAll(strings.Join(got, " "), " // ", "//"); text != want {
+			t.Errorf("%s gives %s, want %s", src, text, want)
 		}
 	}
-	return out
-}
-
-func body(b *Block) string {
-	if loop, ok := b.Result.(*For); ok {
-		return statements(b.Stmts) + fmt.Sprint(loop.Over) + body(loop.Body)
-	}
-	return statements(b.Stmts) + show(b.Result)
 }
 
 // A letter speaks for its primes, and one tag can cover several letters.

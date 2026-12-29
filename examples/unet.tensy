@@ -4,13 +4,12 @@
 # (2x upsampling, skip connection, two convolutions) and a linear output.
 
 index
-    b    : Batch     # example in the batch
-    p    : Position  # place in the signal
-    c c0 : Channel   # feature
-    u    : Offset    # place in the kernel
-    k    : Class     # output class
-
-|r| = 2  # each step up doubles the resolution
+    b : Batch     # example in the batch
+    p : Position  # place in the signal
+    c : Channel   # feature
+    u : Offset    # place in the kernel
+    r : Offset    # place in a step up, which doubles the resolution
+    k : Class     # output class
 
 # ---- weights ----
 
@@ -21,7 +20,7 @@ type DConvW
     gb sb : [c"]float
 
 type UpW
-    wt : [r c c']float
+    wt : [r<2 c c']float
     bt : [c']float
     k  : DConvW
 
@@ -36,35 +35,25 @@ type Weights
 # Batch norm, then relu.
 bnrelu(x[b p c], g[c], sh[c]) = relu(g * znorm{(b p)}(x, 1e-5) + sh)
 
-dconv(x[b p c], w : DConvW) → [b p c"]float
+dconv(x[b p c], w : DConvW) → [b p c]float
     h = bnrelu(conv(x, w.wa), w.ga, w.sa)
-    bnrelu(conv(h, w.wb), w.gb, w.sb)
+    bnrelu(conv(h, w.wb), w.gb, w.sb){c" → c}
 
-# Each level has its own resolution p and channels c. A record hides both.
-type Level
-    data : [p c]float
-
-level(x[b p c0], w : DConvW) → [b]Level = Level(data=dconv{→ b p c}(x, w))
-
-down(x : [b]Level, k : DConvW) → [b]Level
-    level(maxpool(x.data), k)
-
-up(x : [b]Level, skip : [b]Level, k : UpW) → [b]Level
-    t    = upconv(x.data, k.wt) + k.bt
-    both = concat{→ c0}(skip.data{p c → p' c"}, t)
-    level(both, k.k)
+up(x[b p c], skip[b p c], k : UpW) → [b p c]float
+    t = upconv(x, k.wt) + k.bt
+    dconv(concat{c c' → c}(skip, t), k.k)
 
 unet(x[b p c], w : Weights) → [b p k]float
-    x1 = level(x, w.inc)
-    x2 = down(x1, w.d1)
-    x3 = down(x2, w.d2)
-    x4 = down(x3, w.d3)
-    x5 = down(x4, w.d4)
+    x1 = dconv(x, w.inc)
+    x2 = dconv(maxpool(x1), w.d1)
+    x3 = dconv(maxpool(x2), w.d2)
+    x4 = dconv(maxpool(x3), w.d3)
+    x5 = dconv(maxpool(x4), w.d4)
 
     y4 = up(x5, x4, w.u1)
     y3 = up(y4, x3, w.u2)
     y2 = up(y3, x2, w.u3)
     y1 = up(y2, x1, w.u4)
-    y1.data *c w.wo + w.bo
+    y1 *c w.wo + w.bo
 
 loss(w : Weights, x[b p c], y[b p k]) = mse(unet(x, w), y)

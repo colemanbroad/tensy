@@ -26,7 +26,7 @@ em(data[n d], mu[k d], variance[k d], weight[k], steps : int)
         count = sum{n} resp
         mu'   = resp *n data / count
         diff  = for n k: data - mu'
-        mu', resp *n diff^2 / count + 1e-6, count / |n|
+        mu', resp *n diff^2 / count + 1e-6, count / data.n
 
 # ---- full covariance ----
 
@@ -35,7 +35,7 @@ log_normal_full(x[d], mu[d], cov[d d'])
     l       = cholesky{d d'}(cov)
     y       = tril_solve(l, x - mu)
     log_det = 2 * sum{d} for d: log(l[d'=d])
-    -0.5 * (|d| * log(2 * pi) + log_det + sum{d} y^2)
+    -0.5 * (x.d * log(2 * pi) + log_det + sum{d} y^2)
 
 joint_full(data[n d], mu[k d], cov[k d d'], weight[k]) → [n k]
     for n k: log(weight) + log_normal_full(data, mu, cov)
@@ -49,5 +49,5 @@ em_full(data[n d], mu[k d], cov[k d d'], weight[k], steps : int)
         count = sum{n} resp
         mu'   = resp *n data / count
         diff  = for n k: data - mu'
-        ridge = for d d': 1e-6 if d == d' else 0
-        mu', (resp * diff) *n diff{d → d'} / count + ridge, count / |n|
+        ridge = for d < data.d, d' < data.d: 1e-6 if d == d' else 0
+        mu', (resp * diff) *n diff{d → d'} / count + ridge, count / data.n

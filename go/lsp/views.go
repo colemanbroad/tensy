@@ -49,30 +49,51 @@ func (f *folder) legend(text string, source func(string) string, files ...string
 	return "\n" + strings.TrimSpace(format.Source("index\n"+out, false))
 }
 
-// explain finds the tag and the comment of an index, which are in the index block or where the file sets its length.
+// explain finds the tag and the comment of an index in the index block.
 func (f *folder) explain(file, index string, source func(string) string) (tag, meaning string) {
 	x := f.letters[file][syntax.Letter(index)]
 	if x == nil {
-		x = f.own[file][index]
-	}
-	if x == nil {
 		return "", ""
 	}
-	code, comment, _ := strings.Cut(strings.Split(source(file), "\n")[x.Def.Line-1], "#")
-	if x == f.own[file][index] && !strings.HasPrefix(code, "|"+index+"|") {
-		return "", ""
-	}
+	_, comment, _ := strings.Cut(strings.Split(source(file), "\n")[x.Def.Line-1], "#")
 	return f.sites[x.Def].Type, strings.TrimSpace(comment)
 }
 
-// length is what the source says about the length of an index, where it gets one.
-func (f *folder) length(at syntax.Pos, source func(string) string) string {
+// bound is the n of `for i < n:` in a function, or "" if there is none or there are several.
+func (f *folder) bound(fn *syntax.Func, index string, source func(string) string) string {
+	found := map[string]bool{}
 	for _, file := range f.files {
-		if value, ok := file.Lengths[at]; ok && file.Path == at.File {
-			return string([]rune(strings.Split(source(at.File), "\n")[value.Line-1])[value.Col:value.End])
+		header, depth, from := -1, 0, syntax.Token{} // the depth of an open header, and the < of its item
+		for i, t := range file.Tokens {
+			if file.Path != fn.File || t.Line < fn.Line || t.Line > fn.Last {
+				continue
+			}
+			b1 := header == depth && (t.Text == "," || t.Text == ":" || t.Text == "with")
+			switch {
+			case t.Text == "for" || t.Text == "fold" || t.Text == "scan":
+				header, from = depth, syntax.Token{}
+			case b1 && from.Text != "":
+				line := []rune(strings.Split(source(fn.File), "\n")[from.Line-1])
+				if t.Line == from.Line {
+					found[strings.TrimSpace(string(line[from.End:t.Col]))] = true
+				}
+				from = syntax.Token{}
+			case t.Text == "<" && header == depth && from.Text == "" && file.Tokens[i-1].Text == index:
+				from = t
+			case strings.Contains("([{", t.Text) && t.Kind == "op":
+				depth++
+			case strings.Contains(")]}", t.Text) && t.Kind == "op":
+				depth--
+			}
+			if b1 && t.Text != "," {
+				header = -1
+			}
 		}
 	}
-	return ""
+	if len(found) != 1 {
+		return ""
+	}
+	return slices.Collect(maps.Keys(found))[0]
 }
 
 // hover describes a mention: its type here, where it comes from, what its indices mean and its comments.
@@ -127,18 +148,10 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		}
 		note = "Tag of " + strings.Join(tagged, ", ") + "."
 	case "index":
-		index := "index " + s.Name
-		if typ != "" {
-			index += " : " + typ
+		if code, comment = "index "+s.Name, ""; typ != "" {
+			code += " : " + typ
 		}
-		if value := f.length(s.Def, source); strings.HasPrefix(code, "|"+s.Name+"|") {
-			code = index + "\n" + code
-		} else if value != "" {
-			code, comment = index+"\n|"+s.Name+"| = "+value, ""
-		} else {
-			code, comment = index, ""
-			note = fmt.Sprintf("First used on line %d.", s.Def.Line)
-		}
+		note = fmt.Sprintf("First used on line %d.", s.Def.Line)
 		if f.letters[at.File][syntax.Letter(s.Name)] != nil {
 			_, meaning = f.explain(at.File, s.Name, source)
 			note = ""
@@ -149,6 +162,9 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 					note = "Index of `" + p.ID + " : " + p.Type.String() + "`."
 					break
 				}
+			}
+			if bound := f.bound(fn, s.Name, source); bound != "" {
+				code += "\n" + s.Name + " < " + bound
 			}
 		}
 	default:
@@ -461,6 +477,9 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 				e, _ = lookup(f.known[of(e.typ)], p)
 			}
 			names(0, of(e.typ), "field")
+			for _, n := range indexNames(strings.TrimSuffix(e.typ, record(e.typ))) {
+				add(1, entry{n, "index", ""}, "length")
+			}
 			if file := homes.File(path, m); !ok && e.name == "" && file != nil {
 				for key, s := range f.globals {
 					if s.Def.File == file.Path && s.Name != "main" {
@@ -480,7 +499,7 @@ func (f *folder) complete(path string, lines []string, line, col int) []object {
 			open = open[:len(open)-1]
 		}
 	}
-	index := strings.HasSuffix(before, " *") || strings.HasSuffix(before, "|") || strings.HasSuffix(before, "&")
+	index := strings.HasSuffix(before, " *") || strings.HasSuffix(before, "&")
 	if n := len(open); n > 0 && !index {
 		inside := before[open[n-1]:]
 		index = inside[0] == '{' || inside[0] == '[' && !strings.HasSuffix(strings.TrimRight(inside, " "), "=")

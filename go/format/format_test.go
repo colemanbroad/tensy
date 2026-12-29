@@ -22,16 +22,16 @@ type W
     bias : [j]float   # one per output
 
 
-f(x[i], p : W) -> [j]
+f(x[i], p : W) -> [j <3]
     y = x *i p.k   # apply
     long = y + p.bias # shift
     # why
-    z = 1 if |i| >= 2 and |i| != 3 else g(a=1,
+    z = 1 if x.i >= 2 and x.i != 3 else g(a=1,
         bb=2)
     x == y
 g(x) = x
-h(x) = x
-loops(x) = for  i<r :x + sum{j} (for j< |i|  , k <3 : [d:x, 1])
+h(x) = x{i → (j k <  2 )}
+loops(x) = for  i<r :x + sum{j} (for j< x.i  , k <3 : [d:x, 1])
     y = fold s <  6 with x = (for i :0), y=1 :
         x if s < 3 else y
 turn(a)
@@ -53,16 +53,16 @@ type W
     k    : [i j]float  # weight
     bias : [j]float    # one per output
 
-f(x[i], p : W) → [j]
+f(x[i], p : W) → [j<3]
     y    = x *i p.k    # apply
     long = y + p.bias  # shift
     # why
-    z = 1 if |i| ≥ 2 and |i| ≠ 3 else g(a=1,
+    z = 1 if x.i ≥ 2 and x.i ≠ 3 else g(a=1,
         bb=2)
     x == y
 g(x) = x
-h(x) = x
-loops(x) = for  i < r: x + sum{j} (for j < |i|  , k < 3: [d:x, 1])
+h(x) = x{i → (j k<2)}
+loops(x) = for  i < r: x + sum{j} (for j < x.i  , k < 3: [d:x, 1])
     y = fold s < 6 with x = (for i: 0), y=1:
         x if s < 3 else y
 turn(a)

@@ -78,11 +78,11 @@ FILMS = dict(spiral="spiral", flow="flow", motion="motion", elasticity="beam", m
 GALLERY = dict(flow="flow", motion="motion", elements="beam", mandelbrot="mandel")  # films on the first page, below the spirals
 # One line of the README for each page of a group
 LINES = {
-    "attention": "a    = softmax{t'}(q *d k / sqrt(|d|) if mask else -inf)",
+    "attention": "a    = softmax{t'}(q *d k / sqrt(q.d) if mask else -inf)",
     "norms": "layer_norm(x[b c h w])    = znorm{(c h w)}(x, 1e-5)",
     "per-example": "g    = for b: grad{w}(sq_err)(w, x, y)",
-    "graphs": "total = for v: sum{e} x[v=src] * (dst == v)",
-    "convolution": "(for h' w' kh kw: x[h=h' + kh, w=w' + kw]) *{kh kw c} kernel",
+    "graphs": "total = for v < x.v: sum{e} x[v=src] * (dst == v)",
+    "convolution": "for h' < rows, w' < cols: sum{kh kw c} for kh kw: x[h=h' + kh, w=w' + kw] * kernel",
     "paths": "min{mid} for i j mid: first + rest",
     "small": "attention(x, qkv + down *rank up, out)",
 }

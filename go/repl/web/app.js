@@ -7,17 +7,17 @@
       id: 'wave2d',
       label: '2D Wave Interference',
       fn: 'wave_field',
-      dims: 'y=64 x=64',
-      statics: '',
+      dims: '',
+      statics: 'n=64',
       dtype: 'f32',
       gradWrt: '',
       inputPreset: '',
       cmap: 'rdbu',
       scale: 'sym',
       code: `# 2D standing wave interference with a radial envelope
-wave_field(freq) → [y x]
-    yn  = for y: 2 * y / (|y| - 1) - 1
-    xn  = for x: 2 * x / (|x| - 1) - 1
+wave_field(freq, n : int) → [y x]
+    yn  = for y < n: 2 * y / (n - 1) - 1
+    xn  = for x < n: 2 * x / (n - 1) - 1
     r1  = for y x: sqrt((xn + 0.35)^2 + (yn + 0.2)^2)
     r2  = for y x: sqrt((xn - 0.35)^2 + (yn - 0.25)^2)
     env = for y x: exp(-1.6 * (xn^2 + yn^2))
@@ -74,7 +74,7 @@ main() = distances(triangle())
       code: `# Multi-head causal self-attention weights.
 # Move the b and h sliders to inspect attention maps.
 causal_attn(q[b h pos c], k[b h pos' c]) → [b h pos pos']
-    sc = q *c k / sqrt(|c|)
+    sc = q *c k / sqrt(q.c)
     softmax{pos'}(for pos pos': sc if pos' ≤ pos else -inf)
 `,
     },

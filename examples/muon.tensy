@@ -28,7 +28,7 @@ orthogonal(g[i o ...]) → [i o ...]
 # Direction of the next step for the gradient g, and the new momentum.
 muon(g[i o ...], m[i o ...])
     m'   = 0.95 * m + 0.05 * g
-    tall = sqrt(|o| / |i| if |o| > |i| else 1)
+    tall = sqrt(g.o / g.i if g.o > g.i else 1)
     tall * orthogonal(0.95 * m' + 0.05 * g), m'
 
 # NorMuon gives all neurons steps of about the same size. x is what muon returned,
@@ -47,8 +47,7 @@ adam(g, m, v)
 # The loss before every step. Adam trains the whole network, except that Muon (rule 1)
 # or NorMuon (rule 2) moves its largest matrix. lr is the learning rate of that matrix.
 race(p : spiral.Net, x[c n d], rule, lr) → [step]
-    |step| = 1000
-    before, q, m, v, k, u = scan step with before = 0, q = p, m = 0, v = 0, k = 0 * p.wb, u = 0 * p.bb:
+    before, q, m, v, k, u = scan step < 1000 with before = 0, q = p, m = 0, v = 0, k = 0 * p.wb, u = 0 * p.bb:
         now, g    = value_and_grad{p}(spiral.loss)(q, x)
         a, m', v' = adam(g, m, v)
         b, k'     = muon{h h'}(g.wb, k)
@@ -65,10 +64,8 @@ race(p : spiral.Net, x[c n d], rule, lr) → [step]
     before
 
 main()
-    |rule| = 3
-    |r|    = 6
-    lr     = for r: 10^(r / 2 - 2.5)
-    curves = for rule r: race(spiral.start(), spiral.spirals(), rule, lr)
+    lr     = for r < 6: 10^(r / 2 - 2.5)
+    curves = for rule < 3, r: race(spiral.start(), spiral.spirals(), rule, lr)
     # Steps with a loss above 0.01 for Adam, Muon and NorMuon, one row per learning rate.
     steps     = for r rule: sum{step} (curves > 0.01)
     adam_loss = curves[rule=0 r=1]

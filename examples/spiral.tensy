@@ -45,22 +45,20 @@ noise(seed[...])
 
 # Weights to start from.
 start() → Net
-    |h|  = 32
-    |h'| = 32
+    n = 32
     Net(
-        wa = for d < 2, h: 3 * noise(d + 2 * h),
-        ba = for h: 2 * noise(h + 100),
-        wb = for h h': noise(h + 32 * h' + 200) / 4,
-        bb = for h': noise(h' + 2000) / 4,
-        wc = for h': noise(h' + 3000) / 4
+        wa = for d < 2, h < n: 3 * noise(d + 2 * h),
+        ba = for h < n: 2 * noise(h + 100),
+        wb = for h < n, h' < n: noise(h + n * h' + 200) / 4,
+        bb = for h' < n: noise(h' + 2000) / 4,
+        wc = for h' < n: noise(h' + 3000) / 4
     )
 
 # What each network makes of the plane. A spot is orange or blue where the network
 # is sure, and brighter at the points that it learns from.
 regions(p : [frame]Net, x[c n d]) → [frame row col rgb]
-    |row|    = 72
-    |col|    = 72
-    grid     = for row col: [d: 2 * col / |col| - 1, 1 - 2 * row / |row|]
+    size     = 72
+    grid     = for row < size, col < size: [d: 2 * col / size - 1, 1 - 2 * row / size]
     second   = 1 / (1 + exp(-for frame row col: net(grid, p)))
     sure     = [c: 1 - second, second]
     distance = min{n} for row col c n: sum{d} (grid - x)^2
@@ -69,10 +67,9 @@ regions(p : [frame]Net, x[c n d]) → [frame row col rgb]
     max{c} for frame row col rgb c: color * light
 
 main()
-    |frame|  = 100
     x        = spirals()
     nets     = train(start(), x)
     accuracy = mean{c n} for c: (net(x, nets[step=999]) > 0) == (c == 1)
     # The first steps change the most, so they get more of the film.
-    map      = regions(for frame: nets[step=frame * frame // 10], x)
+    map      = regions(for frame < 100: nets[step=frame * frame // 10], x)
     accuracy, map

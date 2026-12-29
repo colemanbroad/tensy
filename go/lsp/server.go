@@ -278,7 +278,7 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 			"definitionProvider": true, "referencesProvider": true, "documentHighlightProvider": true, "documentSymbolProvider": true,
 			"documentFormattingProvider": true,
 			"renameProvider":             object{"prepareProvider": true},
-			"completionProvider":         object{"triggerCharacters": []string{".", "{", "[", ":", "*", "|", "/"}},
+			"completionProvider":         object{"triggerCharacters": []string{".", "{", "[", ":", "*", "/"}},
 		}}, nil
 	}
 	f, line, col := s.folders[dir], m.Params.Position.Line, m.Params.Position.Character

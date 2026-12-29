@@ -123,7 +123,7 @@ func Lex(path, src string) (tokens, comments []Token, err *Error) {
 				add("op", i+1, spellings[string(c)])
 			case i+1 < len(row) && slices.Contains(pairs, string(row[i:i+2])):
 				add("op", i+2, string(row[i:i+2]))
-			case strings.ContainsRune("()[]{},:.|&+-*/^%<>=", c):
+			case strings.ContainsRune("()[]{},:.&+-*/^%<>=", c):
 				if strings.ContainsRune("([{", c) {
 					depth++
 				} else if strings.ContainsRune(")]}", c) {

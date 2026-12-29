@@ -51,17 +51,6 @@ func (s *scope) used(at syntax.Pos, text string, axes ...string) {
 	}
 }
 
-// source writes a field as in w.d1.wa. Before the first name, there can be any expression.
-func source(e syntax.Expr) string {
-	switch e := e.(type) {
-	case *syntax.Name:
-		return e.ID
-	case *syntax.Field:
-		return source(e.X) + "." + e.Name
-	}
-	return "…"
-}
-
 // rename follows an index to its new name. In the checked function, a reader sees both names.
 func (s *scope) rename(at syntax.Pos, old, new string) {
 	if s.trail == nil || plain(old) == plain(new) {

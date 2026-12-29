@@ -23,12 +23,11 @@ index
 # 0 if there is nothing to score.
 ratio(x, y) = x / y if y > 0 else 0
 
-# Adds up x where object t meets segment s. With x = 1 this counts their shared
-# voxels, and x = 0 leaves out a voxel. Compiles to one scatter over p.
-overlap(truth : [(p)]&t, pred : [(p)]&s, x[(p)]) → [t s]
-    |q|  = |t| * |s|
-    pair = truth * |s| + pred
-    (for q: sum{p} x * (pair == q)){q → (t s)}
+# Adds up x where object t meets segment s, for ids below nt and ns. With x = 1 this counts
+# their shared voxels, and x = 0 leaves out a voxel. Compiles to one scatter over p.
+overlap(truth : [(p)]&t, pred : [(p)]&s, x[(p)], nt : int, ns : int) → [t s]
+    pair = truth * ns + pred
+    (for q < nt * ns: sum{p} x * (pair == q)){q → (t s<ns)}
 
 # ---- objects ----
 
@@ -83,7 +82,7 @@ type Classes
 
 # Mean IoU and Dice of the classes that occur, and the share of correct voxels.
 semantic(n : [t s]int) → Classes
-    assert |t| == |s|
+    assert n.t == n.s
     real  = sum{s} n
     found = sum{t} n
     hit   = for t: n[s=t]
@@ -102,7 +101,7 @@ type Tracing
 # Expected run length (Januszewski et al.): how far you get along a neuron, on
 # average, before an error. An edge counts if both of its nodes are in one segment that
 # belongs to no other neuron. Neurons with up to `spare` nodes in a segment don't merge it.
-# n = overlap(neuron, seg, for v: 1) counts nodes. voi(n) and errors(n, spare) score those too.
+# n = overlap(neuron, seg, for v < seg.v: 1, nt, ns) counts nodes. voi(n) and errors(n, spare) score those too.
 erl(n : [t s]int, neuron : [v]&t, seg : [v]&s, place[v k], a : [e]&v, b : [e]&v, spare) → Tracing
     inside  = n > spare
     shared  = (sum{t} inside) > 1
@@ -113,8 +112,8 @@ erl(n : [t s]int, neuron : [v]&t, seg : [v]&s, place[v k], a : [e]&v, b : [e]&v,
     there   = seg[v=b]
     owner   = neuron[v=a]
     good    = here == there and here > 0 and not wrong[t=owner s=here]
-    run     = overlap(owner, here, length * good)
-    full    = for t: sum{e} length * (owner == t)
+    run     = overlap(owner, here, length * good, n.t, n.s)
+    full    = for t < n.t: sum{e} length * (owner == t)
     squares = sum{t s} run^2
     Tracing(
         erl     = ratio(squares, sum{e} length),
@@ -126,11 +125,8 @@ erl(n : [t s]int, neuron : [v]&t, seg : [v]&s, place[v k], a : [e]&v, b : [e]&v,
 # ---- four neurites with three mistakes ----
 
 main()
-    |h|   = 40
-    |w|   = 60
-    |m|   = 12
-    line  = for i < 4, w: 10 * i + 5 + 2 * sin(w / 6)
-    dist  = for i h w: abs(h - line)
+    line  = for i < 4, w < 60: 10 * i + 5 + 2 * sin(w / 6)
+    dist  = for i, h < 40, w: abs(h - line)
     id    = 1 + argmin{i} dist
     truth = id if min{i} dist < 4 else 0
     thin  = id if min{i} dist < 2 else 0
@@ -139,18 +135,16 @@ main()
     pred  = for h w: [c: thin, cut, fused]
 
     # Trace each neurite with a node in every fifth column.
-    neuron = (for i m: i + 1){(i m) → v}
-    place  = (for i m: [k: line[w=5 * m], 5 * m]){(i m) → v}
-    a      = (for i r < |m| - 1: i * |m| + r){(i r) → e}
+    neuron = (for i < 4, m < 12: i + 1){(i m) → v}
+    place  = (for i, m < 12: [k: line[w=5 * m], 5 * m]){(i m) → v}
+    a      = (for i < 4, r < 11: 12 * i + r){(i r) → e}
     seg    = for v: pred[h=round(place[k=0]) w=round(place[k=1])]
 
-    |t|          = 5
-    |s|          = 6
-    n            = for c: overlap(truth, pred, for h w: 1)
+    n            = for c: overlap(truth, pred, for h < 40, w < 60: 1, 5, 6)
     wrong        = for c: errors(n, 0)
     split, merge = for c: voi(n)
     rand         = for c: rand_error(n)
     match        = for c: pq(n)
-    trace        = for c: erl(overlap(neuron, seg, for v: 1), neuron, seg, place, a, a + 1, 0)
+    trace        = for c: erl(overlap(neuron, seg, for v < seg.v: 1, 5, 6), neuron, seg, place, a, a + 1, 0)
     picture      = (for h c w: pred){(c w) → x}
     picture, wrong, split, merge, rand, match, trace

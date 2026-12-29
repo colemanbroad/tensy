@@ -49,11 +49,6 @@ type (
 		Pos
 		ID string
 	}
-	// Len is |i|.
-	Len struct {
-		Pos
-		Index string
-	}
 	Unary struct {
 		Pos
 		Op string
@@ -103,17 +98,19 @@ type (
 		Over []string
 		X    Expr
 	}
-	// For is `for i j: body`.
+	// For is `for i j < 3: body`.
 	For struct {
 		Pos
-		Over []string
-		Body *Block
+		Over  []string
+		Sizes []Expr // a bound such as 3, or nil
+		Body  *Block
 	}
-	// Loop is `fold i with x = a: body` or `scan i with x = a: body`.
+	// Loop is `fold i < 3 with x = a: body` or `scan i with x = a: body`.
 	Loop struct {
 		Pos
 		Scan bool
 		Over string
+		Size Expr // or nil
 		Vars []Name
 		Init []Expr
 		Body *Block
@@ -129,7 +126,7 @@ type (
 		Index string
 		X     Expr
 	}
-	// Rename is x{old → new}, x{(f g) → e}, x{e → (f g)} or x{p[5:10] → q}.
+	// Rename is x{old → new}, x{(f g) → e}, x{e → (f g<4)} or x{p[5:10] → q}.
 	Rename struct {
 		Pos
 		X     Expr
@@ -138,9 +135,11 @@ type (
 	Swap struct {
 		Pos
 		Old, New []string
+		Sizes    []Expr // of the new indices, or nil
 		Slice    bool
 		From, To Expr // of a slice, or nil
 	}
+	// Field is x.f for a field of a record, or x.i for the length of an index.
 	Field struct {
 		Pos
 		X    Expr
@@ -159,22 +158,17 @@ type (
 		Targets []Name
 		Value   Expr
 	}
-	// SetLen is |i| = n. A bound such as `for i < n:` puts one before its statement.
-	SetLen struct {
-		Pos
-		Index Name
-		Value Expr
-	}
 	Assert struct {
 		Pos
 		Cond Expr
 	}
 )
 
-// Slot is one index of a type. Many marks (i), which also accepts several indices.
+// Slot is one index of a type. Many marks (i), which also accepts several indices, and Size is the 3 of j<3.
 type Slot struct {
 	Name string
 	Many bool
+	Size Expr
 }
 
 type Type struct {
@@ -191,9 +185,12 @@ func (t *Type) String() string {
 	if t.Shaped {
 		var in []string
 		for _, s := range t.Slots {
-			if s.Many {
+			switch {
+			case s.Many:
 				in = append(in, "("+s.Name+")")
-			} else {
+			case s.Size != nil:
+				in = append(in, s.Name+"<"+Source(s.Size))
+			default:
 				in = append(in, s.Name)
 			}
 		}
@@ -203,6 +200,58 @@ func (t *Type) String() string {
 		out = "[" + strings.Join(in, " ") + "]"
 	}
 	return out + t.Elem
+}
+
+// Source writes a number, a name or a field as in w.d1.wa. Other expressions become "…".
+func Source(e Expr) string {
+	switch e := e.(type) {
+	case *Num:
+		return e.Text
+	case *Name:
+		return e.ID
+	case *Field:
+		return Source(e.X) + "." + e.Name
+	}
+	return "…"
+}
+
+// Parts lists the expressions inside another one. The bodies of `for` and loops are blocks, so they are not among them.
+func Parts(e Expr) (out []Expr) {
+	switch e := e.(type) {
+	case *Unary:
+		out = []Expr{e.X}
+	case *Binary:
+		out = []Expr{e.L, e.R}
+	case *Contract:
+		out = []Expr{e.L, e.R}
+	case *If:
+		out = []Expr{e.Then, e.Cond, e.Else}
+	case *Tuple:
+		out = e.Items
+	case *Array:
+		out = e.Items
+	case *Call:
+		out = e.Args
+	case *Reduce:
+		out = []Expr{e.X}
+	case *For:
+		out = e.Sizes
+	case *Loop:
+		out = append([]Expr{e.Size}, e.Init...)
+	case *Gather:
+		out = []Expr{e.X}
+		for _, it := range e.Items {
+			out = append(out, it.X)
+		}
+	case *Rename:
+		out = []Expr{e.X}
+		for _, it := range e.Items {
+			out = append(append(out, it.Sizes...), it.From, it.To)
+		}
+	case *Field:
+		out = []Expr{e.X}
+	}
+	return slices.DeleteFunc(slices.Clone(out), func(x Expr) bool { return x == nil })
 }
 
 type Param struct {
@@ -236,9 +285,8 @@ type File struct {
 	Extra   bool // nobody named it, but another file uses it
 	Indices []Index
 	Tokens  []Token
-	Outside []Name      // the functions and types of other files, such as muon.adam
-	Consts  []Stmt      // Assign and SetLen, in order
-	Lengths map[Pos]Pos // where an index gets its length, and the text of the length
+	Outside []Name // the functions and types of other files, such as muon.adam
+	Consts  []Stmt // in order
 	Funcs   []*Func
 	Records []*Record
 	Errors  []*Error

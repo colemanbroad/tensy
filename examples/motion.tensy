@@ -35,18 +35,15 @@ throw(v[d]) → [d]
 miss(v[d], target[d]) = sum{d} (throw(v) - target)^2
 
 aim(target[d]) → [d]
-    fold step < 200 with v = (for d: 5.0): v - 0.1 * grad{v}(miss)(v, target)
+    fold step < 200 with v = (for d < 2: 5.0): v - 0.1 * grad{v}(miss)(v, target)
 
 # A film of the masses in red, green and blue. Each leaves a trail that fades.
 comets(path[t i d]) → [frame row col rgb]
-    |frame|  = |t| // 5
-    |frame'| = |frame|
-    |row|    = 36
-    |col|    = 80
-    pixel    = for row col: [d: col - 39.5, 17.5 - row] / 34.5
-    x        = for frame: path{i → rgb}[t=5 * frame]
-    spot     = for frame row col rgb: exp(-1000 * sum{d} (pixel - x)^2)
-    age      = for frame frame': (frame - frame') % |frame|
+    frames = path.t // 5
+    pixel  = for row < 36, col < 80: [d: col - 39.5, 17.5 - row] / 34.5
+    x      = for frame < frames: path{i → rgb}[t=5 * frame]
+    spot   = for frame row col rgb: exp(-1000 * sum{d} (pixel - x)^2)
+    age    = for frame < frames, frame' < frames: (frame - frame') % frames
     max{frame'} for frame row col rgb frame': spot{frame → frame'} * 0.95^age
 
 # Moore's figure-eight orbit, with the starting point and the period that Simó computed.

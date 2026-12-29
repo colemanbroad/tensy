@@ -417,7 +417,7 @@ func (s *scope) scatter(at syntax.Pos, op string, fs []*Val, over []string, dt s
 }
 
 // convolve finds a weighted sum over sliding windows, such as
-// sum{u c} (0 ≤ p + u - r < |p|) * w * x[p = p + u - r]. The factors that
+// sum{u c} (0 ≤ p + u - r < x.p) * w * x[p = p + u - r]. The factors that
 // depend on p form a signal, however they are written, and the others a kernel.
 func (s *scope) convolve(at syntax.Pos, fs []*Val, over []string, dt string) *Val {
 	if !graph.Float(dt) {

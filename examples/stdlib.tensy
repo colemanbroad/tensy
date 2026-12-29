@@ -2,6 +2,7 @@
 #
 #   x[i ...]   in a signature: x needs index i, and may have others
 #   x[(i)]     i may also stand for several indices, as in softmax{(h w)}(x)
+#   x.i        how long index i of x is
 #   f{a → b}   a call names the caller's indices in the order f first uses them,
 #              and → renames the indices of the result
 #   x *d y     sum over d of x * y
@@ -81,7 +82,7 @@ affine(x[i ...], w[i j], bs[j]) = x *i w + bs
 
 # Lower-triangular l with m = l lᵀ.
 cholesky(m[i j ...]) → [i j ...]
-    l, a = fold k < |i| with l = 0 * m, a = m:
+    l, a = fold k < m.i with l = 0 * m, a = m:
         piv = sqrt(a[i=k j=k])
         col = for i: a[j=k] / piv if i ≥ k else 0
         l'  = for j: col if j == k else l
@@ -90,21 +91,21 @@ cholesky(m[i j ...]) → [i j ...]
 
 # Solves l y = b for lower-triangular l.
 tril_solve(l[i j ...], b[i ...]) → [i ...]
-    fold k < |i| with y = 0 * b:
+    fold k < b.i with y = 0 * b:
         yk = (b[i=k] - l[i=k] *j y{i → j}) / l[i=k j=k]
         for i: yk if i == k else y
 
 # Scaled dot-product attention. q keeps its other indices, such as its positions.
-attn(q[d ...], k[(s) d ...], v[(s) e ...]) = softmax{s}(q *d k / sqrt(|d|)) *s v
+attn(q[d ...], k[(s) d ...], v[(s) e ...]) = softmax{s}(q *d k / sqrt(q.d)) *s v
 
 attn_masked(q[d ...], k[(s) d ...], v[(s) e ...], mk : [(s) ...]bool)
-    z = q *d k / sqrt(|d|)
+    z = q *d k / sqrt(q.d)
     softmax{s}(z if mk else -inf) *s v
 
 gram(u[i k ...]) → [i j ...] = u *k u{i → j}
 
 # Products of all pairs, without those of an entry and itself.
-pairmask(a[i ...]) → [i j ...] = for i j < |i|: a * a{i → j} * (i ≠ j)
+pairmask(a[i ...]) → [i j ...] = for i j: a * a{i → j} * (i ≠ j)
 
 # ---- losses ----
 
@@ -120,12 +121,11 @@ rank(x[i ...]) = argsort{i} (argsort{i} x)
 
 # Positions of the k smallest entries in ascending order.
 smallest(x[i ...], k : int) → [i' ...]&i
-    |i'|  = k if k < |i| else |i|
     order = argsort{i} x
-    for i': order[i=i']
+    for i' < (k if k < x.i else x.i): order[i=i']
 
 concat(x[i ...], y[i' ...]) → [i" ...]
-    for i" < |i| + |i'|: x[i=i"] if i" < |i| else y[i'=i" - |i|]
+    for i" < x.i + y.i': x[i=i"] if i" < x.i else y[i'=i" - x.i]
 
 # Moving average of tensors or records.
 ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
@@ -144,18 +144,18 @@ uniform(seed)
 
 # Convolution with zero padding that keeps the size.
 conv(x[p c ...], w[u c c']) → [p c' ...]
-    r   = (|u| - 1) // 2
-    win = for p u: x[p=p + u - r] if 0 ≤ p + u - r < |p| else 0
+    r   = (w.u - 1) // 2
+    win = for p < x.p, u < w.u: x[p=p + u - r] if 0 ≤ p + u - r < x.p else 0
     win *{u c} w
 
-maxpool(x[p ...]) → [p' ...] = max{r} for p' < |p| // 2, r < 2: x[p=2 * p' + r]
+maxpool(x[p ...]) → [p ...] = max{r} for p < x.p // 2, r < 2: x[p=2 * p + r]
 
-maxpool2d(x[h w ...]) → [h' w' ...] = maxpool{w → w'}(maxpool{h → h'}(x))
+maxpool2d(x[h w ...]) → [h w ...] = maxpool{w}(maxpool{h}(x))
 
-maxpool3d(x[z h w ...]) → [z' h' w' ...] = maxpool{z → z'}(maxpool2d{→ h' w'}(x))
+maxpool3d(x[z h w ...]) → [z h w ...] = maxpool{z}(maxpool2d(x))
 
-# Each position p becomes |r| positions, one per kernel offset r.
-upconv(x[p c ...], w[r c c']) → [p' c' ...] = (x *c w){(p r) → p'}
+# Each position becomes w.r positions, one per kernel offset r.
+upconv(x[p c ...], w[r c c']) → [p c' ...] = (x *c w){(p r) → p}
 
-# Embeds windows of |r| positions that do not overlap.
-patchify(x[p c ...], w[r c m]) → [p' m ...] = x{p → (p' r)} *{r c} w
+# Embeds windows of w.r positions that do not overlap.
+patchify(x[p c ...], w[r c m]) → [p m ...] = x{p → (p r<w.r)} *{r c} w

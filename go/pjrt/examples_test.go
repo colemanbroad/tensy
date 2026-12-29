@@ -214,9 +214,9 @@ var examples = []example{
 		extra: "mean_and_last(x[b t d], lengths : [b]int) = sum{b d} sequences.masked_mean(x, lengths) * sequences.last_step(x, lengths)\n"},
 	{files: "diffusion", fn: "ddpm", grad: "w", dims: "b=3 t=6 d=4 k=5 f=3",
 		static: "steps=6",
-		extra:  "ddpm(w : diffusion.DenW, x0[b d], ep[b d], tt : [b]&t, steps : int)\n    |t| = steps\n    diffusion.loss(w, x0, ep, tt, diffusion.abar(diffusion.beta{→ t}()))\n"},
+		extra:  "ddpm(w : diffusion.DenW, x0[b d], ep[b d], tt : [b]&t, steps : int) = diffusion.loss(w, x0, ep, tt, diffusion.abar(diffusion.beta{→ t}(steps)))\n"},
 	{files: "diffusion", fn: "sampled", grad: "w", dims: "b=2 s=4 d=3 k=5 f=3",
-		extra: "sampled(w : diffusion.DenW, x[b d], z[s b d]) = sum{b d} diffusion.sample{b d s s}(x, z, diffusion.beta{→ s}(), w)^2\n"},
+		extra: "sampled(w : diffusion.DenW, x[b d], z[s b d]) = sum{b d} diffusion.sample{b d s s}(x, z, diffusion.beta{→ s}(z.s), w)^2\n"},
 	{files: "vae", fn: "loss", grad: "w", dims: "b=2 p=6 k=5 q=3"},
 	{files: "vae", fn: "sample", dims: "b=2 p=6 k=5 q=3"},
 	{files: "vit3d", fn: "loss", grad: "p", dims: vitDims},
@@ -242,7 +242,7 @@ var examples = []example{
 	{files: "dqn", fn: "dqn", dims: "f=3 a=2 m=4 s=6 c=3", static: "slots=3"},
 	{files: "poisson", fn: "misfit", grad: "source", dims: "v=4 e=2", static: "steps=4", given: with(square, "tol", 0)},
 	{files: "poisson elasticity", fn: "energy", grad: "y", dims: "v=4 e=2", given: with(with(with(square, "y", 0, 0, 1.1, 0.1, 0.1, 1, 1.2, 1.2), "mu", 1), "lam", 2),
-		extra: "|a| = 3\n|d| = 2\n|d'| = 2\nenergy(y[v d'], x[v d], node : [e a]&v, mu, lam)\n    energy, force = elasticity.elasticity(x, y, node, mu, lam)\n    energy + sum{v d'} force^2\n"},
+		extra: "energy(y[v d'<2], x[v d<2], node : [e a<3]&v, mu, lam)\n    energy, force = elasticity.elasticity(x, y, node, mu, lam)\n    energy + sum{v d'} force^2\n"},
 	{files: "radiance", fn: "field_loss", grad: "net", dims: "p=3 t=4 f=5 m=6 c=3", given: map[string][]float64{"depth": repeat(12, 0.5)}},
 	{files: "radiance", fn: "nerf_loss", grad: "net", dims: "p=3 t=4 v=6 a=8 d=3 f=5 m=6 c=3", given: map[string][]float64{"frac": repeat(36, 0.3)},
 		extra: "nerf_loss(net : radiance.Field, code[v f], corner : [p t a]&v, frac[p t d], bits : [a d]int, delta, sky[p c]) = sum{p c} radiance.nerf(code, corner, frac, bits, net, delta, sky)^2\n"},
@@ -254,25 +254,25 @@ var examples = []example{
 	{files: "components", fn: "components2d", dims: "h=3 w=4", static: "steps=8"},
 	{files: "emevals", fn: "main"},
 	{files: "emevals", fn: "traced", grad: "place", dims: "v=8 e=7 k=3 t=3 s=4", given: map[string][]float64{"neuron": {1, 1, 1, 1, 2, 2, 2, 2}, "seg": {1, 1, 1, 2, 3, 3, 0, 3}, "a": {0, 1, 2, 4, 5, 6, 4}},
-		extra: "traced(place[v k], neuron : [v]&t, seg : [v]&s, a : [e]&v)\n    |t| = 3\n    |s| = 4\n    emevals.erl(emevals.overlap(neuron, seg, for v: 1), neuron, seg, place, a, a + 1, 0).nerl\n"},
+		extra: "traced(place[v k], neuron : [v]&t, seg : [v]&s, a : [e]&v) = emevals.erl(emevals.overlap(neuron, seg, for v < neuron.v: 1, 3, 4), neuron, seg, place, a, a + 1, 0).nerl\n"},
 	{files: "patches", fn: "correlate_loss", grad: "kern", dims: "h=5 w=6 u=3 v=3"},
 	{files: "patches", fn: "pooled", grad: "x", dims: "h=5 w=6 u=3 v=2 u'=3 v'=5",
-		extra: "pooled(x[h w], kern[u v], wide[u' v']) = (sum{h w} (patches.local_max2d(x, 3, 3)^2 + patches.bandpass(x, kern, wide)^2)) + sum{h' w'} patches.strided2d(x, kern, 2)^2\n"},
+		extra: "pooled(x[h w], kern[u v], wide[u' v']) = (sum{h w} (patches.local_max2d(x, 3, 3)^2 + patches.bandpass(x, kern, wide)^2)) + sum{h w} patches.strided2d(x, kern, 2)^2\n"},
 	{files: "lsd", fn: "lsd", dims: "z=4 y=6 x=5 lb=4", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, 0, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}}},
 	{files: "lsd", fn: "lsd_misfit", grad: "sv", dims: "z=4 y=6 x=5 lb=3", static: "nz=3 ny=5 nx=3", given: map[string][]float64{"lbs": {1, 2, -1}, "sv": {1, 1.5, 1}, "vs": {4, 1, 1}},
-		extra: "|d| = 3\nlsd_misfit(sv[d], seg : [z y x]int, lbs : [lb]int, vs[d], nz : int, ny : int, nx : int)\n    l = lsd.lsd(seg, lbs, sv, vs, nz, ny, nx)\n    (sum{z y x d} (l.off^2 + l.va^2)) + sum{z y x} (l.zy^2 + l.zx^2 + l.yx^2)\n"},
-	{fn: "solved", grad: "a", dims: "i=4 j=4", extra: "solved(a[i j], b[i])\n    |i'| = |i|\n    m = a *j a{i → i'} + for i i': 2 if i == i' else 0\n    l = cholesky{i i'}(m)\n    sum{i} tril_solve{i i'}(l, b)^2\n"},
+		extra: "lsd_misfit(sv[d<3], seg : [z y x]int, lbs : [lb]int, vs[d<3], nz : int, ny : int, nx : int)\n    l = lsd.lsd(seg, lbs, sv, vs, nz, ny, nx)\n    (sum{z y x d} (l.off^2 + l.va^2)) + sum{z y x} (l.zy^2 + l.zx^2 + l.yx^2)\n"},
+	{fn: "solved", grad: "a", dims: "i=4 j=4", extra: "solved(a[i j], b[i])\n    m = a *j a{i → i'} + for i < a.i, i' < a.i: 2 if i == i' else 0\n    l = cholesky{i i'}(m)\n    sum{i} tril_solve{i i'}(l, b)^2\n"},
 	{fn: "slices", grad: "x", dims: "t=6 k=3", static: "n=2",
-		extra: "slices(x[t k], n : int) = (sum{s k} x{t[1:] → s} * x{t[:|t| - 1] → s}^2) + sum{r j} x{t[n:n + 3] k[1:] → r j}^3\n"},
+		extra: "slices(x[t k], n : int) = (sum{s k} x{t[1:] → s} * x{t[:x.t - 1] → s}^2) + sum{r j} x{t[n:n + 3] k[1:] → r j}^3\n"},
 	{fn: "activations", grad: "x", dims: "n=7", extra: "activations(x[n]) = sum{n} (relu(x) + lrelu(x, 0.1) + sigmoid(x) + silu(x) + gelu(x) + gelutanh(x) + clamp(x, -0.2, 0.3) + affine01{n}(x) * x)\n"},
 	{fn: "norms", grad: "x", dims: "b=3 n=5",
 		extra: "norms(x[b n], g[n], y : [b]&n)\n    a = softmax{n}(x) * logsoftmax{n}(x) + l2norm{n}(x, 1e-6) + rmsnorm{n}(x, g, 1e-5)\n    (sum{b n} a * g) + (sum{b} (var{n}(x) + xent{n}(x, y))) + wmean{(b n)}(x, x^2)\n"},
 	{fn: "nested", grad: "x", dims: "i=3",
-		extra: "nested(x[i])\n    |r| = 2\n    |s| = 3\n    |t| = 2\n    y, z = fold r with y = x, z = 0:\n        a = scan s with u = y:\n            b = scan t with v = u:\n                sin(v) + 0.1 * u * s\n            b[t=1] * u\n        a[s=1], z + (sum{s} a) * y\n    sum{i} y * z\n"},
+		extra: "nested(x[i])\n    y, z = fold r < 2 with y = x, z = 0:\n        a = scan s < 3 with u = y:\n            b = scan t < 2 with v = u:\n                sin(v) + 0.1 * u * s\n            b[t=1] * u\n        a[s=1], z + (sum{s} a) * y\n    sum{i} y * z\n"},
 	{fn: "readout", grad: "w", dims: "t=4 i=3 h=5 o=2",
 		extra: "readout(w[h o], x[t i], u[i h], y[t o])\n    s, r = scan t with s = 0, r = 0:\n        s' = tanh(x *i u + s)\n        s', s' *h w\n    sum{t o} (r - y)^2\n"},
 	{fn: "readouts", grad: "u", dims: "e=2 t=4 i=3 h=5 o=2",
-		extra: "readouts(u[i h], x[e t i], w[h o])\n    s, r = scan e with s = 0, r = 0:\n        s', r' = scan t with s = s, r = 0:\n            s\" = tanh(x *i u + s)\n            s\", s\" *h w\n        s'[t=|t| - 1], r' * r'[t=0]\n    sum{e t o} r^3\n"},
+		extra: "readouts(u[i h], x[e t i], w[h o])\n    s, r = scan e with s = 0, r = 0:\n        s', r' = scan t with s = s, r = 0:\n            s\" = tanh(x *i u + s)\n            s\", s\" *h w\n        s'[t=x.t - 1], r' * r'[t=0]\n    sum{e t o} r^3\n"},
 	{fn: "pieces", grad: "x", dims: "n=5 m=3",
 		extra: "pieces(x[n m], w[n m])\n    s = smallest{n → k}(x, 2)\n    top = for k: x[n=s]\n    g = gram{n m → n n'}(x)\n    (sum{k m} top^2) + (sum{n n'} pairmask{n → n n'}(x[m=0]) * g) + (sum{n m} rank{n}(x) * x) + mse{(n m)}(matmul{m n'}(x, w{n → n'}) *n' x{n → n'}, x)\n"},
 }
@@ -292,19 +292,17 @@ loops(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k],
     attention.linear_attention(q, key, value), attention.mamba(q, key, value, step, rate), attention.delta2(q, key, value, keep, erase, write)
 
 forms(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k], write[t v])
-    |t'|   = |t|
-    |k'|   = |k|
     score  = (attention.elu(q) + 1) *k (attention.elu(key) + 1){t → t'}
-    past   = for t t': score if t' ≤ t else 0
+    past   = for t, t' < q.t: score if t' ≤ t else 0
     linear = (past *t' value{t → t'}) / sum{t'} past
 
     clock = scan t with s = 0:
         s + step
-    fade  = for t t' k v: exp(-rate * (clock - clock{t → t'})) if t' ≤ t else 0
+    fade  = for t, t' < q.t, k v: exp(-rate * (clock - clock{t → t'})) if t' ≤ t else 0
     pairs = for t t' k v: q * key{t → t'} * (step * value){t → t'} * fade
 
     memory = scan t with m = 0:
-        hold = for k k': (1 if k == k' else 0) - key * (erase * key){k → k'}
+        hold = for k, k' < key.k: (1 if k == k' else 0) - key * (erase * key){k → k'}
         for k v: (hold *k' (keep * m){k → k'}) + key * write * value
     linear, sum{t' k} pairs, q *k memory
 `)
@@ -323,20 +321,16 @@ forms(q[t k], key[t k], value[t v], step[t v], rate[k v], keep[t k], erase[t k],
 func TestSegmentationScores(t *testing.T) {
 	files := load(t, "emevals", `
 scores(truth : [p]&t, pred : [p]&s, spare)
-    |t| = 3
-    |s| = 4
-    n = emevals.overlap(truth, pred, for p: 1)
+    n = emevals.overlap(truth, pred, for p < truth.p: 1, 3, 4)
     wrong = emevals.errors(n, spare)
     split, merge = emevals.voi(n)
     rand  = emevals.rand_error(n)
     match = emevals.pq(n)
-    trace = emevals.erl(n, truth, pred, for p k < 1: p, [e: 2, 3, 4, 6, 7, 8], [e: 3, 4, 5, 7, 8, 9], spare)
+    trace = emevals.erl(n, truth, pred, for p < truth.p, k < 1: p, [e: 2, 3, 4, 6, 7, 8], [e: 3, 4, 5, 7, 8, 9], spare)
     [m: wrong.false_splits, wrong.false_merges, split, merge, rand, match.pq, match.sq, match.rq, trace.erl, trace.nerl, trace.splits, trace.mergers]
 
 classes(truth : [p]&t, pred : [p]&s)
-    |t| = 3
-    |s| = 3
-    c = emevals.semantic(emevals.overlap(truth, pred, for p: 1))
+    c = emevals.semantic(emevals.overlap(truth, pred, for p < truth.p: 1, 3, 3))
     [m: c.iou, c.dice, c.accuracy]
 `)
 	o := compile.Options{Float: "f64", Dims: parseDims(t, "p=10")}

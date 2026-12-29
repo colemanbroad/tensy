@@ -1,12 +1,11 @@
 ==================
-Record, length and constant
+Record and constant
 ==================
 
 type W
-    k u : [i o]float  # comment
+    k u : [i<3 o]float  # comment
     pos : [n]&i
 
-|j| = 3
 eps = 1e-5
 
 ---
@@ -14,10 +13,9 @@ eps = 1e-5
 (source_file
   (type_definition (identifier)
     (type_body
-      (field_declaration (identifier) (identifier) (type (shape (index) (index)) (identifier)))
+      (field_declaration (identifier) (identifier) (type (shape (bound (index) (number)) (index)) (identifier)))
       (comment)
       (field_declaration (identifier) (type (shape (index)) (position_type (identifier))))))
-  (length_statement (length (index)) (number))
   (assignment (target (identifier)) (number)))
 
 ==================
@@ -96,13 +94,13 @@ f(x) = -x^2 *{h c} y *d z
 Calls, selections and renames
 ==================
 
-f(x) = g{a (h w) → c}(x[i=0 j=k + 1], w.p.q){(f g) → e}
+f(x) = g{a (h w) → c}(x[i=0 j=k + 1], w.p.q){(f g) → e}{e → (f<x.w.f g)}
 
 ---
 
 (source_file
   (function_definition (identifier) (parameter_list (parameter (identifier)))
-    (rename
+    (rename (rename
       (call (identifier)
         (index_list (index) (group (index) (index)) (index))
         (arguments
@@ -110,7 +108,8 @@ f(x) = g{a (h w) → c}(x[i=0 j=k + 1], w.p.q){(f g) → e}
             (select (index) (number))
             (select (index) (binary_expression (identifier) (number))))
           (member (member (identifier) (identifier)) (identifier))))
-      (index_list (group (index) (index)) (index)))))
+      (index_list (group (index) (index)) (index)))
+      (index_list (index) (group (bound (index) (member (member (identifier) (identifier)) (identifier))) (index))))))
 
 ==================
 Gradients and records
@@ -131,7 +130,7 @@ Blocks end where their indentation does
 ==================
 
 f(x)
-    assert |i| > 1
+    assert x.i > 1
     a, y = x, for i j: i - j if i > j else 0
     z = for i:
         q = x[p=i]
@@ -151,7 +150,7 @@ g(x) = x
 (source_file
   (function_definition (identifier) (parameter_list (parameter (identifier)))
     (block
-      (assert_statement (binary_expression (length (index)) (number)))
+      (assert_statement (binary_expression (member (identifier) (identifier)) (number)))
       (assignment (target (identifier)) (target (identifier))
         (tuple (identifier)
           (for_expression (index) (index)
@@ -202,11 +201,11 @@ f(a)
 Bounds and loops on one line
 ==================
 
-f(x[p]) = max{r} for q < |p| // 2, r < 2: x[p=q + r]
+f(x[p]) = max{r} for q < x.p // 2, r < 2: x[p=q + r]
 
 g(a)
     y = fold s < 6 with x = 1, z = a: (x + 1, z)
-    for i j < 3:
+    for i k, j < 3:
         i < j
 
 ---
@@ -215,7 +214,7 @@ g(a)
   (function_definition (identifier) (parameter_list (parameter (identifier) (type (shape (index)))))
     (reduction (index)
       (for_expression
-        (bound (index) (binary_expression (length (index)) (number)))
+        (bound (index) (binary_expression (member (identifier) (identifier)) (number)))
         (bound (index) (number))
         (selection (identifier) (select (index) (binary_expression (identifier) (identifier)))))))
   (function_definition (identifier) (parameter_list (parameter (identifier)))
@@ -223,7 +222,7 @@ g(a)
       (assignment (target (identifier))
         (fold (bound (index) (number)) (loop_variable (identifier) (number)) (loop_variable (identifier) (identifier))
           (tuple (binary_expression (identifier) (number)) (identifier))))
-      (for_expression (index) (bound (index) (number))
+      (for_expression (index) (index) (bound (index) (number))
         (block (binary_expression (identifier) (identifier)))))))
 
 ==================
@@ -248,7 +247,7 @@ f(p : spiral.Net, w) = grad{p}(spiral.loss)(p, w.b) + a.g{i}(p.x{i → j}).y
 Slices
 ==================
 
-f(x[p r], n) = x{p[n:|p| - 1] r[:2] → q s}[q=0]
+f(x[p r], n) = x{p[n:x.p - 1] r[:2] → q s}[q=0]
 
 ---
 
@@ -257,7 +256,7 @@ f(x[p r], n) = x{p[n:|p| - 1] r[:2] → q s}[q=0]
     (selection
       (rename (identifier)
         (index_list
-          (slice (index) (identifier) (binary_expression (length (index)) (number)))
+          (slice (index) (identifier) (binary_expression (member (identifier) (identifier)) (number)))
           (slice (index) (number))
           (index) (index)))
       (select (index) (number)))))

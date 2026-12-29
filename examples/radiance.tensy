@@ -19,14 +19,14 @@ project_points(point[g xyz], basis[d xyz]) → [g d] = point *xyz basis
 composite(alpha[p t], rgb[p t c], sky[p c]) → [p c]
     after = scan t with light = 1: light * (1 - alpha)
     # The light that reaches sample t is what sample t - 1 lets through.
-    before = for t: after[t=t - 1] if t > 0 else 1
-    (before * alpha) *t rgb + after[t=|t| - 1] * sky
+    before = for t < after.t: after[t=t - 1] if t > 0 else 1
+    (before * alpha) *t rgb + after[t=after.t - 1] * sky
 
 # An isotropic 3D Gaussian projects to a circle under this camera.
 # The host supplies just the splats overlapping this tile, in depth order.
 splat(pixel[p d], center[t d], radius[t], opacity[t], color[t c], sky[p c]) → [p c]
     alpha = for p t: opacity * exp(-0.5 * (sum{d} (pixel - center)^2) / radius^2)
-    composite(alpha, for p: color, sky)
+    composite(alpha, for p < pixel.p: color, sky)
 
 # Samples a ray at increasing distances along the viewing direction.
 ray_points(pixel[p d], basis[d xyz], origin[xyz], direction[xyz], distance[t]) → [p t xyz]

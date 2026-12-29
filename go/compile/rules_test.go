@@ -17,48 +17,42 @@ func TestRules(t *testing.T) {
 	const lib = `index
     p : Position
 pool(x[p ...]) → [q ...]
-    |q| = |p| // 2
-    |r| = 2
-    max{r} for q r: x[p=2 * q + r]
-double(x[p ...]) → [q ...]
-    |r| = 2
-    (for p r: x){(p r) → q}
-pairs(x[p ...]) → [q j ...]
-    |j| = 2
-    x{p → (q j)}
+    max{r} for q < x.p // 2, r < 2: x[p=2 * q + r]
+double(x[p ...]) → [q ...] = (for p, r < 2: x){(p r) → q}
+pairs(x[p ...]) → [q j ...] = x{p → (q j<2)}
 `
 	for src, want := range map[string]string{
-		"f(x[p], y[q]) = x + for p: y[q=p]":                                            "f(x[p], y[q]) → [p]float",
-		"f(x[p], y[q])\n    assert |p| == |q|\n    x":                                  "f(x[p], y[q]) → [p]float where |p| = |q|",
-		"f(x[p])\n    |q| = 3\n    for q: 1.0 + x[p=q]":                                "f(x[p]) → [q]float where |q| = 3",
-		"f(x[p])\n    assert |p| == 3\n    x":                                          "f(x[p]) → [p]float where |p| = 3",
-		"f(x[p]) = x - [p: 0, 9.8]":                                                    "f(x[p]) → [p]float where |p| = 2",
-		"f(x[p]) = [i j: [x, 0], [1, x]]":                                              "f(x[p]) → [p i j]float where |i| = 2 and |j| = 2",
-		"f(x[n])\n    |a| = 2\n    |b| = |n| // 2\n    assert |a| * |b| == |n|\n    x": "f(x[n]) → [n]float where |n| % 2 = 0",
+		"f(x[p], y[q]) = x + for p < x.p: y[q=p]":                              "f(x[p], y[q]) → [p]float",
+		"f(x[p], y[q])\n    assert x.p == y.q\n    x":                          "f(x[p], y[q]) → [p]float where x.p = y.q",
+		"f(x[p]) = for q < 3: 1.0 + x[p=q]":                                    "f(x[p]) → [q]float where out.q = 3",
+		"f(x[p])\n    assert x.p == 3\n    x":                                  "f(x[p]) → [p]float where x.p = 3",
+		"f(x[p]) = x - [p: 0, 9.8]":                                            "f(x[p]) → [p]float where x.p = 2",
+		"f(x[p]) = [i j: [x, 0], [1, x]]":                                      "f(x[p]) → [p i j]float where out.i = 2 and out.j = 2",
+		"f(x[n])\n    a = 2\n    b = x.n // 2\n    assert a * b == x.n\n    x": "f(x[n]) → [n]float where x.n % 2 = 0",
 		// lengths of the result
-		"f(x[p]) = pool(x)": "f(x[p]) → [q]float where |q| = |p| // 2",
-		"f(x[p], k : int)\n    |s| = (|p| - k) // 2 + 1\n    for s: x[p=s]":    "f(x[p], k : int) → [s]float where |s| = (|p| - k) // 2 + 1",
-		"f(x[p], k : int)\n    |s| = k if k < |p| else |p|\n    for s: x[p=s]": "f(x[p], k : int) → [s]float where |s| = min(k, |p|)",
-		"f(x[a b]) = x{(a b) → c}":                                             "f(x[a b]) → [c]float where |c| = |a| * |b|",
-		"f(x[p]) = double{q → s}(double(x))":                                   "f(x[p]) → [s]float where |s| = 4 * |p|",
-		"f(x[p]) = pool{q → s}(double(x))":                                     "f(x[p]) → [s]float where |s| = |p|",
-		"f(x[p]) = pairs(x)":                                                   "f(x[p]) → [q j]float where |p| = 2 * |q| and |j| = 2",
-		"f(x[p]) = x{p[2:5] → q}":                                              "f(x[p]) → [q]float where |q| = 3 and |p| ≥ 5",
-		"f(x[p]) = x{p[1:] → q} - x{p[:|p| - 1] → q}":                          "f(x[p]) → [q]float where |q| = |p| - 1",
-		"f(x[p], y[q]) = x{p[:|q|] → q} + y":                                   "f(x[p], y[q]) → [q]float where |p| ≥ |q|",
-		"f(x[t], y[s], z[m]) = x{t[|s|:] → m} * z + sum{s} y":                  "f(x[t], y[s], z[m]) → [m]float where |m| = |t| - |s|",
-		"f(x[t], n : int) = pool(x{t[n:] → p})":                                "f(x[t], n : int) → [q]float where |q| = (|t| - n) // 2",
-		"f(x[p], w[r]) = x{p → (q r)}":                                         "f(x[p], w[r]) → [r q]float where |p| = |q| * |r|",
-		"f(x[p])\n    |j| = 3\n    x{p → (q j)}":                               "f(x[p]) → [q j]float where |p| = 3 * |q| and |j| = 3",
+		"f(x[p]) = pool(x)": "f(x[p]) → [q]float where out.q = x.p // 2",
+		"f(x[p], k : int) = for s < (x.p - k) // 2 + 1: x[p=s]":      "f(x[p], k : int) → [s]float where out.s = (x.p - k) // 2 + 1",
+		"f(x[p], k : int) = for s < (k if k < x.p else x.p): x[p=s]": "f(x[p], k : int) → [s]float where out.s = min(k, x.p)",
+		"f(x[a b]) = x{(a b) → c}":                                   "f(x[a b]) → [c]float where out.c = x.a * x.b",
+		"f(x[p]) = double{q → s}(double(x))":                         "f(x[p]) → [s]float where out.s = 4 * x.p",
+		"f(x[p]) = pool{q → s}(double(x))":                           "f(x[p]) → [s]float where out.s = x.p",
+		"f(x[p]) = pairs(x)":                                         "f(x[p]) → [q j]float where x.p = 2 * out.q and out.j = 2",
+		"f(x[p]) = x{p[2:5] → q}":                                    "f(x[p]) → [q]float where out.q = 3 and x.p ≥ 5",
+		"f(x[p]) = x{p[1:] → q} - x{p[:x.p - 1] → q}":                "f(x[p]) → [q]float where out.q = x.p - 1",
+		"f(x[p], y[q]) = x{p[:y.q] → q} + y":                         "f(x[p], y[q]) → [q]float where x.p ≥ y.q",
+		"f(x[t], y[s], z[m]) = x{t[y.s:] → m} * z + sum{s} y":        "f(x[t], y[s], z[m]) → [m]float where z.m = x.t - y.s",
+		"f(x[t], n : int) = pool(x{t[n:] → p})":                      "f(x[t], n : int) → [q]float where out.q = (x.t - n) // 2",
+		"f(x[p], w[r]) = x{p → (q r<w.r)}":                           "f(x[p], w[r]) → [r q]float where x.p = out.q * w.r",
+		"f(x[p]) = x{p → (q j<3)}":                                   "f(x[p]) → [q j]float where x.p = 3 * out.q and out.j = 3",
 		// lengths that must divide, although no index of the result shows it
-		"f(x[p]) = sum{q j} pairs(x)":                                                        "f(x[p]) → float where |p| % 2 = 0",
-		"f(x[p]) = x + double{p → p}(pool{p → p}(x))":                                        "f(x[p]) → [p]float where |p| % 2 = 0",
-		"f(x[p]) = x + double{p → p}(double{p → p}(pool{p → p}(pool{p → p}(x))))":            "f(x[p]) → [p]float where |p| % 4 = 0",
-		"f(x[p])\n    y = pool(x)\n    x + double{q → p}(y + double{s → q}(pool{q → s}(y)))": "f(x[p]) → [p]float where |p| % 4 = 0",
+		"f(x[p]) = sum{q j} pairs(x)":                                                        "f(x[p]) → float where x.p % 2 = 0",
+		"f(x[p]) = x + double{p → p}(pool{p → p}(x))":                                        "f(x[p]) → [p]float where x.p % 2 = 0",
+		"f(x[p]) = x + double{p → p}(double{p → p}(pool{p → p}(pool{p → p}(x))))":            "f(x[p]) → [p]float where x.p % 4 = 0",
+		"f(x[p])\n    y = pool(x)\n    x + double{q → p}(y + double{s → q}(pool{q → s}(y)))": "f(x[p]) → [p]float where x.p % 4 = 0",
 		// what assertions state
-		"f(x[p], w[k])\n    assert |k| % 2 == 1\n    x * sum{k} w":       "f(x[p], w[k]) → [p]float where |k| % 2 = 1",
-		"f(x[p], y[q], z[r])\n    assert |p| + |q| == |r|\n    sum{p} x": "f(x[p], y[q], z[r]) → float where |r| = |p| + |q|",
-		"f(x[p], k : int)\n    assert 0 < k ≤ |p|\n    x":                "f(x[p], k : int) → [p]float where 0 < k and k ≤ |p|",
+		"f(x[p], w[k])\n    assert w.k % 2 == 1\n    x * sum{k} w":       "f(x[p], w[k]) → [p]float where w.k % 2 = 1",
+		"f(x[p], y[q], z[r])\n    assert x.p + y.q == z.r\n    sum{p} x": "f(x[p], y[q], z[r]) → float where z.r = x.p + y.q",
+		"f(x[p], k : int)\n    assert 0 < k ≤ x.p\n    x":                "f(x[p], k : int) → [p]float where 0 < k and k ≤ x.p",
 	} {
 		r := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", src+"\n")})
 		if len(r.Errors) > 0 || r.Shown["f"] != want {
@@ -91,7 +85,8 @@ func TestRulesHold(t *testing.T) {
 				t.Errorf("%s: %v", fn.ID, err)
 			}
 			rules, own := rules(files, fn, a, b)
-			random := func() int64 { return int64(1+rnd.Intn(40)) * []int64{1, 2, 16, 48}[rnd.Intn(4)] }
+			// Every axis of every array gets another length, so there have to be more lengths than axes.
+			random := func() int64 { return int64(1+rnd.Intn(40+len(a.value))) * []int64{1, 2, 16, 48}[rnd.Intn(4)] }
 			for range 3 {
 				s := newSampler(nil)
 				keys := slices.DeleteFunc(slices.Sorted(maps.Keys(a.value)), func(k string) bool { return k[0] == '-' })
@@ -109,7 +104,7 @@ func TestRulesHold(t *testing.T) {
 					lengths := maps.Clone(s.value)
 					if change > 0 {
 						// Give one index another length, also in the records where it has the same letter and length.
-						letter := func(k string) string { return k[strings.LastIndex(k, "/")+1:] }
+						letter := func(k string) string { return k[strings.LastIndex(k, ".")+1:] }
 						k, n := keys[rnd.Intn(len(keys))], random()
 						for q := range lengths {
 							if letter(q) == letter(k) && lengths[q] == s.value[k] {
@@ -118,24 +113,21 @@ func TestRulesHold(t *testing.T) {
 						}
 					}
 					at := maps.Clone(s.given)
-					for k, n := range newCompiler(files).file(file.Path).sizes {
-						at["|"+k+"|"] = n
-					}
 					for k, n := range lengths {
-						if name, ok := visible(k); ok {
-							at[name] = n
+						if visible(k) {
+							at[k] = n
 						} else if group, ok := strings.CutSuffix(k, "|0"); ok {
 							lengths[group] = n
 						}
 					}
 					c := newCompiler(files)
-					c.opts, c.lengths = Options{Float: "f32", Static: s.given}, lengths
+					c.opts = Options{Float: "f32", Static: s.given, Dims: lengths}
 					v, err := c.attempt(fn)
 					if err == nil {
 						m := newSampler(nil)
 						m.measure(v)
 						for k, n := range m.result {
-							at["|"+k+"|"] = n
+							at["out."+k] = n
 						}
 					}
 					broken := ""
@@ -143,7 +135,7 @@ func TestRulesHold(t *testing.T) {
 						if n, ok := f.value(at); (err == nil || i >= own) && (!ok || n == 0) {
 							broken = f.String()
 						} else if err != nil && i < own && f.parts[1].op == "*" {
-							// Without a result, |p| = 2 * |q| still says that |p| is even.
+							// Without a result, x.p = 2 * out.q still says that x.p is even.
 							for _, by := range f.parts[1].parts {
 								if n, ok := build("%", f.parts[0], by).value(at); ok && n != 0 {
 									broken = f.String()

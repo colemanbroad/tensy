@@ -100,7 +100,15 @@ func (v *Val) outer() []string {
 
 func (v *Val) free() []string { return slices.DeleteFunc(v.outer(), bound) }
 
-func (v *Val) dim(axis string) int64 { return v.Node.Dims[slices.Index(v.Axes, axis)] }
+// dim is how long a visible index is.
+func (v *Val) dim(axis string) int64 {
+	for _, x := range v.leaves() {
+		if i := slices.Index(x.Axes, axis); i >= 0 {
+			return x.Node.Dims[i]
+		}
+	}
+	panic("no index " + axis)
+}
 
 func (v *Val) has(axis string) bool { return slices.Contains(v.outer(), axis) }
 
@@ -252,8 +260,8 @@ func (c *Compiler) declared(f *syntax.Func) (out []string) {
 	}
 	if file := c.files[f.File]; file != nil && f.Result == nil {
 		for i, t := range file.Tokens {
-			length := i > 0 && file.Tokens[i-1].Text == "|" && file.Tokens[i+1].Text == "|"
-			if t.Line >= f.Line && t.Line <= f.Last && t.Kind == "name" && !length {
+			after := i > 0 && file.Tokens[i-1].Text == "." // a field or a length
+			if t.Line >= f.Line && t.Line <= f.Last && t.Kind == "name" && !after {
 				out = append(out, t.Text)
 			}
 		}
