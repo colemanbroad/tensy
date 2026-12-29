@@ -167,21 +167,21 @@ func planned(plans []string, probe string) plan.Plan {
 type job struct {
 	*flag.FlagSet
 	fn, grad, dims, shapes, static, probe *string
-	f64, split, i32, gpu                  *bool
+	f64, split, i32, gpu, cudnn           *bool
 	files                                 []*syntax.File // set by compile
 }
 
 func newJob(name string) *job {
 	f := flag.NewFlagSet(name, flag.ExitOnError)
 	return &job{f, f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""), f.String("probe", "", ""),
-		f.Bool("f64", false, ""), f.Bool("split", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), nil}
+		f.Bool("f64", false, ""), f.Bool("split", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), f.Bool("cudnn", false, ""), nil}
 }
 
 func (j *job) options() compile.Options {
 	if *j.fn == "" {
 		fatal(errors.New("name the function to compile with --fn"))
 	}
-	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Split: *j.split, Short: *j.i32, GPU: *j.gpu}
+	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Split: *j.split, Short: *j.i32, GPU: *j.gpu, CuDNN: *j.cudnn}
 	for _, kv := range items(*j.shapes) {
 		o.Shapes[kv[0]] = []int64{}
 		for _, d := range strings.FieldsFunc(kv[1], func(r rune) bool { return r == 'x' }) {

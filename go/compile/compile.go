@@ -46,6 +46,7 @@ type Options struct {
 	Split      bool // also make a module that turns a gradient for each result into one for each parameter
 	Short      bool // integers have 32 bits outside, as in JAX
 	GPU        bool
+	CuDNN      bool // write attention in 16 bits as calls of functions, which cuDNN has a faster version of
 }
 
 // Leaf describes one array going in or out of a compiled function.
@@ -144,7 +145,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	if opts.Float != "f32" && opts.Float != "f64" {
 		return nil, fmt.Errorf("inputs can be f32 or f64, not %q", opts.Float)
 	}
-	c.g.GPU = opts.GPU
+	c.g.GPU, c.g.CuDNN = opts.GPU, opts.CuDNN
 	c.opts, c.host, c.plan, c.probes = opts, plan.Uniform(opts.Float), opts.Plan.Resolver(), map[int]*probe{}
 	for i, rule := range opts.Plan {
 		if rule.Key == "log" {

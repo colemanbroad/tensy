@@ -156,6 +156,25 @@ gradients 20 to 32% faster. Without it, all examples were as accurate as on a
 CPU. With it, the error of several gradients grew from below 1e-6 to about 1e-3.
 `python -m bench.gpu` measures this again.
 
+## Fused attention on a GPU
+
+NVIDIA's cuDNN computes a whole `softmax{s}(scale * (q *c k)) *s v` at once, without
+storing the weights of all pairs. The JAX bridge uses it on GPUs since Ampere, forward
+and backward, wherever a plan asks for 16 bits:
+
+```text
+attn: storage bf16; compute bf16; accumulate f32
+```
+
+The queries, keys, values and the result have to be in BF16. The channels that `q *c k`
+adds up have to be a multiple of 8 and at most 128, and as many as those of the result.
+Everything else, such as attention in FP32, runs as written. Weights that you log are
+computed besides, and don't change the result. cuDNN keeps more bits between the two
+products than the plan asks for, so the results differ a little from those of a CPU.
+
+`tensy hlo --cudnn` shows what is fused, as calls of functions named `tensy.attention`.
+These have plain operations inside, so the program also runs without cuDNN.
+
 ## In the editor
 
 The [language server](../tree-sitter-tensy/README.md) checks a plan against the programs

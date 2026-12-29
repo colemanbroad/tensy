@@ -43,6 +43,10 @@ func (g *Graph) vjp(outs, seeds, wrt []*Node, partial bool) []*Node {
 			if t.parts[n] != nil {
 				t.while(n, t.parts[n])
 			}
+		} else if n.Op == "attention" || n.Op == "attention_back" {
+			if t.parts[n] != nil {
+				t.attention(n, t.parts[n])
+			}
 		} else if d := t.grad[n]; d != nil {
 			t.rule(n, d)
 		}

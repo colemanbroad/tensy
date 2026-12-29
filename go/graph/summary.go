@@ -106,7 +106,7 @@ func (g *Graph) Summarize(outs []*Node, infos []LoopInfo) Summary {
 			return
 		}
 		switch n.Op {
-		case "dot", "conv", "scatter", "window", "gather", "argsort", "winner", "reduce", "transpose", "broadcast", "select":
+		case "dot", "attention", "attention_back", "conv", "scatter", "window", "gather", "argsort", "winner", "reduce", "transpose", "broadcast", "select":
 			op := n.Op
 			if op == "argsort" {
 				op = "sort"
@@ -140,7 +140,7 @@ func (g *Graph) Summarize(outs []*Node, infos []LoopInfo) Summary {
 // Format renders the lowering summary for terminals.
 func (s Summary) Format() string {
 	var b strings.Builder
-	order := []string{"dot", "conv", "window", "scatter", "gather", "sort", "while", "reduce", "transpose", "broadcast", "select"}
+	order := []string{"dot", "attention", "attention_back", "conv", "window", "scatter", "gather", "sort", "while", "reduce", "transpose", "broadcast", "select"}
 	var parts []string
 	for _, op := range order {
 		if n := s.Ops[op]; n > 0 {

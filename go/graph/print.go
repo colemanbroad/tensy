@@ -62,6 +62,8 @@ type printer struct {
 	picks map[*Node][]*Node // selects by their single condition
 	arm   map[*Node]bool    // what the branch being written computes
 	gpu   bool
+	top   *Block
+	funcs map[string]func() string // what writes the functions that are called
 
 	isFixed map[*Node]bool
 	locs    map[string]int
@@ -73,9 +75,26 @@ func (g *Graph) Module(args, outs []*Node) string {
 	return g.ModuleWithCasts(args, outs, nil)
 }
 
+func (g *Graph) printer() *printer {
+	return &printer{names: map[*Node]string{}, isArg: map[*Node]bool{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}, locs: map[string]int{}, gpu: g.GPU, top: g.top, funcs: map[string]func() string{}}
+}
+
 // ModuleWithCasts writes @main, declaring any argument in cast with cast[a] and converting it to a.DT at entry.
 func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) string {
-	p := &printer{names: map[*Node]string{}, isArg: map[*Node]bool{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}, locs: map[string]int{}, gpu: g.GPU}
+	p := g.printer()
+	text := p.function("@main", args, outs, cast)
+	for _, name := range slices.Sorted(maps.Keys(p.funcs)) {
+		text += p.funcs[name]()
+	}
+	var tail strings.Builder
+	for i, loc := range p.locList {
+		fmt.Fprintf(&tail, "#loc%d = loc(%q)\n", i+1, loc)
+	}
+	return fmt.Sprintf("module @tensy {\n%s}\n%s", text, tail.String())
+}
+
+// function writes a function that returns outs.
+func (p *printer) function(name string, args, outs []*Node, cast map[*Node]string) string {
 	var decls, types, names []string
 	for i, a := range args {
 		argName := fmt.Sprintf("%%arg%d", i)
@@ -90,9 +109,9 @@ func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) strin
 			p.names[a] = argName
 		}
 	}
-	p.uses(g.top, outs)
+	p.uses(p.top, outs)
 	for _, n := range outs {
-		p.need(n, g.top)
+		p.need(n, p.top)
 		types = append(types, n.typ())
 		names = append(names, p.names[n])
 	}
@@ -101,11 +120,7 @@ func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) strin
 	} else {
 		p.line("return")
 	}
-	var tail strings.Builder
-	for i, loc := range p.locList {
-		fmt.Fprintf(&tail, "#loc%d = loc(%q)\n", i+1, loc)
-	}
-	return fmt.Sprintf("module @tensy {\n  func.func @main(%s) -> (%s) {\n%s  }\n}\n%s", strings.Join(decls, ", "), strings.Join(types, ", "), p.b.String(), tail.String())
+	return fmt.Sprintf("  func.func %s(%s) -> (%s) {\n%s  }\n", name, strings.Join(decls, ", "), strings.Join(types, ", "), p.b.String())
 }
 
 func (p *printer) loc(n *Node) string {
@@ -270,7 +285,7 @@ func (p *printer) only(picks []*Node, side int) map[*Node]bool {
 	return out
 }
 
-var costly = map[string]bool{"dot": true, "conv": true, "while": true, "scatter": true, "reduce": true, "window": true, "sort": true}
+var costly = map[string]bool{"dot": true, "attention": true, "attention_back": true, "conv": true, "while": true, "scatter": true, "reduce": true, "window": true, "sort": true}
 
 // apart keeps the selects that read no other of these selects.
 func apart(picks []*Node) []*Node {
@@ -359,7 +374,11 @@ func (p *printer) write(n *Node) {
 		return
 	}
 	if n.Op == "get" {
-		p.names[n] = fmt.Sprintf("%s#%d", in(0), n.I+1)
+		i := n.I
+		if n.In[0].Op == "while" {
+			i++ // behind the counter
+		}
+		p.names[n] = fmt.Sprintf("%s#%d", in(0), i)
 		return
 	}
 	out := p.fresh()
@@ -472,6 +491,8 @@ func (p *printer) write(n *Node) {
 		}
 		put("stablehlo.convolution(%s, %s) dim_numbers = [b, %s, f]x[%s, i, o]->[b, %s, f], window = {stride = [%s], pad = [%s], lhs_dilate = [%s], rhs_dilate = [%s]} {batch_group_count = 1 : i64, feature_group_count = 1 : i64%s} : (%s, %s) -> %s",
 			in(0), in(1), space, space, space, list(c.Stride), strings.Join(pads, ", "), list(c.DilA), list(c.DilB), exact, n.In[0].typ(), n.In[1].typ(), n.typ())
+	case "attention", "attention_back":
+		p.call(n, out)
 	case "at", "put":
 		p.slice(n, out)
 	case "gather":
@@ -503,6 +524,20 @@ func (p *printer) write(n *Node) {
 		}
 		put("stablehlo.%s %s : %s", n.Op, strings.Join(names, ", "), n.typ())
 	}
+}
+
+func (p *printer) call(n *Node, out string) {
+	var in, from []string
+	for _, x := range n.In {
+		in, from = append(in, p.names[x]), append(from, x.typ())
+	}
+	to := []string{n.typ(), Type(n.Dims[:3], "f32")}
+	if n.Op == "attention_back" {
+		to = from[:3]
+	}
+	name, write := n.function()
+	p.funcs[name] = write
+	p.line("%s:%d = func.call @%s(%s) : (%s) -> (%s)%s", out, len(to), name, strings.Join(in, ", "), strings.Join(from, ", "), strings.Join(to, ", "), p.loc(n))
 }
 
 func (p *printer) constant(v float64, dt string) string {

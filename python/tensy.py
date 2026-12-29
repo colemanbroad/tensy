@@ -20,9 +20,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import export
+from jax._src import dispatch
+from jax._src.cudnn import fused_attention_stablehlo as cudnn
+from jax._src.export import _export
+from jax._src.interpreters import mlir
+from jax.extend.core import Primitive
 from jax.interpreters.mlir import make_ir_context
 from jaxlib.mlir import ir
-from jaxlib.mlir.dialects import stablehlo
+from jaxlib.mlir.dialects import func, stablehlo
 from jaxlib.mlir.passmanager import PassManager
 
 stablehlo.register_stablehlo_passes()
@@ -88,6 +93,46 @@ def serialized(text):
         PassManager.parse("builtin.module(func.func(chlo-legalize-to-stablehlo))").run(module.operation)
         return stablehlo.serialize_portable_artifact(module, stablehlo.get_current_version())
 
+## Whether cuDNN has fused attention for these devices: NVIDIA GPUs since Ampere.
+@functools.cache
+def fuses():
+    return cudnn.cuda_versions is not None and cudnn.check_compute_capability("8.0")
+
+## softmax(scale * q·k) · v for q, k and v in Batch Head Tok Channel, and what the gradient needs of it.
+def attention(scale, q, k, v):
+    return cudnn.dot_product_attention(q, k, v, scale=scale, qkv_layout="BNTH", return_residual=True)
+
+## The gradients of q, k and v from the one of the result.
+def attention_back(scale, q, k, v, stat, out, d):
+    unused, layout = jnp.zeros(0, q.dtype), cudnn.AttentionLayout.BNTH.value
+    saved = (q, k, v, *[unused] * 7, (), stat, out)
+    return cudnn._dot_product_attention_bwd_rule(scale, 42, 0.0, (False, False), cudnn.MaskType.NO_MASK, layout, None, None, cudnn.check_cudnn_version(), False, saved, d)[:3]
+
+## Put cuDNN's attention into the functions that Tensy wrote for it. JAX knows how to divide it over GPUs, and XLA doesn't.
+def fuse(ctx, *args, exported):
+    results = _export._call_exported_lowering(ctx, *args, exported=exported)
+    for f in list(ctx.module_context.module.body.operations):
+        name = re.match(r"tensy\.(attention|attention_back)_[\dx]+_([^_]+)", f.sym_name.value)
+        body = list(f.body.blocks[0]) if name else []
+        if not name or isinstance(body[0], func.CallOp):  # another function, or one that has it already
+            continue
+        types = [ir.RankedTensorType(x.type) for x in f.body.blocks[0].arguments]
+        avals = [jax.ShapeDtypeStruct(x.shape, TYPES[str(x.element_type)]) for x in types]
+        jaxpr = jax.make_jaxpr(functools.partial(globals()[name[1]], float(name[2])))(*avals)
+        fused = mlir.lower_jaxpr_to_fun(ctx.module_context, name[1], jaxpr.jaxpr, [], num_const_args=len(jaxpr.consts), in_avals=jaxpr.in_avals, out_avals=jaxpr.out_avals)
+        for op in reversed(body):
+            op.erase()
+        with ir.InsertionPoint(f.body.blocks[0]):
+            func.ReturnOp(func.CallOp(fused, list(f.body.blocks[0].arguments)).results)
+    return results
+
+call_fused = Primitive("call_tensy")
+call_fused.multiple_results = True
+call_fused.def_effectful_abstract_eval(_export._call_exported_abstract_eval)
+call_fused.def_impl(functools.partial(dispatch.apply_primitive, call_fused))
+mlir.register_lowering(call_fused, fuse)
+dispatch.prim_requires_devices_during_lowering.add(call_fused)
+
 class Program:
     """A function compiled for the shapes of its inputs. Takes and returns arrays by path."""
 
@@ -115,10 +160,12 @@ class Program:
             nr_devices=1, platforms=("cpu",), ordered_effects=(), unordered_effects=(), disabled_safety_checks=(export.DisabledSafetyCheck.platform(),),
             mlir_module_serialized=serialized(info["MLIR"]),
             calling_convention_version=export.maximum_supported_calling_convention_version, module_kept_var_idx=tuple(range(len(ins))), uses_global_constants=False, _get_vjp=None)
+        self.fused = "@tensy.attention" in info["MLIR"]
         self.backward = Program._from_bundle(f"{name}_vjp", info["Backward"]) if info.get("Backward") else None
 
     def __call__(self, arrays):
-        return dict(zip(self.outs, self.exported.call(*(arrays[k].astype(x.dtype) for k, x in self.ins.items()))))
+        inputs = [arrays[k].astype(x.dtype) for k, x in self.ins.items()]
+        return dict(zip(self.outs, call_fused.bind(*inputs, exported=self.exported) if self.fused else self.exported.call(*inputs)))
 
 class Function:
     def __init__(self, file, plans, name, types, log=None, probes=()):
@@ -159,7 +206,7 @@ class Function:
     def differentiable(self, ints):
         def program(arrays, *flags):
             wide = any(x.dtype == jnp.float64 for x in arrays.values())
-            options = {"--f64": wide, "--i32": not jax.config.jax_enable_x64, "--gpu": jax.default_backend() != "cpu"}
+            options = {"--f64": wide, "--i32": not jax.config.jax_enable_x64, "--gpu": jax.default_backend() != "cpu", "--cudnn": fuses()}
             extra = ("--static", ints) if ints else ()
             return self.program(tuple((k, x.shape) for k, x in arrays.items()), *extra, *flags, *(k for k, on in options.items() if on))
 

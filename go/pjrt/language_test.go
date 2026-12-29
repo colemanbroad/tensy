@@ -3,6 +3,7 @@ package pjrt
 import (
 	"maps"
 	"math"
+	"math/rand"
 	"regexp"
 	"slices"
 	"strings"
@@ -298,6 +299,59 @@ func TestGradientFormats(t *testing.T) {
 			o.GPU = false
 			if got := run(t, compiled(t, files, "f", o), in); !near(got[1], grad) {
 				t.Errorf("%s: the gradient of %s is %v, want %v", rule, arg, got[1], grad)
+			}
+		}
+	}
+}
+
+// Attention in 16 bits becomes calls of functions, forward and backward, with the results of the 32-bit program up to rounding.
+func TestFusedAttention(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	half := "f/y: storage bf16; compute bf16; accumulate f32\n"
+	for _, c := range []struct {
+		name, body, plan string
+		q, k, v          []int64
+		calls            int // forward and backward together
+	}{
+		{"heads", "f(q[b t h d], k[b s h d], v[b s h d])\n    y = attn(q, k, v)\n    sum{b t h d} (y + 1)^2", half, []int64{2, 5, 3, 8}, []int64{2, 7, 3, 8}, []int64{2, 7, 3, 8}, 2},
+		{"no batch", "f(q[t d], k[s d], v[d s])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{8, 7}, 2},
+		{"space", "f(q[y d b x], k[r c d b], v[b d c r])\n    y = attn(q, k, v)\n    sum{y x b d} (y + 1)^2", half, []int64{4, 8, 2, 3}, []int64{2, 5, 8, 2}, []int64{2, 8, 5, 2}, 2},
+		{"turned", "f(q[t d b], k[s d b], v[s b d])\n    y = softmax{s}(0.5 * (k *d q)) *s v\n    sum{t b d} (y + 1)^2", half, []int64{5, 8, 2}, []int64{7, 8, 2}, []int64{7, 2, 8}, 2},
+		{"loop", "f(q[t d], k[s d], v[s d])\n    y = fold n < 3 with x = q:\n        x + attn(x, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 2},
+		{"loop, recomputed", "f(q[t d], k[s d], v[s d])\n    y = fold n < 3 with x = q:\n        x + attn(x, k, v)\n    sum{t d} (y + 1)^2", half + "f/y: recompute\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 3},
+		{"second gradient", "h(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2\nf(q[t d], k[s d], v[s d]) = sum{t d} (1 + grad{q}(h)(q, k, v))^2", "h/y: storage bf16; compute bf16; accumulate f32\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 3},
+		{"kept in 32 bits", "f(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", "f/y: compute bf16; accumulate f32\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 0},
+		{"narrow", "f(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 6}, []int64{7, 6}, []int64{7, 6}, 0},
+		{"another sum", "f(q[t d], k[s d], v[s d])\n    y = exp(q *d k) *s v / sum{s} exp(q *d k)^2\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 0},
+	} {
+		files := load(t, "", "index\n    r c : Position\n    d   : Channel\n\n"+c.body+"\n")
+		in, shapes := map[string][]float64{}, map[string][]int64{"q": c.q, "k": c.k, "v": c.v}
+		for _, name := range []string{"q", "k", "v"} {
+			n := int64(1)
+			for _, d := range shapes[name] {
+				n *= d
+			}
+			for range n {
+				in[name] = append(in[name], rng.NormFloat64())
+			}
+		}
+		for arg := range shapes {
+			o := compile.Options{Float: "f32", Grad: arg, Shapes: shapes, CuDNN: true}
+			want := run(t, compiled(t, files, "f", o), in)
+			o.Plan = planned(t, c.plan)
+			p := compiled(t, files, "f", o)
+			if n := strings.Count(p.MLIR, "func.call @tensy.attention"); n != c.calls {
+				t.Errorf("%s: %d calls for the gradient of %s, want %d", c.name, n, arg, c.calls)
+			}
+			got := run(t, p, in)
+			for i := range want {
+				off, size := 0.0, 0.0
+				for j, w := range want[i] {
+					off, size = off+(got[i][j]-w)*(got[i][j]-w), size+w*w
+				}
+				if off = math.Sqrt(off / size); off > 0.02 {
+					t.Errorf("%s: result %d for %s is off by %.3f", c.name, i, arg, off)
+				}
 			}
 		}
 	}

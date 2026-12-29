@@ -40,6 +40,15 @@ mixed(p : P, x[n d], at : [n]&k, steps : int)
 none() = [i: 1.0, 2.0]
 """
 
+ATTENTION = """
+index
+    b h : Batch
+    t s : Position
+    c   : Channel
+
+heads(q[b t h c], k[b s h c], v[b s h c]) = for b h: attn(q, k, v)
+"""
+
 ## The largest relative difference between two trees.
 def worst(got, want):
     assert jax.tree.structure(got) == jax.tree.structure(want), f"{jax.tree.structure(got)} is not {jax.tree.structure(want)}"
@@ -55,6 +64,32 @@ def check(name, limit, got, want):
     far = worst(got, want)
     print(f"{name:34} largest relative difference {far:.1e}")
     assert far < limit, f"{name} differs from JAX"
+
+## Attention in 16 bits on a batch divided between all devices. Without cuDNN, plain functions take its place.
+def fused():
+    def plain(scale, q, k, v):
+        p = jax.nn.softmax(scale * jnp.einsum("bnth,bnsh->bnts", q, k, preferred_element_type="f"))
+        return jnp.einsum("bnts,bnsh->bnth", p, v, preferred_element_type="f").astype(q.dtype), jnp.zeros(q.shape[:3])
+    def plain_back(scale, q, k, v, stat, out, d):
+        return jax.vjp(lambda *x: plain(scale, *x)[0], q, k, v)[1](d)
+    def heads(q, k, v):
+        return jnp.einsum("bhts,bshc->bthc", jax.nn.softmax(jnp.einsum("bthc,bshc->bhts", q, k) / 4), v)
+    if not tensy.fuses():
+        tensy.fuses, tensy.attention, tensy.attention_back = lambda: True, plain, plain_back
+    devices = jax.devices()
+    spread = NamedSharding(jax.make_mesh((len(devices),), ("device",)), PartitionSpec("device"))
+    q, k, v = (jax.device_put(jax.random.normal(jax.random.key(i), (2 * len(devices), t, 3, 16)), spread) for i, t in enumerate((5, 7, 7)))
+    with tempfile.TemporaryDirectory() as folder:
+        file, plan = Path(folder) / "heads.tensy", Path(folder) / "heads.plan"
+        file.write_text(ATTENTION)
+        plan.write_text("*: storage bf16; compute bf16; accumulate f32\n")
+        ours = tensy.load(file, plan).heads
+        loss = lambda f: jax.jit(jax.value_and_grad(lambda *x: ((f(*x) + 1) ** 2).mean(), (0, 1, 2)))
+        step = loss(ours).lower(q, k, v)
+        assert "tensy.attention_back" in step.as_text(), "attention in 16 bits is not fused"
+        assert "all-gather" not in step.compile().as_text(), "a device computes attention for the batch of another"
+        check("fused attention", 2e-2, ours(q, k, v), heads(q, k, v))
+        check("the gradient of fused attention", 5e-2, loss(ours)(q, k, v), loss(heads)(q, k, v))
 
 ## Run all checks with numbers of 64 or 32 bits.
 def compare(wide):
@@ -189,6 +224,7 @@ def compare(wide):
 def main():
     compare(wide=True)
     compare(wide=False)
+    fused()
 
 if __name__ == "__main__":
     main()

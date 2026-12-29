@@ -49,6 +49,8 @@ type Graph struct {
 	next int
 	GPU  bool // keep convolutions, which only CPUs run faster as products of matrices
 	Loc  string
+
+	CuDNN bool // write attention in 16 bits as calls of functions
 }
 
 func New() *Graph {
@@ -479,6 +481,11 @@ func (g *Graph) Convert(x *Node, dt string) *Node {
 	}
 	if dt == "i1" {
 		return g.Cmp("NE", x, g.Fill(0, x.Dims, x.DT))
+	}
+	if dt == "bf16" {
+		if y := g.fuse(x); y != nil {
+			return y
+		}
 	}
 	return g.intern(&Node{Op: "convert", In: []*Node{x}, Dims: x.Dims, DT: dt})
 }
