@@ -66,9 +66,9 @@ install-lib:
 repl port="8787":
     go -C go run ./cmd/tensy repl --addr {{port}}
 
-# Check .tensy files (defaults to all examples)
+# Check .tensy files and plans (defaults to all examples)
 [group('tools')]
-check *files="examples/*.tensy":
+check *files="examples/*.tensy examples/*.plan":
     go -C go run ./cmd/tensy check $(realpath {{files}})
 
 # Print the signature of every function (defaults to all examples)

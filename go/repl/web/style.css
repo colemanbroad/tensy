@@ -156,22 +156,6 @@ html, body {
 .statics-item { width: 120px; flex-shrink: 0; }
 .probes-item { width: 145px; flex-shrink: 0; }
 
-.check-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--text-dim);
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px 7px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.check-pill input { margin: 0; accent-color: var(--accent-2); }
-
 .icon-btn, .mini-btn {
   background: var(--bg-panel);
   color: var(--text);

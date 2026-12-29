@@ -21,8 +21,7 @@ import (
 	"tensy/diagram"
 	"tensy/examples"
 	"tensy/pjrt"
-	"tensy/precision"
-	"tensy/schedule"
+	"tensy/plan"
 	"tensy/syntax"
 )
 
@@ -192,12 +191,10 @@ type runRequest struct {
 	Statics     map[string]int64 `json:"statics"`
 	DType       string           `json:"dtype"`
 	GradWrt     string           `json:"gradWrt"`
-	Remat       bool             `json:"remat"`
 	Seed        int64            `json:"seed"`
 	InputPreset string           `json:"inputPreset"`
 	Probes      []string         `json:"probes"`
-	Precision   string           `json:"precision"`
-	Schedule    string           `json:"schedule"`
+	Plan        string           `json:"plan"`
 }
 
 type tensor struct {
@@ -214,21 +211,20 @@ type tensor struct {
 }
 
 type runReply struct {
-	OK              bool           `json:"ok"`
-	Error           string         `json:"error,omitempty"`
-	EntryFn         string         `json:"entryFn"`
-	CompileGoMs     float64        `json:"compileGoMs"`
-	CompileXlaMs    float64        `json:"compileXlaMs"`
-	CachedXla       bool           `json:"cachedXla"`
-	ExecMs          float64        `json:"execMs"`
-	Inputs          []tensor       `json:"inputs"`
-	Outputs         []tensor       `json:"outputs"`
-	UnmatchedProbes []string       `json:"unmatchedProbes,omitempty"`
-	DefaultSchedule string         `json:"defaultSchedule,omitempty"`
-	MLIR            string         `json:"mlir"`
-	MLIRStats       map[string]int `json:"mlirStats"`
-	DiagramASCII    string         `json:"diagramAscii,omitempty"`
-	DiagramGraph    *diagram.Graph `json:"diagramGraph,omitempty"`
+	OK           bool           `json:"ok"`
+	Error        string         `json:"error,omitempty"`
+	EntryFn      string         `json:"entryFn"`
+	CompileGoMs  float64        `json:"compileGoMs"`
+	CompileXlaMs float64        `json:"compileXlaMs"`
+	CachedXla    bool           `json:"cachedXla"`
+	ExecMs       float64        `json:"execMs"`
+	Inputs       []tensor       `json:"inputs"`
+	Outputs      []tensor       `json:"outputs"`
+	Chosen       string         `json:"chosen,omitempty"` // layouts and loops, as a plan
+	MLIR         string         `json:"mlir"`
+	MLIRStats    map[string]int `json:"mlirStats"`
+	DiagramASCII string         `json:"diagramAscii,omitempty"`
+	DiagramGraph *diagram.Graph `json:"diagramGraph,omitempty"`
 }
 
 func since(t time.Time) float64 { return float64(time.Since(t).Microseconds()) / 1000 }
@@ -249,18 +245,24 @@ func (s *Server) run(r runRequest) (out runReply, err error) {
 		return out, err
 	}
 	out.DiagramASCII = out.DiagramGraph.ASCII()
-	o := compile.Options{Grad: r.GradWrt, Float: r.DType, Dims: r.Dims, Static: r.Statics, Probes: r.Probes, Remat: r.Remat}
-	if o.Precision, err = precision.Parse(r.Precision); err != nil {
-		return out, err
+	o := compile.Options{Grad: r.GradWrt, Float: r.DType, Dims: r.Dims, Static: r.Statics}
+	rules, errs := plan.Parse("plan", r.Plan)
+	if len(errs) > 0 {
+		return out, errs[0]
 	}
-	if o.Schedule, err = schedule.Parse(r.Schedule); err != nil {
-		return out, err
+	for _, path := range r.Probes {
+		rule, err := plan.Log(path)
+		if err != nil {
+			return out, err
+		}
+		rules = append(rules, rule)
 	}
+	o.Plan = rules
 	m, err := compile.Compile(files, r.Fn, o)
 	if err != nil {
 		return out, err
 	}
-	out.CompileGoMs, out.MLIR, out.UnmatchedProbes, out.DefaultSchedule = since(start), m.MLIR, m.UnmatchedProbes, m.Schedule
+	out.CompileGoMs, out.MLIR, out.Chosen = since(start), m.MLIR, m.Plan.String()
 	out.MLIRStats = map[string]int{"bytes": len(m.MLIR), "lines": strings.Count(m.MLIR, "\n")}
 	for name, op := range map[string]string{"dots": "dot_general", "convs": "convolution", "scatters": `scatter"`, "whiles": "while", "ifs": `if"`, "transposes": "transpose"} {
 		out.MLIRStats[name] = strings.Count(m.MLIR, "stablehlo."+op)

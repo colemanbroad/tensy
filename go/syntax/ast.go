@@ -13,8 +13,13 @@ type Pos struct {
 	Line, Col, End int
 }
 
-func (p Pos) At() Pos        { return p }
-func (p Pos) String() string { return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Col+1) }
+func (p Pos) At() Pos { return p }
+func (p Pos) String() string {
+	if p.Line == 0 {
+		return p.File // not a place in a file, but a flag
+	}
+	return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Col+1)
+}
 
 // Error is a message about one place in the source.
 type Error struct {

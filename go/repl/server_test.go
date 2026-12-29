@@ -108,10 +108,10 @@ func TestServer(t *testing.T) {
 	if bad.OK || len(bad.Errors) != 1 || bad.Errors[0].Line != 1 {
 		t.Errorf("a silent outer product passed: %+v", bad)
 	}
-	req := runRequest{Code: "f(x[n])\n    y = x * x\n    sum{n} y\n", Dims: map[string]int64{"n": 6}, DType: "f64", GradWrt: "x", Probes: []string{"f/y"}, Precision: "f/y: storage bf16"}
+	req := runRequest{Code: "f(x[n])\n    y = x * x\n    sum{n} y\n", Dims: map[string]int64{"n": 6}, DType: "f64", GradWrt: "x", Probes: []string{"f/y"}, Plan: "f/y: storage bf16"}
 	var out runReply
 	call("/api/run", req, &out)
 	if !out.OK || out.EntryFn != "f" || len(out.Outputs) != 3 || !strings.Contains(out.MLIR, "bf16") {
-		t.Errorf("a gradient with a probe and a precision policy: %q, %d outputs", out.Error, len(out.Outputs))
+		t.Errorf("a gradient with a probe and a plan: %q, %d outputs", out.Error, len(out.Outputs))
 	}
 }

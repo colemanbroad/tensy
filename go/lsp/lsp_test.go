@@ -509,3 +509,59 @@ func BenchmarkTable(b *testing.B) {
 		newTable(files)
 	}
 }
+
+// A plan is checked against the programs in its folder, and its paths lead to them.
+func TestPlanFiles(t *testing.T) {
+	c := start(t, map[string]string{"lib.tensy": lib, "app.tensy": app})
+	text := "# how to run it\nloss/y:         bf16; log rms\nloss/acc:       recompute\nlib/y:          log\ny/dense[o=::2]: log square\nloss/v:         tile 3\nloss/\nloss/y: compute \nz:  log s\n"
+	got := c.open("app.plan", text)
+	for _, want := range []string{"'lib/y' matches nothing to log", "there is no setting 'tile'", "a line needs a path and a setting", "compute needs one of", "there is no function 's'"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the errors lack %q: %s", want, got)
+		}
+	}
+	if n := strings.Count(got, `"message"`); n != 5 {
+		t.Errorf("%d errors, not 5: %s", n, got)
+	}
+	for _, x := range []struct {
+		method, mark string
+		want         []string
+	}{
+		{"hover", "loss/‸y:         bf16", []string{"y : [n o]float", "local of `loss`", "Leads to", "loss/y"}},
+		{"hover", "‸loss/acc", []string{"loss(x : [n i]float", "Leads to"}},
+		{"hover", "y/den‸se", []string{"Apply one layer.", "loss/y/dense"}},
+		{"hover", "recom‸pute", []string{"Repeat the steps"}},
+		{"hover", "log squ‸are", []string{"square(x[i]) → float"}},
+		{"hover", "# ho‸w to", []string{"null"}},
+		{"definition", "loss/a‸cc", []string{"app.tensy", `"line":7`}},
+		{"definition", "y/den‸se", []string{"lib.tensy", `"line":6`}},
+		{"definition", "log squ‸are", []string{"lib.tensy"}},
+		{"completion", "loss/‸\n", []string{`"label":"acc"`, `"label":"y"`, `"label":"z"`}},
+		{"completion", "y/‸dense", []string{`"label":"dense"`}},
+		{"completion", "loss/v:         ‸tile", []string{`"label":"recompute"`, `"label":"log"`}},
+		{"completion", "compute ‸", []string{`"label":"tf32"`, `"label":"bf16"`}},
+		{"completion", "log ‸s", []string{`"label":"rms"`, `"label":"lib.square"`}},
+		{"formatting", "‸loss/acc", []string{"null"}},
+		{"documentSymbol", "‸loss/acc", []string{"null"}},
+	} {
+		got := c.ask(x.method, "app.plan", text, strings.TrimSuffix(x.mark, "\n"))
+		for _, w := range x.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s at %s gave\n%s\nwithout %s", x.method, x.mark, got, w)
+			}
+		}
+	}
+	// Two programs can both have a function for logging, and a run sees only its own.
+	c.open("twin.tensy", "square(x[(i)]) = sum{i} x^2\n")
+	if got := c.open("run.plan", "loss/y: log square\n"); got != "[]" {
+		t.Error(got)
+	}
+	// A new name in the program shows up as an error in the plan.
+	if got := c.open("run.plan", "loss/acc: recompute\n"); got != "[]" {
+		t.Error(got)
+	}
+	c.open("app.tensy", strings.ReplaceAll(app, "acc", "total"))
+	if got := c.open("run.plan", "loss/acc: recompute\n"); !strings.Contains(got, "'loss/acc' matches no loop") {
+		t.Errorf("after the renaming, the plan gives %s", got)
+	}
+}

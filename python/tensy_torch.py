@@ -18,7 +18,6 @@ import json
 import os
 import platform
 import re
-import warnings
 import weakref
 from pathlib import Path
 
@@ -112,8 +111,6 @@ class Program:
         lib = _lib()
         self.handle = meta["handle"]
         self._finalizer = weakref.finalize(self, lib.tensy_free, self.handle)
-        for p in meta.get("unmatched_probes") or ():
-            warnings.warn(f'probe "{p}" matches nothing', stacklevel=4)
         self.ins = [(x["Path"], tuple(x["Dims"] or ()), DTYPES[x["DType"]]) for x in meta.get("in") or []]
         self.outs = [(x["Path"], tuple(x["Dims"] or ()), DTYPES[x["DType"]]) for x in meta.get("out") or []]
         self.in_map = {p: (dims, dt) for p, dims, dt in self.ins}
@@ -216,21 +213,15 @@ class _SplitVJP(torch.autograd.Function):
         return (None, None, None, None, *grads)
 
 class Function:
-    def __init__(self, file, name, types, precision=None, schedule=None, device="cpu", probes=()):
-        self.file = file
-        self.name = name
-        self.types = types
-        self.precision = precision
-        self.schedule = schedule
-        self.device = device
-        self.probes = tuple(probes)
+    def __init__(self, file, plans, name, types, device, probes=()):
+        self.file, self.plans, self.name, self.types, self.device, self.probes = file, plans, name, types, device, probes
 
-    ## The same function, but it returns `(result, probed)` with a dict of inner values. They are
-    ## for logging: no gradient flows back through them. The cache keeps a loop from compiling again.
+    ## The same function, but it returns `(result, logged)` with a dict of inner values, as `log` in a plan does.
+    ## No gradient flows back through them. The cache keeps a loop from compiling again.
     @functools.cache
     def probe(self, *paths):
         assert paths, "probe needs at least one path such as 'f/x'"
-        return Function(self.file, self.name, self.types, self.precision, self.schedule, self.device, (*self.probes, *paths))
+        return Function(self.file, self.plans, self.name, self.types, self.device, (*self.probes, *paths))
 
     @functools.cache
     def _compile(self, shapes, static, float_dt, split):
@@ -239,9 +230,8 @@ class Function:
             "fn": self.name,
             "shapes": {k: list(s) for k, s in shapes},
             "static": dict(static),
-            "probes": list(self.probes),
-            "precision": self.precision or "",
-            "schedule": self.schedule or "",
+            "plans": self.plans,
+            "probes": self.probes,
             "float": float_dt,
             "split": split,
             "device": self.device,
@@ -254,7 +244,7 @@ class Function:
 
     def _unpack(self, prog, out_dict):
         result = nested({k: out_dict[k] for k in prog.results})
-        if not self.probes:
+        if not prog.probes:
             return result
         logged = tree_from_paths({k.removeprefix("probe:"): out_dict[k] for k in prog.probes})
         return result, logged
@@ -293,17 +283,18 @@ class Function:
         return self._unpack(fwd, dict(zip(out_keys, out_tensors)))
 
 class Module:
-    def __init__(self, file, precision=None, schedule=None, device="cpu"):
+    def __init__(self, file, plans, device):
         out = ctypes.c_void_p()
         err = ctypes.c_void_p()
-        rc = _lib().tensy_shapes(str(file).encode(), ctypes.byref(out), ctypes.byref(err))
+        rc = _lib().tensy_shapes(file.encode(), ctypes.byref(out), ctypes.byref(err))
         assert rc == 0, _take_str(err) or "tensy_shapes failed"
         for line in _take_str(out).splitlines():
             name, params = line.split(") → ")[0].split("(", 1)
             pairs = [re.fullmatch(r"([^\[ ]+)(.*)", p).groups() for p in params.split(", ") if p]
             types = {k: rest.removeprefix(" : ") for k, rest in pairs}
-            setattr(self, name, Function(str(file), name, types, precision, schedule, device))
+            setattr(self, name, Function(file, plans, name, types, device))
 
-## Load a .tensy file for PyTorch. Precision and schedule files set formats and checkpointing.
-def load(file, precision=None, schedule=None, device="cpu"):
-    return Module(str(file), str(precision) if precision else None, str(schedule) if schedule else None, device)
+## The functions of a file, as attributes. Plans say what to log inside them, how to run and how to round.
+## With `log` in a plan, a function returns `(result, logged)`.
+def load(file, *plans, device="cpu"):
+    return Module(str(file), tuple(map(str, plans)), device)

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"tensy/precision"
+	"tensy/plan"
 	"tensy/syntax"
 )
 
@@ -481,7 +481,7 @@ func TestPaths(t *testing.T) {
 		{"f", "**/d", "stands for two values"},
 		{"same", "same/norm/d", "probe:same/norm/d"}, // one value, computed once
 	} {
-		m, err := Compile(files, c.fn, Options{Dims: map[string]int64{"i": 4}, Probes: []string{c.probe}})
+		m, err := Compile(files, c.fn, Options{Dims: map[string]int64{"i": 4}, Plan: planned(t, c.probe+": log")})
 		got := fmt.Sprint(err)
 		if err == nil {
 			var paths []string
@@ -494,14 +494,50 @@ func TestPaths(t *testing.T) {
 			t.Errorf("%s gives %s, want %s", c.probe, got, c.want)
 		}
 	}
-	for rule, want := range map[string]string{"f/a/norm": "", "norm/d": "", "f/b/c/norm": "", "f/norm/d": "", "f/c": "matched no scope or binding"} {
-		p, err := precision.Parse(rule + ": compute f64\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := Compile(files, "f", Options{Dims: map[string]int64{"i": 4}, Precision: p})
+	for rule, want := range map[string]string{"f/a/norm": "", "norm/d": "", "f/b/c/norm": "", "f/norm/d": "", "f/c": "a.plan:1:1: 'f/c' matches no function or variable"} {
+		m, err := Compile(files, "f", Options{Dims: map[string]int64{"i": 4}, Plan: planned(t, rule+": compute f64")})
 		if want == "" && (err != nil || !strings.Contains(m.MLIR, "f64")) || want != "" && !strings.Contains(fmt.Sprint(err), want) {
 			t.Errorf("a rule for %s gives %v, want %q", rule, err, want)
+		}
+	}
+}
+
+func planned(t *testing.T, text string) plan.Plan {
+	p, errs := plan.Parse("a.plan", text)
+	if len(errs) > 0 {
+		t.Fatal(errs[0])
+	}
+	return p
+}
+
+// The checker finds the lines of a plan that fit no function, without compiling any.
+func TestPlans(t *testing.T) {
+	src := "type W\n    k : [i o]float\nf(x[b i], w : W)\n    h = g(x, w)\n    y = fold i with s = 0:\n        s + sum{b o} h^2\n    y, h\ng(x[i ...], w : W) = x *i w.k\nsize(x[(i)]) = sum{i} x^2\n"
+	r := Check([]*syntax.File{syntax.Parse("a.tensy", src)})
+	if len(r.Errors) > 0 {
+		t.Fatal(r.Errors[0])
+	}
+	for line, want := range map[string]string{
+		"f/h: log; log size; bf16": "",
+		"h/g: log":                 "",
+		"(g|f)/w: storage bf16":    "", // a parameter
+		"f/w: log":                 "'f/w' matches nothing to log",
+		"g/h: f64":                 "'g/h' matches no function or variable",
+		"f/a.g: f64":               "'f/a.g' matches no function or variable. Paths leave out the file, as in f/g",
+		"f/y: recompute; save":     "",
+		"f: recompute":             "",
+		"f/h: recompute":           "'f/h' matches no loop",
+		"out_1: layout o b":        "",
+		"out_1: layout o":          "'out_1' matches no result with the indices o",
+		"f/h: log g":               "log needs a function of one argument, and g has 2",
+		"f/h: log sise":            "there is no function 'sise'",
+	} {
+		got := ""
+		for _, err := range r.Plan(planned(t, line)) {
+			got += err.Msg
+		}
+		if got != want {
+			t.Errorf("%s gives %q, want %q", line, got, want)
 		}
 	}
 }
@@ -521,6 +557,23 @@ func quoted(block string, examples map[string]string) string {
 	return ""
 }
 
+// The README shows whole plans.
+func TestReadmePlans(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, _ := filepath.Glob("../../examples/*.plan")
+	for _, p := range paths {
+		if src, err := os.ReadFile(p); err != nil || !strings.Contains(string(readme), "```text\n"+string(src)+"```") {
+			t.Errorf("the README does not show %s: %v", p, err)
+		}
+	}
+	if len(paths) == 0 {
+		t.Error("there is no plan")
+	}
+}
+
 func TestDocuments(t *testing.T) {
 	paths, err := filepath.Glob("../../examples/*.tensy")
 	if err != nil {
@@ -535,8 +588,7 @@ func TestDocuments(t *testing.T) {
 		examples[p], all = string(src), all+string(src)+"\n"
 	}
 	checked := 0
-	// The public copy keeps the first two in docs/ and has two more.
-	for _, name := range []string{"GRAMMAR.md", "PRECISION.md", "docs/grammar.md", "docs/precision.md", "docs/tour.md", "README.md"} {
+	for _, name := range []string{"docs/grammar.md", "docs/plan.md", "docs/tour.md", "README.md"} {
 		doc, err := os.ReadFile("../../" + name)
 		if err != nil {
 			continue

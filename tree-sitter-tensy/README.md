@@ -30,7 +30,17 @@ injection-regex = "^tensy$"
 file-types = ["tensy"]
 comment-token = "#"
 indent = { tab-width = 4, unit = "    " }
+
+[[language]]
+name = "tensy-plan"
+language-servers = ["tensy-lsp"]
+scope = "source.tensy-plan"
+file-types = ["plan"]
+comment-token = "#"
 ```
+
+The second language is for [plans](../docs/plan.md), which the same server checks.
+They have no grammar for highlighting yet.
 
 `just install` puts the `tensy` command in Go's bin folder, which has to be
 on the `PATH`. Otherwise write its full path in `command`.
@@ -54,4 +64,4 @@ for callers.
   function and call that has to use the same name.
 
 Go to Definition uses the first written occurrence for an implicit index
-without a declaration in its scope. Hover reports static information by default. A [compiled snapshot](../docs/precision.md#inspecting-a-compiled-run-in-the-editor) adds concrete shapes, precision and schedule origins.
+without a declaration in its scope. Hover reports static information by default. A [compiled snapshot](../docs/plan.md#in-the-editor) adds concrete shapes and formats.

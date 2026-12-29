@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"tensy/graph"
-	"tensy/precision"
+	"tensy/plan"
 	"tensy/syntax"
 )
 
@@ -193,7 +193,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), given: map[string]syntax.Pos{}, sizes: maps.Clone(file.sizes), inner: map[string][]int64{},
 		groups: map[string][]string{}, coords: map[string]*coord{},
 		path: append(slices.Clone(s.path), f.ID), calls: append(slices.Clone(s.calls), syntax.Name{Pos: e.Pos, ID: e.Fn.ID})}
-	in.mode = s.prec.At(in.path, s.mode)
+	in.mode = s.plan.Mode(in.path, s.mode)
 	if s.trail != nil {
 		in.trail = s.follow()
 	}
@@ -297,7 +297,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 			}
 		}
 		extras = append(extras, extra)
-		in.mode = s.prec.At(append(in.path, p.ID), in.mode)
+		in.mode = s.plan.Mode(append(in.path, p.ID), in.mode)
 		v = v.rename(to)
 		if v.Node != nil && v.Index != "" {
 			v.Index = "…" + args[i].Index
@@ -308,7 +308,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 			}
 		}
 		in.bindParam(p, v)
-		in.mode = s.prec.At(in.path, s.mode)
+		in.mode = s.plan.Mode(in.path, s.mode)
 	}
 	slices.SortStableFunc(extras, func(a, b []string) int { return len(b) - len(a) })
 	for _, x := range extras {
@@ -384,6 +384,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		}
 		return &out
 	})
+	in.visit(in.path, "function", f.Pos)
 	if len(in.path) > 1 {
 		in.probe(in.path, e.Pos, v)
 	}
@@ -415,6 +416,7 @@ func (s *scope) bindParam(p syntax.Param, v *Val) {
 	s.note(p.Pos, v)
 	s.vars[p.ID], s.given[p.ID] = v, p.Pos
 	s.record(p.Name, v, true)
+	s.visit(append(slices.Clone(s.path), p.ID), "parameter", p.Pos)
 }
 
 // result checks a function's value against its declaration.
@@ -451,7 +453,7 @@ func (s *scope) loop(e *syntax.Loop) *Val {
 	n := s.size(e.Pos, e.Over)
 	s.used(e.Pos, map[bool]string{true: "scan ", false: "fold "}[e.Scan]+e.Over, e.Over)
 	state := make([]*Val, len(e.Vars))
-	modes := make([]precision.Mode, len(e.Vars))
+	modes := make([]plan.Mode, len(e.Vars))
 	for i, x := range e.Init {
 		in := s.named(e.Vars[i].ID)
 		modes[i] = in.mode
@@ -472,7 +474,7 @@ func (s *scope) loop(e *syntax.Loop) *Val {
 }
 
 // run evaluates a loop, or returns a wider starting state if a step needs one.
-func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mode) (out, wider []*Val) {
+func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []plan.Mode) (out, wider []*Val) {
 	all := &Val{Items: state}
 	init := all.nodes()
 	count, before, seen, shown := len(init), len(s.found), maps.Clone(s.first), 0
@@ -523,12 +525,12 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 			}
 		}
 		for _, p := range s.found[before:] {
-			p.steps = pick{by: 1, count: n}
+			p.steps = plan.Pick{By: 1, Count: n}
 			if _, ok := p.rest[e.Over]; ok {
-				p.steps = p.take(e.Over, n)
+				p.steps = s.entries(p, e.Over, n)
 			}
 			for _, x := range p.v.nodes() {
-				s.g.Keep(x, p.steps.from, p.steps.by, max(p.steps.count, 1))
+				s.g.Keep(x, p.steps.From, p.steps.By, max(p.steps.Count, 1))
 			}
 		}
 		return after
@@ -541,9 +543,9 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 		return nil, wider
 	}
 	body := done[0].In[0].Body
-	choice := s.schedule.Backward(s.path)
-	body.Remat = choice.Value == "recompute" || choice.Value == "" && s.opts.Remat
-	s.loops = append(s.loops, looped{strings.Join(s.path, "/"), choice.Line, body})
+	body.Remat = s.plan.Loop(s.path) == "recompute"
+	s.visit(s.path, "loop", e.Pos)
+	s.loops = append(s.loops, looped{strings.Join(s.path, "/"), body})
 	extra := done[count:] // what the steps kept
 	stack := func(v *Val, steps int64) *Val {
 		return v.each(func(x *Val) *Val {
@@ -559,8 +561,8 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []precision.Mod
 		}
 	}
 	for _, p := range s.found[before:] {
-		p.v = stack(p.v, p.steps.count)
-		if p.steps.one {
+		p.v = stack(p.v, p.steps.Count)
+		if p.steps.One {
 			p.v = p.v.each(func(x *Val) *Val { return &Val{Node: s.g.At(x.Node, 0, s.g.Int(0)), Axes: x.Axes[1:], Index: x.Index} })
 		}
 	}

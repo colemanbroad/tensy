@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"tensy/graph"
-	"tensy/precision"
+	"tensy/plan"
 	"tensy/syntax"
 )
 
@@ -28,7 +28,7 @@ type scope struct {
 	path    []string      // the functions and variables that led here, as in f/y/g
 	calls   []syntax.Name // the functions among them, each where it was called
 	trail   *trail
-	mode    precision.Mode
+	mode    plan.Mode
 }
 
 // coord is an index bound by `for` or a loop.
@@ -788,7 +788,7 @@ func (s *scope) never(at syntax.Pos, amount int64, format string, args ...any) {
 func (s *scope) named(n string) *scope {
 	in := *s
 	in.path = append(slices.Clone(s.path), n)
-	in.mode = s.prec.At(in.path, s.mode)
+	in.mode = s.plan.Mode(in.path, s.mode)
 	return &in
 }
 
@@ -813,7 +813,7 @@ func (s *scope) assign(st *syntax.Assign) {
 		s.fail(st.Pos, "%d names cannot unpack %s%s", len(st.Targets), v, hint)
 	}
 	for i, t := range st.Targets {
-		s.mode = s.prec.At(append(s.path, t.ID), saved)
+		s.mode = s.plan.Mode(append(s.path, t.ID), saved)
 		s.set(t, v.Items[i], true)
 	}
 }
@@ -831,12 +831,14 @@ func (s *scope) set(n syntax.Name, v *Val, storage bool) {
 	s.note(n.Pos, v)
 	s.vars[n.ID] = v
 	s.record(n, v, storage)
-	s.probe(append(slices.Clone(s.path), n.ID), n.Pos, v)
+	path := append(slices.Clone(s.path), n.ID)
+	s.visit(path, "variable", n.Pos)
+	s.probe(path, n.Pos, v)
 }
 
 // store rounds the floating parts of a value to the storage format.
 func (s *scope) store(v *Val) *Val {
-	if s.prec == nil {
+	if !s.plan.Rounds {
 		return v
 	}
 	return v.each(func(x *Val) *Val {

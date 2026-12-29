@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"tensy/graph"
+	"tensy/plan"
 	"tensy/syntax"
 )
 
@@ -19,10 +20,21 @@ type Report struct {
 	Calls  map[syntax.Expr]Inferred
 	Homes  syntax.Homes
 	Uses   map[string]map[string][]Use // of each index of a function, by the function's Key
+	Places map[string]Place            // where each path leads, from every function
+	files  []*syntax.File
+}
+
+// Place is what a path such as gpt2/x leads to.
+type Place struct {
+	Path []string
+	Kind string // function, variable, parameter or result
+	Def  syntax.Pos
+	Loop bool     // it has a loop
+	Axes []string // of a result
 }
 
 func newReport(files []*syntax.File) *Report {
-	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files)}
+	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files), Places: map[string]Place{}, files: files}
 }
 
 // Inferred holds the indices of a call that leaves them out.
@@ -140,6 +152,10 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 				v = v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) })
 				t.measure(v)
 				r.Shown[r.Homes.Key(f.Name)] = signature(f, v)
+				v.paths("out", func(path string, x *Val) {
+					at := f.ID + " " + path + " " + strings.Join(names(x.Axes), " ") // results of different functions have the same paths
+					r.Places[at] = Place{[]string{path}, "result", f.Pos, false, names(x.Axes)}
+				})
 			}
 			return err
 		}
@@ -158,6 +174,56 @@ func (c *Compiler) attempt(f *syntax.Func) (v *Val, err *syntax.Error) {
 		}
 	}()
 	return c.enter(f), nil
+}
+
+// visit remembers where a path leads, for the editor and for checking plans.
+func (s *scope) visit(path []string, kind string, def syntax.Pos) {
+	if s.report == nil || len(path) == 0 {
+		return
+	}
+	key := strings.Join(path, "/")
+	switch old, seen := s.report.Places[key]; {
+	case kind == "loop" && seen:
+		old.Loop = true
+		s.report.Places[key] = old
+	case kind == "loop":
+		s.report.Places[key] = Place{Path: slices.Clone(path), Def: def, Loop: true}
+	default:
+		s.report.Places[key] = Place{slices.Clone(path), kind, def, old.Loop, nil}
+	}
+}
+
+// Plan reports the lines of a plan that fit nothing, whichever function runs.
+func (r *Report) Plan(p plan.Plan) (errs []*syntax.Error) {
+	fit := p.Resolver()
+	for _, x := range r.Places {
+		if x.Kind == "result" {
+			fit.Layout(x.Path[0], x.Axes)
+			continue
+		}
+		fit.Mode(x.Path, plan.Mode{})
+		if x.Kind != "parameter" && len(x.Path) > 1 {
+			fit.Logs(x.Path)
+		}
+		if x.Loop {
+			fit.Loop(x.Path)
+		}
+	}
+	errs = fit.Unused(r.Homes.PathHint)
+	for _, rule := range p {
+		// An editor has all programs of a folder here, so the same name in several of them is no error.
+		known := rule.Key != "log" || slices.ContainsFunc(r.files, func(f *syntax.File) bool {
+			return slices.ContainsFunc(f.Funcs, func(fn *syntax.Func) bool {
+				return len(rule.Args) == 1 && fn.ID == rule.Args[0] && len(fn.Params) == 1
+			})
+		})
+		if !known {
+			if _, err := measure(r.files, rule); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errs
 }
 
 func signature(f *syntax.Func, v *Val) string {

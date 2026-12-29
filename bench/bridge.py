@@ -2,7 +2,6 @@
 
 import sys
 import tempfile
-import warnings
 from pathlib import Path
 
 import jax
@@ -75,7 +74,7 @@ def compare(wide):
         theirs = lambda p, x: mixed(p, x, at, 3)
         check("no inputs", 1e-9, module.none(), jnp.array([1.0, 2.0], jnp.float32))
         check("several results", 1e-13 * loose, ours(p, x), theirs(p, x))
-        check("products in tf32", 1e-2, tensy.load(file, precision="bench/tf32.prec").mixed(p, x, at, steps=3), theirs(p, x))
+        check("products in tf32", 1e-2, tensy.load(file, "bench/tf32.plan").mixed(p, x, at, steps=3), theirs(p, x))
         (y, i, q), pull = jax.vjp(ours, p, x)
         seeds = (jnp.cos(y), np.zeros(i.shape, jax.dtypes.float0), jax.tree.map(jnp.sin, q))
         check("the gradient of several results", 1e-13 * loose, pull(seeds), jax.vjp(theirs, p, x)[1](seeds))
@@ -100,16 +99,23 @@ def compare(wide):
             tensy.tensy = orig_tensy
         check("single-compile non-scalar grad", 1e-12 * loose, g, jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x))
 
-        # Schedule support (recompute loop in backward) and bf16 internal precision with split residuals.
-        sched_file = Path(folder) / "mixed.sched"
-        sched_file.write_text("mixed/y: recompute\n")
-        remat_mod = tensy.load(file, schedule=sched_file)
-        remat_g = jax.jit(jax.grad(lambda p, x: (remat_mod.mixed(p, x, at, steps=3)[0] ** 2).mean()))(p, x)
-        check("recompute schedule in jit+grad", 1e-12 * loose, remat_g, jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x))
+        # A plan that recomputes a loop and logs from it, and one with bf16 between the forward and backward programs.
+        plan = Path(folder) / "mixed.plan"
+        plan.write_text("mixed/y: recompute\nmixed/y/y[step=::2]: log rms\n")
+        planned = tensy.load(file, plan)
 
-        bf16_file = Path(folder) / "bf16.prec"
+        def planned_loss(p, x):
+            out, logged = planned.mixed(p, x, at, steps=3)
+            return (out[0] ** 2).mean(), logged["mixed/y/y/rms[step=::2]"]
+
+        y0 = x @ p["w"] + p["b"]
+        sizes = jnp.stack([jnp.sqrt(jnp.mean(y ** 2)) for y in (y0, jnp.sin(jnp.sin(y0)))])
+        check("recompute and log in a plan", 1e-12 * loose, jax.jit(jax.grad(planned_loss, has_aux=True))(p, x),
+              (jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x), sizes))
+
+        bf16_file = Path(folder) / "bf16.plan"
         bf16_file.write_text("*: f32\nmixed/y: storage bf16\n")
-        bf16_mod = tensy.load(file, precision=bf16_file)
+        bf16_mod = tensy.load(file, bf16_file)
         bf16_g = jax.jit(jax.grad(lambda p, x: (bf16_mod.mixed(p, x, at, steps=3)[0] ** 2).mean()))(p, x)
         check("bf16 residuals in split VJP", 5e-2, bf16_g, jax.grad(lambda p, x: (theirs(p, x)[0] ** 2).mean())(p, x))
 
@@ -130,10 +136,12 @@ def compare(wide):
 
         assert module.mixed.probe("mixed/y") is module.mixed.probe("mixed/y"), "a probe compiles again on each call"
 
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        try:
             module.mixed.probe("mixed/missing")(p, x, at, steps=3)
-            assert any("matches nothing" in str(w.message) for w in caught), f"expected warning for unmatched probe, got {caught}"
+            refused = False
+        except AssertionError as e:
+            refused = "matches nothing to log" in str(e)
+        assert refused, "a probe that leads nowhere is not refused"
 
         def train(f):
             step = lambda p, _: (lambda v, g: (jax.tree.map(lambda a, b: a - 0.1 * b, p, g), v))(*jax.value_and_grad(lambda p: (f(p, x)[0] ** 2).mean())(p))

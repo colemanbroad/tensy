@@ -69,7 +69,7 @@ temporary bytes for gradients.
 
 This applies to [single-use reductions](../docs/grammar.md#tuple-coordinates).
 Extra readers and partial reductions can materialize the patch. Shape
-tracing in JAX and probes, inspection or precision policies in Go can
+tracing in JAX and probes, inspection or plans in Go can
 also keep the named value. Min and max can need old accumulators during
 differentiation.
 

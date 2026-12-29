@@ -50,7 +50,7 @@ def main():
     for name, (loss, args, natives) in MODELS.items():
         args = tuple(jax.tree.map(lambda x: jnp.asarray(x, jnp.float32 if x.dtype == np.float64 else jnp.int32), args()).values())
         file = f"examples/{name}.tensy"
-        ours = {"Tensy": tensy.load(file), "Tensy tf32": tensy.load(file, precision="bench/tf32.prec")}
+        ours = {"Tensy": tensy.load(file), "Tensy tf32": tensy.load(file, "bench/tf32.plan")}
         fs = {k: jax.value_and_grad(getattr(module, loss)) for k, module in ours.items()} | {"Tensy for CPUs": for_cpu(file, loss)}
         for k, f in natives.items():
             fs |= {k: exact(jax.value_and_grad(f)), f"{k} tf32": jax.value_and_grad(f)}

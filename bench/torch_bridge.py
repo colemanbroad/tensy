@@ -7,7 +7,6 @@ import math
 import sys
 import tempfile
 import time
-import warnings
 from pathlib import Path
 
 import torch
@@ -179,7 +178,7 @@ def run_suite(dtype):
     uloss_ref.backward()
     check("unet loss + grads", tol, {"loss": uloss_t.detach(), "g": grads_of(w_t)}, {"loss": uloss_ref.detach(), "g": grads_of(w_ref)})
 
-    # 3. Non-scalar composed layer, partial grad_outputs, no_grad, schedule, bf16, probes, Adam step.
+    # 3. Non-scalar composed layer, partial grad_outputs, no_grad, plans, probes, Adam step.
     with tempfile.TemporaryDirectory() as folder:
         src = Path(folder) / "mixed.tensy"
         src.write_text(PROGRAM)
@@ -212,25 +211,28 @@ def run_suite(dtype):
         (y_r.sin().sum() + q_r["w"].cos().sum() + q_r["b"].sum()).backward()
         check("full multi-output backward", tol, grads_of(p_t), grads_of(p_ref))
 
-        # Schedule (recompute loop)
-        sched = Path(folder) / "mixed.sched"
-        sched.write_text("mixed/y: recompute\n")
-        remat = tensy.load(src, schedule=sched)
+        # A plan that recomputes a loop and logs from it
+        sched = Path(folder) / "mixed.plan"
+        sched.write_text("mixed/y: recompute\nmixed/y/y[step=::2]: log rms\n")
+        remat = tensy.load(src, sched)
         p_t, p_ref = clone_req_grad(p_init), clone_req_grad(p_init)
-        (remat.mixed(p_t, x_in, at, steps=3)[0] ** 2).mean().backward()
+        out, logged = remat.mixed(p_t, x_in, at, steps=3)
+        (out[0] ** 2).mean().backward()
         (torch_mixed(p_ref, x_in, at, 3)[0] ** 2).mean().backward()
-        check("recompute schedule backward", tol, grads_of(p_t), grads_of(p_ref))
+        y0 = x_in @ p_init["w"] + p_init["b"]
+        sizes = torch.stack([y.square().mean().sqrt() for y in (y0, torch.sin(torch.sin(y0)))])
+        check("recompute and log in a plan", tol, {"g": grads_of(p_t), "s": logged["mixed/y/y/rms[step=::2]"]}, {"g": grads_of(p_ref), "s": sizes})
 
         # bf16 storage residuals through split VJP
-        prec = Path(folder) / "bf16.prec"
+        prec = Path(folder) / "bf16.plan"
         prec.write_text("*: f32\nmixed/y: storage bf16\n")
-        bf16_mod = tensy.load(src, precision=prec)
+        bf16_mod = tensy.load(src, prec)
         p_t, p_ref = clone_req_grad(p_init), clone_req_grad(p_init)
         (bf16_mod.mixed(p_t, x_in, at, steps=3)[0] ** 2).mean().backward()
         (torch_mixed(p_ref, x_in, at, 3)[0] ** 2).mean().backward()
         check("bf16 split residuals backward", 5e-2, grads_of(p_t), grads_of(p_ref))
 
-        # Probes (sliced loop probe + chained probe + backward + unmatched warning)
+        # Probes (sliced loop probe + chained probe + backward + a path that leads nowhere)
         p_t, p_ref = clone_req_grad(p_init), clone_req_grad(p_init)
         (res_p, logged) = mod.mixed.probe("mixed/y/y[step=::2]").probe("mixed/y")(p_t, x_in, at, steps=4)
         (res_p[0] ** 2).mean().backward()
@@ -239,11 +241,12 @@ def run_suite(dtype):
         check("sliced loop probe + backward", tol, {"g": grads_of(p_t), "s": logged["mixed/y/y[step=::2]"], "y": logged["mixed/y"]},
               {"g": grads_of(p_ref), "s": torch.stack([y0, torch.sin(torch.sin(y0))]), "y": torch.sin(torch.sin(torch.sin(torch.sin(y0))))})
 
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            with torch.no_grad():
-                mod.mixed.probe("mixed/missing")(p_init, x_in, at, steps=3)
-            assert any("matches nothing" in str(w.message) for w in caught), f"expected warning, got {caught}"
+        try:
+            mod.mixed.probe("mixed/missing")(p_init, x_in, at, steps=3)
+            refused = False
+        except AssertionError as e:
+            refused = "matches nothing to log" in str(e)
+        assert refused, "a probe that leads nowhere is not refused"
 
         # The same probes give the same function, so a loop does not compile again
         assert mod.mixed.probe("mixed/y") is mod.mixed.probe("mixed/y"), "a probe compiles again on each call"

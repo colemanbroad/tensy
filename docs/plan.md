@@ -1,0 +1,199 @@
+# Plans
+
+A `.tensy` file holds only the math. A `.plan` file says what to log from it, how to
+run it and how to round it. Keep the plan with the settings of a run, because it can
+change the results.
+
+## A first plan
+
+Save this as `project.tensy`.
+
+```tensy
+project(x[b i], w[i o])
+    h = x *i w
+    sum{o} h
+
+main()
+    |b| = 2
+    |i| = 3
+    |o| = 5
+    project(for b i: b + i / 3, for i o: sin(i + 3 * o))
+```
+
+Save this as `project.plan`.
+
+```text
+*:          f32                                             # 32 bits, unless a line below says otherwise
+project/h:  storage bf16; compute bf16; accumulate f32      # one product in 16 bits
+project/h:  log; log rms                                    # look at it, and at its typical size
+```
+
+`tensy run project.tensy project.plan` prints the result and the logged values. The
+product takes BF16 operands and adds up in FP32. Binding it to `h` rounds it to BF16,
+and widening it later can't recover the discarded bits.
+
+## Lines
+
+A line is a path, a colon, and settings separated by `;`. A `#` starts a comment.
+[Paths](grammar.md#paths) list the functions and variables that lead to a value, and
+the end of a path is enough. So `mlp` matches every call to that function or binding of
+that name, and `mha/z` or `r/mha` narrow the match. `*` matches one name, `**` any
+number and `(a|b)` either name.
+
+| Setting | What it does | Changes the result? |
+| --- | --- | --- |
+| `log` | Also returns the value | no |
+| `log f` | Returns `f` of the value | no |
+| `recompute`, `save` | Computes loop steps again in the backward pass, or stores them | no |
+| `layout i j` | Orders the indices of a result in memory | no |
+| `storage`, `compute`, `accumulate` | [Rounds](#choosing-formats) to a format | yes |
+
+A line that fits nothing in the program is an error, and so is a line with a setting
+that has no use there, such as `recompute` for a value without a loop.
+
+`tensy run`, `tensy hlo` and `tensy bind` take any number of plans behind the program.
+If two lines disagree, the later one wins. `tensy check project.tensy project.plan`
+finds the lines that fit no function, without running anything.
+
+There are no variables, conditions or expressions in a plan. Anything that needs them
+is math, and belongs in a function. Lengths, learning rates and data are arguments of
+`main`.
+
+## Logging
+
+`g/loss[step=::10]: log` returns the loss of every tenth step of a loop. The brackets
+pick entries of any index, either one as in `[layer=-1]` or a slice as in Python.
+Steps that you leave out take no memory.
+
+`log f` passes the value through a function with one argument, and only keeps what it
+returns. The standard library has `rms(x[(i)]) = sqrt(mean{i} x^2)`, the typical size of
+the entries. A function of your own works too, with its file in front if it isn't in the
+program itself. For a record, such as the gradients of all weights, the function gets one
+field at a time. Inside `for b:`, it gets the value for one `b`, as if you had called it
+there. It computes in the format of the inputs, so a value in 16 bits is measured in 32.
+
+`--probe 'g/loss[step=::10]'` is the same as a line with `log`, for a quick look.
+
+## Recomputing and layout
+
+`recompute` repeats the steps of a loop in the backward pass instead of storing
+their values. It covers every loop at or below its path, and the innermost line
+decides. For the GPT-2 example with 8 layers, `gpt2/x: recompute` lowers the
+workspace from 102 to 22 MiB and takes 28% longer. `save` is the default, and is there to
+exclude a part of a larger scope.
+
+`out.wp: layout dim pos` orders the indices of a result in memory, and has to list all of
+them. The results are called `out`, or `out_0`, `out_1` and so on if there are several.
+
+`tensy hlo --dump-plan` prints what the compiler chose for a program, as a plan.
+`tensy hlo --summary` prints how many operations of each kind it has, how much each
+loop saves for the gradient, and the largest values.
+
+## Choosing formats
+
+| Setting | What it controls |
+| --- | --- |
+| `storage` | Rounding at bindings, function parameters and returns, including floating fields of records |
+| `compute` | Floating arithmetic and rounding of contraction operands |
+| `accumulate` | Reduction and contraction result types, including sums, means and dots |
+
+Each accepts `bf16`, `f32` or `f64`. A format by itself sets all three.
+The default is FP32. The flag `--f64` of `tensy hlo` and `tensy bind` sets the host
+interface and default precision to FP64. A plan changes internal precision while inputs,
+outputs and logged values retain the host format. Integer values, bounded indices
+and masks keep their types.
+
+`compute` also accepts `tf32`, for [faster products on a GPU](#f32-on-a-gpu).
+
+Everything below a path inherits its formats. At each path, the last matching line for
+each setting wins. A line for a variable governs its whole expression, including calls
+inside it, while its siblings keep the formats around them. A parameter or one name of an
+unpacked tuple only controls storage, because it has no expression of its own. A `*`
+alone sets what the program starts with.
+
+The backward pass uses the formats of the values that it differentiates.
+
+The compiler emits StableHLO conversions. For native convolutions and dots
+other than BF16 to FP32, it converts compute operands to the accumulation
+format before the operation. Choosing a narrower accumulator can therefore
+round operands again. The backend controls physical buffers, fusion and
+instruction selection. Measure memory and speed on the intended device.
+
+## f32 on a GPU
+
+`f32` means all 32 bits on every device. Recent NVIDIA GPUs multiply matrices
+faster if they first round the operands to about three digits, a format called
+TF32. XLA does that by default. Tensy asks it for all bits, in products of
+matrices and convolutions, forward and backward. This line allows the rounding:
+
+```
+*: compute tf32
+```
+
+Use a path to allow it only for some values, such as `mlp: compute tf32`. The
+sums still have the format of `accumulate`, and the line has no effect if that
+is `bf16` or `f64`. On a CPU, it can only change the last bits.
+
+On an NVIDIA L4, it made large GPT-2, U-Net and UNETR losses with their
+gradients 20 to 32% faster. Without it, all examples were as accurate as on a
+CPU. With it, the error of several gradients grew from below 1e-6 to about 1e-3.
+`python -m bench.gpu` measures this again.
+
+## In the editor
+
+The [language server](../tree-sitter-tensy/README.md) checks a plan against the programs
+in its folder. It completes paths and settings, shows what a path leads to, and jumps
+there. When you rename a variable, the lines of an open plan that no longer fit turn into
+errors.
+
+To see what the compiler made of a plan, add `--inspect` to `tensy hlo`. It prints JSON
+instead of StableHLO. Save the result beside the source as `.tensy-inspect.json`.
+
+```sh
+tensy hlo --inspect --fn project --dims b=2,i=3,o=5 project.tensy project.plan > .tensy-inspect.json
+```
+
+Hovering over `h` then adds this line below its type.
+
+```text
+project  [b=2 o=5] bf16, computed in bf16, summed in f32
+```
+
+A function that is called several times has one line per call, up to four.
+Parameters and the parts of an unpacked tuple show only their format, since
+nothing is computed there. The device can still change how it stores and
+combines operations.
+
+The editor never compiles anything itself. It ignores the file once a source or
+the plan has changed, including unsaved edits. It does not notice other lengths, so make
+a new file after those, or delete it. The file contains absolute paths and is meant for
+local use.
+
+## Four plans for JEM2
+
+We compared [four plans](research/jem/precision/) on the same seeded
+training step, after checking its loss, gradients and next state against
+PyTorch. The storage plan rounds bindings in
+`mlp` and `mha/z` to BF16. The mixed plan also uses BF16 compute there
+and keeps FP32 accumulation. All runs use FP32 host values, including the
+FP64 internal reference.
+
+| Plan | CPU median ms | Temporary MiB | Absolute loss error | Relative gradient L2 error | Max absolute weight error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference | 9.024 | 50.02 | 0 | 0 | 0 |
+| FP32 | 5.719 | 24.98 | 0 | 5.66e-7 | 1.49e-8 |
+| BF16 storage | 6.321 | 24.77 | 5.13e-5 | 2.72e-3 | 3.70e-6 |
+| Mixed | 7.116 | 24.35 | 1.03e-5 | 3.89e-3 | 9.84e-6 |
+
+These are results from one PJRT CPU run. Each timing covers the same step
+with unchanged inputs, repeated ten times after three warmups. Compilation
+is excluded. Temporary memory is the executable's workspace estimate.
+Total peak memory and long-run convergence remain unmeasured.
+
+FP32 was fastest in this run. The two BF16 plans increased gradient
+error and barely reduced workspace. The loss alone obscures the difference
+between them.
+
+The attention weights of all layers are the largest saved values. The line
+`*: recompute` computes each layer again in the backward pass instead, which
+lowers the FP32 workspace to 15.25 MiB.

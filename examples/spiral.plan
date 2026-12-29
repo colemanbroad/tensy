@@ -1,0 +1,3 @@
+g/loss[step=::10]:  log
+g[step=::100]:      log rms
+net:                storage bf16; compute bf16; accumulate f32

@@ -214,7 +214,6 @@ activations(x[i]) → Curves
   const elPreset = $('preset-select');
   const elDType = $('dtype-select');
   const elGrad = $('grad-select');
-  const elRemat = $('remat-check');
   const elSeed = $('seed-input');
   const elReroll = $('reroll-btn');
   const elRunBtn = $('run-btn');
@@ -255,9 +254,8 @@ activations(x[i]) → Curves
   const elDiagContent = $('diagram-content');
   const elMlirBadges = $('mlir-badges');
   const elMlirCode = $('mlir-code-view');
-  const elPrecEditor = $('prec-editor');
-  const elSchedEditor = $('sched-editor');
-  const elSchedDefault = $('sched-default-view');
+  const elPlan = $('plan-editor');
+  const elChosen = $('plan-chosen-view');
 
   // ---- Helpers ----
   function escHtml(s) {
@@ -609,12 +607,10 @@ activations(x[i]) → Curves
       statics: parseKV(elStatics.value),
       dtype: elDType.value,
       gradWrt: elGrad.value,
-      remat: elRemat.checked,
       seed: parseInt(elSeed.value, 10) || 42,
       inputPreset: state.inputPreset,
       probes: (elProbes.value || '').split(/[\s,]+/).filter(Boolean),
-      precision: elPrecEditor.value,
-      schedule: elSchedEditor ? elSchedEditor.value : '',
+      plan: elPlan.value,
     };
 
     try {
@@ -661,7 +657,7 @@ activations(x[i]) → Curves
         state.diagData = { graph: data.diagramGraph, ascii: data.diagramAscii || '' };
         renderDiagram();
       }
-      if (elSchedDefault) elSchedDefault.textContent = data.defaultSchedule || '';
+      elChosen.textContent = data.chosen || '';
     } catch (err) {
       showRunError('Request failed: ' + err.message);
     } finally {
@@ -1672,7 +1668,7 @@ activations(x[i]) → Curves
     elDims.value = p.dims || '';
     elStatics.value = p.statics || '';
     elProbes.value = '';
-    elPrecEditor.value = '';
+    elPlan.value = '';
     elDType.value = p.dtype || 'f32';
     state.cmap = p.cmap || 'viridis';
     state.scale = p.scale || 'auto';
@@ -1783,15 +1779,14 @@ activations(x[i]) → Curves
   $('diag-refresh-btn').addEventListener('click', fetchDiagram);
 
   $('mlir-copy-btn').addEventListener('click', () => navigator.clipboard?.writeText(elMlirCode.textContent || ''));
-  $('sched-use-default-btn')?.addEventListener('click', () => {
-    if (elSchedEditor && elSchedDefault) elSchedEditor.value = elSchedDefault.textContent || '';
+  $('plan-chosen-btn').addEventListener('click', () => {
+    elPlan.value = elChosen.textContent;
   });
-  $('sched-clear-btn')?.addEventListener('click', () => {
-    elPrecEditor.value = '';
-    if (elSchedEditor) elSchedEditor.value = '';
+  $('plan-clear-btn').addEventListener('click', () => {
+    elPlan.value = '';
     runCode();
   });
-  $('sched-apply-btn')?.addEventListener('click', runCode);
+  $('plan-apply-btn').addEventListener('click', runCode);
 
   window.addEventListener('resize', () => {
     if (state.runData && state.runData.ok) renderCurrentTensor();

@@ -28,8 +28,11 @@ type message struct {
 		TextDocument   struct{ URI, Text string }
 		ContentChanges []struct{ Text string }
 		Position       struct{ Line, Character int }
-		Context        struct{ IncludeDeclaration bool }
-		NewName        string
+		Context        struct {
+			IncludeDeclaration bool
+			TriggerCharacter   string
+		}
+		NewName string
 	}
 }
 
@@ -197,7 +200,7 @@ func (s *server) refresh(dir string) {
 		}
 	}
 	for p, text := range s.texts {
-		if filepath.Dir(p) == dir {
+		if filepath.Dir(p) == dir && !isPlan(p) {
 			texts[p] = text
 		}
 	}
@@ -208,12 +211,16 @@ func (s *server) refresh(dir string) {
 	slices.SortFunc(files, func(a, b *syntax.File) int { return strings.Compare(a.Path, b.Path) })
 	f.table = newTable(syntax.Complete(files, os.ReadFile))
 	f.remember()
-	for p := range s.texts {
+	for p, text := range s.texts {
 		if filepath.Dir(p) != dir {
 			continue
 		}
+		errs := f.report.Errors
+		if isPlan(p) {
+			errs = f.wrong(p, text)
+		}
 		found := []object{}
-		for _, e := range f.report.Errors {
+		for _, e := range errs {
 			if e.File == p {
 				msg := e.Msg
 				if e.From != nil {
@@ -271,7 +278,7 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 			"definitionProvider": true, "referencesProvider": true, "documentHighlightProvider": true, "documentSymbolProvider": true,
 			"documentFormattingProvider": true,
 			"renameProvider":             object{"prepareProvider": true},
-			"completionProvider":         object{"triggerCharacters": []string{".", "{", "[", ":", "*", "|"}},
+			"completionProvider":         object{"triggerCharacters": []string{".", "{", "[", ":", "*", "|", "/"}},
 		}}, nil
 	}
 	f, line, col := s.folders[dir], m.Params.Position.Line, m.Params.Position.Character
@@ -279,6 +286,12 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 		return nil, nil
 	}
 	if m.Method == "textDocument/completion" {
+		if isPlan(path) {
+			return f.completePlan(s.texts[path], line, col), nil
+		}
+		if m.Params.Context.TriggerCharacter == "/" {
+			return []object{}, nil // a division, and only a path in a plan
+		}
 		return f.complete(path, strings.Split(s.texts[path], "\n"), line, col), nil
 	}
 	if f.stale {
@@ -286,6 +299,9 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 	}
 	if f.table == nil {
 		return nil, nil
+	}
+	if isPlan(path) {
+		return f.inPlan(m.Method, path, s.texts[path], line, col, s.source), nil
 	}
 	switch m.Method {
 	case "textDocument/documentSymbol":

@@ -19,24 +19,24 @@ import (
 	"tensy/diagram"
 	"tensy/format"
 	"tensy/lsp"
-	"tensy/precision"
+	"tensy/plan"
 	"tensy/repl"
-	"tensy/schedule"
 	"tensy/syntax"
 )
 
 const usage = `tensy runs named-index tensor programs with XLA
 
-  tensy run     [-o OUT.npz] [--probe PATHS] [--schedule FILE] [--precision FILE] FILE... [x=DATA...]    run main
-  tensy check   FILE...
+  tensy run     [-o OUT.npz] [--probe PATHS] FILE... [PLAN...] [x=DATA...]    run main
+  tensy check   FILE... [PLAN...]
   tensy shapes  FILE...
   tensy fmt     [-w | --check] [--lint] [--ascii] FILE...
   tensy diagram --fn F [--format ascii|mermaid|dot] FILE...
-  tensy hlo     --fn F [OPTIONS] FILE...
+  tensy hlo     --fn F [OPTIONS] FILE... [PLAN...]
   tensy repl    [--addr 127.0.0.1:8787]
-  tensy bind    --fn F [OPTIONS] [--pkg NAME] FILE...    Go code that calls F
+  tensy bind    --fn F [OPTIONS] [--pkg NAME] FILE... [PLAN...]    Go code that calls F
   tensy lsp     the language server, on standard input and output
 
+PLAN is a .plan file, which says what to log, how to run and how to round.
 DATA is numbers such as 0.1 or [[1, 2], [3, 4]], or a .csv, .npy or .npz file.
 
 Options for compiling:
@@ -44,19 +44,16 @@ Options for compiling:
   --dims b=4,p=64      length of each index
   --shapes w.k=3x4x8   shape of a single input, when a name has several lengths
   --static k=2         integer arguments fixed when compiling
-  --probe f/x,**/ex    also return these inner values
-  --schedule FILE      layouts and checkpointing
-  --precision FILE     numerical formats
+  --probe f/x,**/ex    also return these inner values, as log does in a plan
   --split              also print a program that turns a gradient for each result into
                        one for each parameter (with --json)
   --f64                use f64 instead of f32
   --i32                integers have 32 bits outside, as in JAX
   --gpu                keep convolutions that only a CPU runs faster as products of matrices
-  --remat              recompute loop steps in the backward pass
   --json               print inputs, outputs and StableHLO as JSON
   --summary            print how many operations there are, what loops save and the largest values
   --inspect            print the choices made as JSON
-  --dump-schedule      print the choices made as a schedule`
+  --dump-plan          print the layouts and loops that the compiler chose, as a plan`
 
 func fatal(err error) {
 	fmt.Fprintln(os.Stderr, err)
@@ -138,51 +135,53 @@ func numbers(list string) map[string]int64 {
 	return out
 }
 
-// outside holds the flags that refer to a program by its paths: what to log, how to run it and how to round.
-type outside struct{ probe, schedule, precision *string }
-
-func newOutside(f *flag.FlagSet) outside {
-	return outside{f.String("probe", "", ""), f.String("schedule", "", ""), f.String("precision", "", "")}
+// split separates the plans from the other arguments.
+func split(args []string) (plans, others []string) {
+	for _, arg := range args {
+		if filepath.Ext(arg) == ".plan" && !strings.Contains(arg, "=") {
+			plans = append(plans, arg)
+		} else {
+			others = append(others, arg)
+		}
+	}
+	return plans, others
 }
 
-func (x outside) add(o *compile.Options) {
-	o.Probes = probes(*x.probe)
-	parse := func(path string, use func(src string) error) {
-		if path == "" {
-			return
-		}
-		src, err := os.ReadFile(path)
+// planned reads plans and adds the paths of --probe.
+func planned(plans []string, probe string) plan.Plan {
+	p, err := plan.Load(plans)
+	if err != nil {
+		fatal(err)
+	}
+	for _, path := range probes(probe) {
+		rule, err := plan.Log(path)
 		if err != nil {
 			fatal(err)
 		}
-		if err := use(string(src)); err != nil {
-			fatal(fmt.Errorf("%s: %w", path, err))
-		}
+		p = append(p, rule)
 	}
-	parse(*x.schedule, func(src string) (err error) { o.Schedule, err = schedule.Parse(src); return })
-	parse(*x.precision, func(src string) (err error) { o.Precision, err = precision.Parse(src); return })
+	return p
 }
 
 // job is one compilation described by flags.
 type job struct {
 	*flag.FlagSet
-	outside
-	fn, grad, dims, shapes, static *string
-	f64, remat, split, i32, gpu    *bool
-	files                          []*syntax.File // set by compile
+	fn, grad, dims, shapes, static, probe *string
+	f64, split, i32, gpu                  *bool
+	files                                 []*syntax.File // set by compile
 }
 
 func newJob(name string) *job {
 	f := flag.NewFlagSet(name, flag.ExitOnError)
-	return &job{f, newOutside(f), f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""),
-		f.Bool("f64", false, ""), f.Bool("remat", false, ""), f.Bool("split", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), nil}
+	return &job{f, f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""), f.String("probe", "", ""),
+		f.Bool("f64", false, ""), f.Bool("split", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), nil}
 }
 
 func (j *job) options() compile.Options {
 	if *j.fn == "" {
 		fatal(errors.New("name the function to compile with --fn"))
 	}
-	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Remat: *j.remat, Split: *j.split, Short: *j.i32, GPU: *j.gpu}
+	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Split: *j.split, Short: *j.i32, GPU: *j.gpu}
 	for _, kv := range items(*j.shapes) {
 		o.Shapes[kv[0]] = []int64{}
 		for _, d := range strings.FieldsFunc(kv[1], func(r rune) bool { return r == 'x' }) {
@@ -195,12 +194,14 @@ func (j *job) options() compile.Options {
 	if *j.f64 {
 		o.Float = "f64"
 	}
-	j.outside.add(&o)
+	plans, _ := split(j.Args())
+	o.Plan = planned(plans, *j.probe)
 	return o
 }
 
 func (j *job) compile(o compile.Options) *compile.Module {
-	j.files, _, _ = checked(j.Args())
+	_, sources := split(j.Args())
+	j.files, _, _ = checked(sources)
 	return compiled(j.files, *j.fn, o)
 }
 
@@ -208,9 +209,6 @@ func compiled(files []*syntax.File, fn string, o compile.Options) *compile.Modul
 	m, err := compile.Compile(files, fn, o)
 	if err != nil {
 		fatal(err)
-	}
-	for _, p := range m.UnmatchedProbes {
-		fmt.Fprintf(os.Stderr, "warning: probe %q matches nothing%s\n", p, syntax.FindHomes(files).PathHint(p))
 	}
 	return m
 }
@@ -226,16 +224,15 @@ func probes(list string) []string {
 
 // bundle is what `tensy hlo --json` prints so a host gets metadata and MLIR in one compile.
 type bundle struct {
-	In              []compile.Leaf
-	Out             []compile.Leaf
-	Results         int
-	MLIR            string
-	UnmatchedProbes []string `json:",omitempty"`
-	Backward        *bundle  `json:",omitempty"`
+	In       []compile.Leaf
+	Out      []compile.Leaf
+	Results  int
+	MLIR     string
+	Backward *bundle `json:",omitempty"`
 }
 
 func toBundle(m *compile.Module) *bundle {
-	b := &bundle{In: m.Inputs, Out: m.Outputs, Results: m.Results, MLIR: m.MLIR, UnmatchedProbes: m.UnmatchedProbes}
+	b := &bundle{In: m.Inputs, Out: m.Outputs, Results: m.Results, MLIR: m.MLIR}
 	if m.Backward != nil {
 		b.Backward = toBundle(m.Backward)
 	}
@@ -249,26 +246,20 @@ func (j *job) emitJSON() {
 	}
 }
 
-// snapshot is what --inspect prints. Inputs maps each source file to its hash.
+// snapshot is what --inspect prints. Inputs maps each source file and plan to its hash.
 type snapshot struct {
-	Entry, Host  string
-	Inputs       map[string]string
-	In, Out      []compile.Leaf
-	Bindings     []compile.Binding
-	Schedule     map[string]schedule.Decision
-	Precision    string `json:",omitempty"`
-	ScheduleFile string `json:",omitempty"`
+	Entry, Host string
+	Inputs      map[string]string
+	In, Out     []compile.Leaf
+	Bindings    []compile.Binding
 }
 
 func (j *job) inspect() {
 	o := j.options()
 	o.Inspection = &compile.Inspection{}
 	m := j.compile(o)
-	s := snapshot{Entry: *j.fn, Host: o.Float, Inputs: map[string]string{}, In: m.Inputs, Out: m.Outputs, Schedule: o.Inspection.Schedule}
+	s := snapshot{Entry: *j.fn, Host: o.Float, Inputs: map[string]string{}, In: m.Inputs, Out: m.Outputs}
 	hash := func(path string) string {
-		if path == "" {
-			return ""
-		}
 		full, err := filepath.Abs(path)
 		if err != nil {
 			fatal(err)
@@ -286,7 +277,10 @@ func (j *job) inspect() {
 			full[f.Path] = hash(f.Path)
 		}
 	}
-	s.Precision, s.ScheduleFile = hash(*j.precision), hash(*j.schedule)
+	plans, _ := split(j.Args())
+	for _, path := range plans {
+		hash(path)
+	}
 	for _, b := range o.Inspection.Bindings {
 		b.Source = full[b.Source]
 		s.Bindings = append(s.Bindings, b)
@@ -338,12 +332,24 @@ func main() {
 	args := os.Args[2:]
 	switch os.Args[1] {
 	case "check":
-		_, own, _ := checked(args)
+		plans, sources := split(args)
+		_, own, report := checked(sources)
+		errs := report.Plan(planned(plans, ""))
+		for _, e := range errs {
+			fmt.Fprintln(os.Stderr, e)
+		}
+		if len(errs) > 0 {
+			os.Exit(1)
+		}
 		types, funcs := 0, 0
 		for _, f := range own {
 			types, funcs = types+len(f.Records), funcs+len(f.Funcs)
 		}
-		fmt.Printf("ok: %d files, %d types, %d functions\n", len(args), types, funcs)
+		fmt.Printf("ok: %d files, %d types, %d functions", len(own), types, funcs)
+		if len(plans) > 0 {
+			fmt.Printf(", %d plans", len(plans))
+		}
+		fmt.Println()
 	case "shapes":
 		_, own, report := checked(args)
 		for _, f := range own {
@@ -369,7 +375,7 @@ func main() {
 		fmt.Print(draw())
 	case "hlo":
 		j := newJob("hlo")
-		inspect, dump, asJSON, summary := j.Bool("inspect", false, ""), j.Bool("dump-schedule", false, ""), j.Bool("json", false, ""), j.Bool("summary", false, "")
+		inspect, dump, asJSON, summary := j.Bool("inspect", false, ""), j.Bool("dump-plan", false, ""), j.Bool("json", false, ""), j.Bool("summary", false, "")
 		j.Parse(args)
 		modes := 0
 		for _, on := range []bool{*inspect, *dump, *asJSON, *summary} {
@@ -378,7 +384,7 @@ func main() {
 			}
 		}
 		if modes > 1 {
-			fatal(errors.New("--inspect, --dump-schedule, --json and --summary cannot be used together"))
+			fatal(errors.New("--inspect, --dump-plan, --json and --summary cannot be used together"))
 		}
 		if *j.split && !*asJSON {
 			fatal(errors.New("--split needs --json"))
@@ -387,7 +393,7 @@ func main() {
 		case *inspect:
 			j.inspect()
 		case *dump:
-			fmt.Print(j.compile(j.options()).Schedule)
+			fmt.Print(j.compile(j.options()).Plan)
 		case *asJSON:
 			j.emitJSON()
 		case *summary:

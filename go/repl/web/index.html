@@ -34,11 +34,6 @@
         <option value="">off</option>
       </select>
 
-      <label class="check-pill" title="Recompute loop steps in the backward pass instead of saving them">
-        <input type="checkbox" id="remat-check">
-        <span>remat</span>
-      </label>
-
       <label class="ctrl-label" for="seed-input">Seed</label>
       <input type="number" id="seed-input" class="num-input" value="42" min="1" max="999999">
       <button id="reroll-btn" class="icon-btn" title="New random seed & run">↻</button>
@@ -102,7 +97,7 @@
         <button class="tab" data-tab="shapes">Shapes</button>
         <button class="tab" data-tab="diagram">Penrose Diagram</button>
         <button class="tab" data-tab="mlir">StableHLO MLIR</button>
-        <button class="tab" data-tab="sched">Policies</button>
+        <button class="tab" data-tab="plan">Plan</button>
       </div>
 
       <!-- TAB 1: VISUALIZE -->
@@ -203,23 +198,20 @@
         <pre class="code-viewer mono" id="mlir-code-view"></pre>
       </div>
 
-      <!-- TAB 5: EXTERNAL SCHEDULE -->
-      <div class="tab-panel" id="panel-sched">
+      <!-- TAB 5: PLAN -->
+      <div class="tab-panel" id="panel-plan">
         <div class="subbar">
-          <span class="muted">External policies</span>
+          <span class="muted">What to log, how to run and how to round</span>
           <div class="ctrl-spacer"></div>
-          <button id="sched-use-default-btn" class="mini-btn">Load default schedule</button>
-          <button id="sched-clear-btn" class="mini-btn">Clear</button>
-          <button id="sched-apply-btn" class="mini-btn">Apply &amp; Run</button>
+          <button id="plan-chosen-btn" class="mini-btn">Start from the compiler's choices</button>
+          <button id="plan-clear-btn" class="mini-btn">Clear</button>
+          <button id="plan-apply-btn" class="mini-btn">Apply &amp; Run</button>
         </div>
         <div class="inspector-scroll" style="display:flex;flex-direction:column;gap:10px;">
-          <label for="prec-editor">Precision (can change numerical results)</label>
-          <textarea id="prec-editor" class="text-input mono" rows="4" spellcheck="false" placeholder="*: f32&#10;mlp: storage bf16; compute bf16; accumulate f32"></textarea>
-          <label for="sched-editor">Schedule</label>
-          <textarea id="sched-editor" class="text-input mono" rows="7" placeholder="# e.g.&#10;train: recompute&#10;out: layout z h w"></textarea>
+          <textarea id="plan-editor" class="text-input mono" rows="11" spellcheck="false" placeholder="# e.g.&#10;*: f32&#10;mlp: storage bf16; compute bf16; accumulate f32&#10;train: recompute&#10;g/loss: log&#10;out: layout z h w"></textarea>
           <div class="info-card">
-            <h4>Compiler Default Schedule (editable lockfile)</h4>
-            <pre class="mono" id="sched-default-view" style="margin:0;white-space:pre-wrap;color:var(--cyan)"></pre>
+            <h4>Layouts and loops that the compiler chose</h4>
+            <pre class="mono" id="plan-chosen-view" style="margin:0;white-space:pre-wrap;color:var(--cyan)"></pre>
           </div>
         </div>
       </div>

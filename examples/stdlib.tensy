@@ -43,6 +43,9 @@ affine01(x[(i) ...])
 
 var(x[(i) ...]) = mean{i} (x - mean{i} x)^2
 
+# Typical size of the entries, as in `x: log rms` in a plan.
+rms(x[(i)]) = sqrt(mean{i} x^2)
+
 lse(x[(i) ...])
     m = stopgrad(max{i} x)
     m + log(sum{i} exp(x - m))

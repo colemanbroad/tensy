@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"tensy/compile"
+	"tensy/plan"
 	"tensy/syntax"
 )
 
@@ -45,7 +46,11 @@ func main() {
 // The generated package compiles and runs.
 func TestGenerate(t *testing.T) {
 	files := []*syntax.File{syntax.Parse("mlp", "type P\n    bias : [o]float\nmlp(x[b i], w[i o], p : P) → [b o]\n    h = x *i w + p.bias\n    2 * h\n")}
-	m, err := compile.Compile(files, "mlp", compile.Options{Dims: map[string]int64{"b": 2, "i": 3, "o": 4}, Probes: []string{"mlp/h"}})
+	h, err := plan.Log("mlp/h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := compile.Compile(files, "mlp", compile.Options{Dims: map[string]int64{"b": 2, "i": 3, "o": 4}, Plan: plan.Plan{h}})
 	if err != nil {
 		t.Fatal(err)
 	}

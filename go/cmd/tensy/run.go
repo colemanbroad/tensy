@@ -30,7 +30,7 @@ func inputs(args []string) (paths, named []string, in map[string]data.Array) {
 		if !ok && filepath.Ext(arg) == ".npz" {
 			name, value = "", arg
 		} else if !ok {
-			fatal(fmt.Errorf("%q is neither a .tensy file nor an input such as x=points.npy or lr=0.1", arg))
+			fatal(fmt.Errorf("%q is neither a .tensy or .plan file nor an input such as x=points.npy or lr=0.1", arg))
 		}
 		arrays, err := data.Read(value)
 		if err != nil {
@@ -61,16 +61,16 @@ func fields(homes syntax.Homes, path string, t *syntax.Type) (out []string) {
 // run compiles main for the shapes of its inputs, executes it and prints what it returns.
 func run(args []string) {
 	f := flag.NewFlagSet("run", flag.ExitOnError)
-	save, x := f.String("o", "", ""), newOutside(f)
+	save, probe := f.String("o", "", ""), f.String("probe", "", "")
 	f.Parse(args)
-	paths, named, in := inputs(f.Args())
+	plans, others := split(f.Args())
+	paths, named, in := inputs(others)
 	files, _, report := checked(paths)
 	main, err := syntax.Find(files, "main")
 	if err != nil {
 		fatal(fmt.Errorf("%s: %w", strings.Join(paths, ", "), err))
 	}
-	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}}
-	x.add(&o)
+	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}, Plan: planned(plans, *probe)}
 	for _, p := range main.Params {
 		for _, path := range fields(report.Homes, p.ID, p.Type) {
 			a, ok := in[path]

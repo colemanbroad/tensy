@@ -23,7 +23,7 @@ TEMP = Path(HOLD.name).resolve()
 GITHUB = "https://github.com/colemanbroad/tensy"
 SITE = "https://colemanbroad.github.io/tensy/"
 
-README, TOUR, GRAMMAR, PRECISION, EDITOR = "README.md", "docs/tour.md", "docs/grammar.md", "docs/precision.md", "tree-sitter-tensy/README.md"
+README, TOUR, GRAMMAR, PLAN, EDITOR = "README.md", "docs/tour.md", "docs/grammar.md", "docs/plan.md", "tree-sitter-tensy/README.md"
 # The sidebar: the address of each page, its name there, its document and, for the README, the section it shows.
 MENU = {
     "Get started": [
@@ -58,7 +58,7 @@ MENU = {
     ],
     "Reference": [
         ("language", "The language", GRAMMAR, None),
-        ("precision", "Precision", PRECISION, None),
+        ("plan", "Plans", PLAN, None),
         ("examples/stdlib", "Standard library", "examples/stdlib.tensy", None),
         ("examples/index", "All examples", None, None),
     ],
@@ -469,7 +469,7 @@ def main():
     assert not missing, f"list these examples in EXAMPLES, or remove them: {missing}"
 
     editor = Editor()
-    parsed = {name: markdown.parse((ROOT / name).read_text()) for name in (README, TOUR, GRAMMAR, PRECISION, EDITOR)}
+    parsed = {name: markdown.parse((ROOT / name).read_text()) for name in (README, TOUR, GRAMMAR, PLAN, EDITOR)}
     parts = split(parsed[README])
     shown = [e[3] for group in MENU.values() for e in group if e[2] == README]
     assert sorted(shown + HOME) == sorted(k for k in parts if k), f"list these sections of the README in MENU, or remove them: {set(shown + HOME) ^ set(parts)}"

@@ -398,7 +398,7 @@ var (
 	partial  = regexp.MustCompile(`[\pL\pN_]*['"]*$`)
 	chain    = regexp.MustCompile(`(\pL[\pL\pN_'"]*(?:\.\pL[\pL\pN_'"]*)*)$`)
 	typeNext = regexp.MustCompile(`(:|->|→)\s*(\[[^\]]*\])?\s*$`)
-	kinds    = map[string]int{"function": 3, "field": 5, "local": 6, "parameter": 6, "file": 9, "keyword": 14, "constant": 21, "type": 23, "index": 25, "tag": 20}
+	kinds    = map[string]int{"function": 3, "field": 5, "local": 6, "parameter": 6, "variable": 6, "file": 9, "keyword": 14, "constant": 21, "type": 23, "index": 25, "tag": 20}
 )
 
 // complete works from the text before the cursor and the last definitions that parsed.

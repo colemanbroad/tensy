@@ -13,7 +13,6 @@ import json
 import re
 import shutil
 import subprocess
-import warnings
 
 import jax
 import jax.numpy as jnp
@@ -71,8 +70,8 @@ def serialized(text):
 class Program:
     """A function compiled for the shapes of its inputs. Takes and returns arrays by path."""
 
-    def __init__(self, file, name, shapes, *flags):
-        cmd = ["--fn", name, "--shapes", ",".join(f"{k}={'x'.join(map(str, s))}" for k, s in shapes), *flags, file]
+    def __init__(self, file, plans, name, shapes, *flags):
+        cmd = ["--fn", name, "--shapes", ",".join(f"{k}={'x'.join(map(str, s))}" for k, s in shapes), *flags, file, *plans]
         self._load(name, json.loads(tensy("hlo", "--json", *cmd)))
 
     @classmethod
@@ -82,8 +81,6 @@ class Program:
         return prog
 
     def _load(self, name, info):
-        for p in info.get("UnmatchedProbes") or ():
-            warnings.warn(f'probe "{p}" matches nothing', stacklevel=3)
         self.ins = {x["Path"]: jax.core.ShapedArray(tuple(x["Dims"] or ()), TYPES[x["DType"]]) for x in info["In"] or []}
         self.outs = {x["Path"]: jax.core.ShapedArray(tuple(x["Dims"] or ()), TYPES[x["DType"]]) for x in info["Out"] or []}
         out_list = info["Out"] or []
@@ -103,15 +100,15 @@ class Program:
         return dict(zip(self.outs, self.exported.call(*(arrays[k].astype(x.dtype) for k, x in self.ins.items()))))
 
 class Function:
-    def __init__(self, file, name, types, flags, probes=()):
-        self.file, self.name, self.types, self.flags, self.probes = file, name, types, tuple(flags), tuple(probes)
+    def __init__(self, file, plans, name, types, probes=()):
+        self.file, self.plans, self.name, self.types, self.probes = file, plans, name, types, probes
 
-    ## The same function, but it returns `(result, probed)` with a dict of inner values. They are
-    ## for logging: no gradient flows back through them. The cache keeps a loop from compiling again.
+    ## The same function, but it returns `(result, logged)` with a dict of inner values, as `log` in a plan does.
+    ## No gradient flows back through them. The cache keeps a loop from compiling again.
     @functools.cache
     def probe(self, *paths):
         assert paths, "probe needs at least one path such as 'f/x'"
-        return Function(self.file, self.name, self.types, self.flags, (*self.probes, *paths))
+        return Function(self.file, self.plans, self.name, self.types, (*self.probes, *paths))
 
     def __call__(self, *args, **named):
         inputs = dict(zip(self.types, args)) | named
@@ -123,11 +120,11 @@ class Function:
     @functools.cache
     def program(self, shapes, *flags):
         probe_flags = ("--probe", ",".join(self.probes)) if self.probes else ()
-        return Program(self.file, self.name, shapes, *self.flags, *probe_flags, *flags)
+        return Program(self.file, self.plans, self.name, shapes, *probe_flags, *flags)
 
     def _unpack(self, prog, outs):
         result = nested({k: outs[k] for k in prog.results})
-        if not self.probes:
+        if not prog.probes:
             return result
         logged = tree_from_paths({k.removeprefix("probe:"): outs[k] for k in prog.probes})
         return result, logged
@@ -159,7 +156,7 @@ class Function:
             meta, saved = res
             fwd, in_tree, array_keys = meta.value
             bwd = fwd.backward
-            if self.probes:
+            if fwd.probes:
                 ct, _ = ct
             names = list(dict.fromkeys(k.split(".")[0] for k in fwd.results))
             parts = dict(zip(names, ct)) if len(names) > 1 else {names[0]: ct}
@@ -173,17 +170,13 @@ class Function:
         return f
 
 class Module:
-    def __init__(self, file, flags):
+    def __init__(self, file, plans):
         for line in tensy("shapes", file).splitlines():
             name, params = line.split(") → ")[0].split("(", 1)
             pairs = [re.fullmatch(r"([^\[ ]+)(.*)", p).groups() for p in params.split(", ") if p]
-            setattr(self, name, Function(file, name, {k: rest.removeprefix(" : ") for k, rest in pairs}, flags))
+            setattr(self, name, Function(file, plans, name, {k: rest.removeprefix(" : ") for k, rest in pairs}))
 
-## The functions of a file, as attributes. Precision and schedule files set formats and checkpointing inside them.
-def load(file, precision=None, schedule=None):
-    flags = []
-    if precision:
-        flags += ["--precision", str(precision)]
-    if schedule:
-        flags += ["--schedule", str(schedule)]
-    return Module(str(file), flags)
+## The functions of a file, as attributes. Plans say what to log inside them, how to run and how to round.
+## With `log` in a plan, a function returns `(result, logged)`.
+def load(file, *plans):
+    return Module(str(file), tuple(map(str, plans)))

@@ -20,8 +20,7 @@ import (
 
 	"tensy/compile"
 	"tensy/pjrt"
-	"tensy/precision"
-	"tensy/schedule"
+	"tensy/plan"
 	"tensy/syntax"
 )
 
@@ -124,25 +123,23 @@ func tensy_shapes(file *C.char, out **C.char, errOut **C.char) C.int {
 }
 
 type compileReq struct {
-	File      string             `json:"file"`
-	Fn        string             `json:"fn"`
-	Shapes    map[string][]int64 `json:"shapes"`
-	Static    map[string]int64   `json:"static"`
-	Probes    []string           `json:"probes"`
-	Precision string             `json:"precision"`
-	Schedule  string             `json:"schedule"`
-	Float     string             `json:"float"`
-	Split     bool               `json:"split"`
-	Device    string             `json:"device"`
+	File   string             `json:"file"`
+	Fn     string             `json:"fn"`
+	Shapes map[string][]int64 `json:"shapes"`
+	Static map[string]int64   `json:"static"`
+	Plans  []string           `json:"plans"`
+	Probes []string           `json:"probes"`
+	Float  string             `json:"float"`
+	Split  bool               `json:"split"`
+	Device string             `json:"device"`
 }
 
 type compiledMeta struct {
-	Handle          int32          `json:"handle"`
-	In              []compile.Leaf `json:"in"`
-	Out             []compile.Leaf `json:"out"`
-	Results         int            `json:"results"`
-	UnmatchedProbes []string       `json:"unmatched_probes,omitempty"`
-	Backward        *compiledMeta  `json:"backward,omitempty"`
+	Handle   int32          `json:"handle"`
+	In       []compile.Leaf `json:"in"`
+	Out      []compile.Leaf `json:"out"`
+	Results  int            `json:"results"`
+	Backward *compiledMeta  `json:"backward,omitempty"`
 }
 
 //export tensy_compile
@@ -159,27 +156,18 @@ func tensy_compile(optsJSON *C.char, outMeta **C.char, errOut **C.char) C.int {
 		Float:  req.Float,
 		Shapes: req.Shapes,
 		Static: req.Static,
-		Probes: req.Probes,
 		Split:  req.Split,
 		GPU:    req.Device != "" && req.Device != "cpu",
 	}
-	if req.Precision != "" {
-		src, err := os.ReadFile(req.Precision)
-		if err != nil {
-			return setErr(errOut, err)
-		}
-		if opts.Precision, err = precision.Parse(string(src)); err != nil {
-			return setErr(errOut, fmt.Errorf("%s: %w", req.Precision, err))
-		}
+	if opts.Plan, err = plan.Load(req.Plans); err != nil {
+		return setErr(errOut, err)
 	}
-	if req.Schedule != "" {
-		src, err := os.ReadFile(req.Schedule)
+	for _, path := range req.Probes {
+		rule, err := plan.Log(path)
 		if err != nil {
 			return setErr(errOut, err)
 		}
-		if opts.Schedule, err = schedule.Parse(string(src)); err != nil {
-			return setErr(errOut, fmt.Errorf("%s: %w", req.Schedule, err))
-		}
+		opts.Plan = append(opts.Plan, rule)
 	}
 	m, err := compile.Compile(files, req.Fn, opts)
 	if err != nil {
@@ -194,11 +182,10 @@ func tensy_compile(optsJSON *C.char, outMeta **C.char, errOut **C.char) C.int {
 		return setErr(errOut, err)
 	}
 	meta := compiledMeta{
-		Handle:          register(fwd),
-		In:              m.Inputs,
-		Out:             m.Outputs,
-		Results:         m.Results,
-		UnmatchedProbes: m.UnmatchedProbes,
+		Handle:  register(fwd),
+		In:      m.Inputs,
+		Out:     m.Outputs,
+		Results: m.Results,
 	}
 	if m.Backward != nil {
 		bwd, err := pjrt.Load(client, m.Backward)

@@ -408,8 +408,8 @@ at `x = 0`, where PyTorch and JAX return NaN.
   sqrt stopgrad tan tanh`. `floor`, `ceil` and `round` give an `int`, which can
   be a position. Constants are `inf`, `pi`, `true` and `false`.
 
-Files say `float` and leave the format to the compiler. See
-[floating-point precision](precision.md).
+Files say `float` and leave the format to the compiler or a
+[plan](plan.md#choosing-formats).
 
 ## Checking
 
@@ -469,23 +469,8 @@ tensy run --probe 'trained/g[step=-1],map/net' -o log.npz examples/spiral.tensy
 With `sum{i} scaled(x) * scaled(y)`, both maxima would be `similar/scaled/top`.
 Asking for that path is an error that shows which call needs a name.
 
-[Precision rules](precision.md#scopes) use the same paths, and so do schedules,
-which change how a program runs but not what it computes.
-
-```text
-loss:    recompute
-gpt2/x:  save
-out.wp:  layout dim pos
-```
-
-`recompute` repeats the steps of a loop in the backward pass instead of storing
-their values. It covers every loop at or below its path, and the innermost rule
-wins. For the GPT-2 example with 8 layers, `gpt2/x: recompute` lowers the
-workspace from 102 to 22 MiB and takes 28% longer. `layout` orders the indices of
-an output in memory. Pass the file with `--schedule`, which `tensy run` takes too.
-`tensy hlo --dump-schedule` prints the choices for a program, and
-`tensy hlo --summary` prints how many operations of each kind it has, how much each
-loop saves for the gradient, and the largest values.
+[Plans](plan.md) use the same paths to log values in every run, to choose formats
+and to recompute loops in the backward pass.
 
 ## Running
 
@@ -537,12 +522,13 @@ A Python integer passed for an `int` can set lengths. Tensy compiles the
 function again for new shapes, and writes its gradient. Instead of `jax.vmap`,
 put `for b:` in the program.
 
-`tensy.load(file, precision="fast.prec", schedule="mem.sched")` sets
-[formats](precision.md) and [schedules](#paths) inside the functions. Call
-`fn.probe("f/h", "g/loss[step=::10]")` to get `(result, logged)` with the
-probed inner values in a dict; it works inside `jax.jit` and with
+`tensy.load(file, "fast.plan")` applies one or more [plans](plan.md) to the functions
+that you call. If one of its lines says `log`, a function returns `(result, logged)`
+with the inner values in a dict, and `fn.probe("f/h", "g/loss[step=::10]")` does the
+same for single paths. Both work inside `jax.jit` and with
 `jax.value_and_grad(..., has_aux=True)`. The logged values are for looking only: a
-loss computed from them has a gradient of zero. On a GPU, Tensy's products use all
+loss computed from them has a gradient of zero. Every line of a plan has to fit the
+function that you call, so load the file again without the plan for the others. On a GPU, Tensy's products use all
 bits of `f32`. Those of JAX only do if `jax_default_matmul_precision` is
 `"highest"`.
 
@@ -562,8 +548,8 @@ loss.backward()
 
 Records are nested dicts of `torch.Tensor` or `nn.Parameter`. A function can be a
 whole loss or one layer of an `nn.Module`: the forward pass saves what the backward
-pass needs, as in PyTorch. `tensy.load(file, precision=..., schedule=...)` and
-`fn.probe(...)` work the same way as in the JAX bridge.
+pass needs, as in PyTorch. `tensy.load(file, "fast.plan")` and `fn.probe(...)` work the
+same way as in the JAX bridge.
 
 Programs run on the CPU, and tensors on a GPU are copied there and back. A gradient
 of a gradient, such as a gradient penalty, raises an error.

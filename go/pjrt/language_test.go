@@ -8,8 +8,7 @@ import (
 	"testing"
 
 	"tensy/compile"
-	"tensy/precision"
-	"tensy/schedule"
+	"tensy/plan"
 	"tensy/syntax"
 )
 
@@ -257,12 +256,7 @@ func TestExactProducts(t *testing.T) {
 		{"f64", "", 0, 0},
 	} {
 		o := compile.Options{Float: c.float, Grad: "x", Dims: map[string]int64{"p": 5, "c": 2, "d": 3, "u": 3, "c'": 2}}
-		var err error
-		if c.rule != "" {
-			if o.Precision, err = precision.Parse(c.rule); err != nil {
-				t.Fatal(err)
-			}
-		}
+		o.Plan = planned(t, c.rule)
 		p := compiled(t, files, "f", o)
 		got := []int{strings.Count(p.MLIR, "precision = [HIGHEST, HIGHEST]"), strings.Count(p.MLIR, "precision_config = ["), strings.Count(p.MLIR, "dot_general"), strings.Count(p.MLIR, "stablehlo.convolution")}
 		if !slices.Equal(got, []int{c.dots, c.convs, 2, 2}) {
@@ -276,64 +270,68 @@ func TestExactProducts(t *testing.T) {
 			t.Errorf("%s %q changes the results on a CPU", c.float, c.rule)
 		}
 	}
-	for _, rule := range []string{"*: tf32", "*: storage tf32", "*: accumulate tf32", "*: compute f16"} {
-		if _, err := precision.Parse(rule); err == nil {
-			t.Errorf("%s is accepted", rule)
-		}
-	}
 }
 
-// Probes, precision and layouts leave the results alone.
+func planned(t *testing.T, text string) plan.Plan {
+	p, errs := plan.Parse("a.plan", text)
+	if len(errs) > 0 {
+		t.Fatal(errs[0])
+	}
+	return p
+}
+
+// Logs, loops and layouts leave the results alone, and formats only round them.
 func TestOptions(t *testing.T) {
-	files := load(t, "", "f(x[b i], w[i o])\n    h = x *i w\n    y = act(h)\n    fold i with s = 0:\n        s + sum{b o} y^2\nact(h[...])\n    z = tanh(h)\n    z + 1\ng(x[b i]) = x * 2\n")
+	files := load(t, "", "f(x[b i], w[i o])\n    h = x *i w\n    y = act(h)\n    fold i with s = 0:\n        s + sum{b o} y^2\nact(h[...])\n    z = tanh(h)\n    z + 1\ng(x[b i]) = x * 2\nfirst(x[i]) = x[i=0]\n")
 	in := map[string][]float64{"x": {1, 2, 3, -1, -2, -3}, "w": {1, 0, 0, 1, 1, 1}}
 	o := compile.Options{Float: "f64", Grad: "w", Dims: map[string]int64{"b": 2, "i": 3, "o": 2}}
 	want := run(t, compiled(t, files, "f", o), in)
 
-	o.Probes = []string{"f/h", "**/z[b=1]", "f/missing", "f/s"}
+	o.Plan = planned(t, "f/h: log\n**/z[b=1]: log\nf/s: log\nf/h: log rms")
 	p := compiled(t, files, "f", o)
 	got := run(t, p, in)
-	if !slices.Equal(p.UnmatchedProbes, []string{"f/missing"}) || p.Results != 2 || len(got) != 5 {
-		t.Fatalf("%v unmatched, %d results, %d outputs", p.UnmatchedProbes, p.Results, len(got))
+	if p.Results != 2 || len(got) != 6 {
+		t.Fatalf("%d results, %d outputs", p.Results, len(got))
 	}
-	if !near(got[2], []float64{4, 5, -4, -5}) || !near(got[3], []float64{math.Tanh(-4), math.Tanh(-5)}) || p.Outputs[3].Path != "probe:f/y/act/z[b=1]" {
-		t.Errorf("probes %v %v at %s", got[2], got[3], p.Outputs[3].Path)
+	if !near(got[2], []float64{4, 5, -4, -5}) || !near(got[3], []float64{math.Sqrt(20.5)}) || !near(got[4], []float64{math.Tanh(-4), math.Tanh(-5)}) || p.Outputs[3].Path != "probe:f/h/rms" || p.Outputs[4].Path != "probe:f/y/act/z[b=1]" {
+		t.Errorf("probes %v at %v", got[2:], p.Outputs[2:])
 	}
-	o.Remat = true
+	o.Plan = planned(t, "*: recompute")
 	for name, got := range map[string][][]float64{"probed": got, "recomputed": run(t, compiled(t, files, "f", o), in)} {
 		if !near(got[0], want[0]) || !near(got[1], want[1]) {
 			t.Errorf("%s: %v, want %v", name, got[:2], want)
 		}
 	}
-	o.Probes, o.Remat = nil, false
 
-	var err error
-	if o.Precision, err = precision.Parse("*: f32\nf/h: storage bf16\n**/act: compute f64\n"); err != nil {
-		t.Fatal(err)
-	}
+	o.Plan = planned(t, "*: f32\nf/h: storage bf16; log rms\n**/act: compute f64\n")
 	p = compiled(t, files, "f", o)
 	got = run(t, p, in)
 	if d := math.Abs(got[0][0] - want[0][0]); d == 0 || d > 1e-2*want[0][0] || !strings.Contains(p.MLIR, "bf16") || p.Outputs[0].DType != "f64" {
 		t.Errorf("lower precision changes the loss by %v", d)
 	}
-	if o.Precision, err = precision.Parse("f/nothing: f32\n"); err != nil {
-		t.Fatal(err)
+	if want := math.Sqrt(20.5); got[2][0] != want {
+		t.Errorf("the size of f/h is measured as %v and not in the format of the inputs, which gives %v", got[2][0], want)
 	}
-	if _, err := compile.Compile(files, "f", o); err == nil || !strings.Contains(err.Error(), "matched no scope") {
-		t.Errorf("an unused precision rule gave %v", err)
+	for line, want := range map[string]string{
+		"f/nothing: f32":      "a.plan:1:1: 'f/nothing' matches no function or variable",
+		"f/h: f32; recompute": "a.plan:1:1: 'f/h' matches no loop",
+		"f/h: log act2":       "a.plan:1:1: there is no function 'act2'",
+		"f/h: log first":      "a.plan:1:1: first cannot measure 'f/h': 'x' of first needs index 'i'",
+		"\nf/s[i=3]: log rms": "a.plan:2:1: i=3 is outside 0 to 2",
+	} {
+		o.Plan = planned(t, line)
+		if _, err := compile.Compile(files, "f", o); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%q gives %v, want %s", line, err, want)
+		}
 	}
 
-	s, err := schedule.Parse("out: layout i b\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	o = compile.Options{Dims: o.Dims, Schedule: s, Inspection: &compile.Inspection{}}
+	o = compile.Options{Dims: o.Dims, Plan: planned(t, "out: layout i b"), Inspection: &compile.Inspection{}}
 	p = compiled(t, files, "g", o)
-	if got := run(t, p, in)[0]; !near(got, []float64{2, -2, 4, -4, 6, -6}) || p.Schedule != "out: layout i b\n" {
-		t.Errorf("transposed output %v, schedule %q", got, p.Schedule)
+	if got := run(t, p, in)[0]; !near(got, []float64{2, -2, 4, -4, 6, -6}) || p.Plan.String() != "out: layout i b\n" {
+		t.Errorf("transposed output %v, chosen %q", got, p.Plan)
 	}
-	if d := o.Inspection.Schedule["out layout"]; d.Line != 1 || len(o.Inspection.Bindings) == 0 {
-		t.Errorf("inspection %+v", o.Inspection)
+	if len(o.Inspection.Bindings) == 0 {
+		t.Error("nothing for the editor")
 	}
 }
 
@@ -379,7 +377,7 @@ func TestLoopProbes(t *testing.T) {
 				o.Grad = grad
 			}
 			plain := run(t, compiled(t, files, c.fn, o), in)
-			o.Probes = []string{c.probe}
+			o.Plan = planned(t, c.probe+": log")
 			p := compiled(t, files, c.fn, o)
 			got := run(t, p, in)
 			leaf := p.Outputs[len(p.Outputs)-1]
@@ -394,56 +392,47 @@ func TestLoopProbes(t *testing.T) {
 		}
 	}
 	for probe, want := range map[string]string{
-		"f/y/b[s=3]":   "s=3 is outside 0 to 2",
-		"f/y/b[s=7:]":  "s=7: is outside 0 to 2",
-		"f/y/b[s=::0]": `write a position as i=0 or a slice as i=::10, not "s=::0"`,
-		"f/y/b[z=0]":   "there is no index 'z'",
-		"k/twin/d":     "'k/twin/d' stands for two values, here and at line 27. Rename one",
+		"f/y/b[s=3]":  "s=3 is outside 0 to 2",
+		"f/y/b[s=7:]": "s=7: is outside 0 to 2",
+		"f/y/b[z=0]":  "there is no index 'z'",
+		"k/twin/d":    "'k/twin/d' stands for two values, here and at line 27. Rename one",
 	} {
-		_, err := compile.Compile(files, probe[:1], compile.Options{Dims: map[string]int64{"i": 2}, Probes: []string{probe}})
+		_, err := compile.Compile(files, probe[:1], compile.Options{Dims: map[string]int64{"i": 2}, Plan: planned(t, probe+": log")})
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s gives %v, want %q", probe, err, want)
 		}
 	}
 }
 
-// A schedule chooses for each loop whether its backward pass stores or repeats the steps.
-func TestSchedulePaths(t *testing.T) {
+// A plan chooses for each loop whether its backward pass stores or repeats the steps.
+func TestLoopPlans(t *testing.T) {
 	files := load(t, "", "f(x[i])\n    |s| = 4\n    a = turn(x)\n    b = fold s with b = a:\n        sin(b) * a\n    sum{i} b\nturn(x[i])\n    |s| = 5\n    fold s with y = x:\n        tanh(y) * exp(y)\n")
 	in := map[string][]float64{"x": {0.3, -0.2}}
 	o := compile.Options{Float: "f64", Grad: "x", Dims: map[string]int64{"i": 2}}
 	want := run(t, compiled(t, files, "f", o), in)
 	programs := map[string]bool{}
-	for rules, choices := range map[string]string{
+	for text, choices := range map[string]string{
 		"":                         "f/a/turn: save\nf/b:      save\n",
 		"f: recompute":             "f/a/turn: recompute\nf/b:      recompute\n",
 		"*: recompute\nturn: save": "f/a/turn: save\nf/b:      recompute\n",
 		"f/a: recompute":           "f/a/turn: recompute\nf/b:      save\n",
 	} {
-		s, err := schedule.Parse(rules)
-		if err != nil {
-			t.Fatal(err)
-		}
-		o.Schedule = s
+		o.Plan = planned(t, text)
 		p := compiled(t, files, "f", o)
-		if !strings.HasSuffix(p.Schedule, choices) {
-			t.Errorf("%q gives\n%s", rules, p.Schedule)
+		if !strings.HasSuffix(p.Plan.String(), choices) {
+			t.Errorf("%q gives\n%s", text, p.Plan)
 		}
 		if got := run(t, p, in); !near(got[0], want[0]) || !near(got[1], want[1]) {
-			t.Errorf("%q changes the result from %v to %v", rules, want, got)
+			t.Errorf("%q changes the result from %v to %v", text, want, got)
 		}
 		programs[p.MLIR] = true
 	}
 	if len(programs) != 4 {
-		t.Errorf("four schedules give %d programs", len(programs))
-	}
-	o.Schedule, _ = schedule.Parse("f/c: recompute")
-	if _, err := compile.Compile(files, "f", o); err == nil || !strings.Contains(err.Error(), "matched no loop") {
-		t.Errorf("an unused rule gives %v", err)
+		t.Errorf("four plans give %d programs", len(programs))
 	}
 	files = load(t, "", "type L\n    w : [i j]float\ng(p : L) = 2 * p\n")
 	o = compile.Options{Float: "f64", Dims: map[string]int64{"i": 2, "j": 3}}
-	o.Schedule, _ = schedule.Parse("out.w: layout j i")
+	o.Plan = planned(t, "out.w: layout j i")
 	if got := run(t, compiled(t, files, "g", o), map[string][]float64{"p.w": {1, 2, 3, 4, 5, 6}})[0]; !near(got, []float64{2, 8, 4, 10, 6, 12}) {
 		t.Errorf("the transposed field is %v", got)
 	}
@@ -489,34 +478,25 @@ g(x[b i], w[i o], at : [b]&o, seed[b], scale)
 		want["grad."+wrt] = run(t, compiled(t, files, "g", compile.Options{Float: "f64", Grad: wrt, Dims: dims}), in)[1]
 	}
 	for _, tc := range []struct {
-		name, schedule, precision string
-		opts                      compile.Options
-		close                     float64
+		name, plan string
+		opts       compile.Options
+		close      float64
 	}{
-		{"f64", "", "", compile.Options{Float: "f64"}, 1e-12},
-		{"recompute", "f/y: recompute", "", compile.Options{Float: "f32", Short: true}, 1e-5},
-		{"probes", "", "", compile.Options{Float: "f32", Short: true, Probes: []string{"f/h", "f/y/y[s=::2]"}}, 1e-5},
-		{"bf16", "", "*: f32\nf/h: storage bf16", compile.Options{Float: "f32", Short: true}, 0}, // Run cannot pass bf16, which the Python bridges check
+		{"f64", "", compile.Options{Float: "f64"}, 1e-12},
+		{"recompute", "f/y: recompute", compile.Options{Float: "f32", Short: true}, 1e-5},
+		{"probes", "f/h: log rms\nf/y/y[s=::2]: log", compile.Options{Float: "f32", Short: true}, 1e-5},
+		{"bf16", "*: f32\nf/h: storage bf16", compile.Options{Float: "f32", Short: true}, 0}, // Run cannot pass bf16, which the Python bridges check
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := tc.opts
-			o.Dims, o.Split = dims, true
-			var err error
-			if o.Schedule, err = schedule.Parse(tc.schedule); err != nil {
-				t.Fatal(err)
-			}
-			if tc.precision != "" {
-				if o.Precision, err = precision.Parse(tc.precision); err != nil {
-					t.Fatal(err)
-				}
-			}
+			o.Dims, o.Split, o.Plan = dims, true, planned(t, tc.plan)
 			m := compiled(t, files, "f", o).Module
 			for name, text := range map[string]string{"forward": m.MLIR, "backward": m.Backward.MLIR} {
 				if n := strings.Count(text, `"stablehlo.while"`); n != 1 {
 					t.Errorf("the %s program has %d loops, want 1", name, n)
 				}
 			}
-			if tc.precision != "" {
+			if tc.name == "bf16" {
 				if !strings.Contains(m.Backward.MLIR, "bf16") {
 					t.Error("the backward program reads nothing in bf16")
 				}
@@ -539,7 +519,7 @@ func TestSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rematMod, err := compile.Compile(files, "loss", compile.Options{Float: "f32", Grad: "p", Remat: true, Dims: dims})
+	rematMod, err := compile.Compile(files, "loss", compile.Options{Float: "f32", Grad: "p", Plan: planned(t, "*: recompute"), Dims: dims})
 	if err != nil {
 		t.Fatal(err)
 	}

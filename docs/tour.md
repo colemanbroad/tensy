@@ -147,5 +147,5 @@ resolution and channels at every level. A record hides both, so one function
 serves all the steps down and another all the steps up.
 
 For reference, see [the language](grammar.md) and
-[floating-point precision](precision.md). [Four models as a language
+[plans](plan.md), which say what to log, how to run and how to round. [Four models as a language
 test](research/example-review.md) has earlier design sketches.
