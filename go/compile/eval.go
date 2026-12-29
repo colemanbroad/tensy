@@ -726,22 +726,25 @@ func (s *scope) statement(st syntax.Stmt) {
 	}
 }
 
-func (s *scope) assert(e syntax.Expr) {
+// assert checks a condition on lengths. It tells whether that holds.
+func (s *scope) assert(e syntax.Expr) bool {
 	if b, ok := e.(*syntax.Binary); ok && b.Op == "and" {
-		s.assert(b.L)
-		s.assert(b.R)
-		return
+		l, r := s.assert(b.L), s.assert(b.R)
+		return l && r
 	} else if ok && b.Op == "==" {
 		l, r := s.eval(b.L), s.eval(b.R)
 		if l.Node != nil && r.Node != nil && l.Node.Op == "const" && r.Node.Op == "const" && l.Node.DT == "i64" && r.Node.DT == "i64" {
 			s.sample.equal(l.from, r.from, true)
-			if l.Node.I != r.Node.I && !s.unify(l.Node.I, r.Node.I) {
-				if s.sample == nil {
-					s.fail(b.Pos, "this assertion fails: %d is not %d", l.Node.I, r.Node.I)
-				}
-				s.never(b.Pos, l.Node.I-r.Node.I, "this assertion always fails")
+			if s.sample.stand(l.Node.I, l.from) == s.sample.stand(r.Node.I, r.from) || s.unify(l.Node.I, r.Node.I) {
+				return true
 			}
-			return
+			if s.sample == nil {
+				s.fail(b.Pos, "this assertion fails: %d is not %d", l.Node.I, r.Node.I)
+			} else if s.sample.torn(l.Node.I) || s.sample.torn(r.Node.I) {
+				s.fail(b.Pos, "this contradicts what the function does with these lengths")
+			}
+			s.never(b.Pos, l.Node.I-r.Node.I, "this assertion always fails")
+			return false
 		}
 	}
 	v := s.eval(e)
@@ -749,17 +752,31 @@ func (s *scope) assert(e syntax.Expr) {
 		s.fail(e.At(), "assert needs a condition, not %s", v)
 	}
 	s.sample.law(v.from, true)
-	if c, ok := v.Node.Value(); !ok {
+	c, ok := v.Node.Value()
+	if !ok {
 		s.fail(e.At(), "this depends on data. An assertion can only check lengths and other integers known when compiling")
-	} else if c == 0 && s.sample == nil {
+	} else if c != 0 {
+		return true
+	} else if s.sample == nil {
 		s.fail(e.At(), "this assertion fails")
-	} else if b, ok := e.(*syntax.Binary); c == 0 && ok {
+	}
+	if b, ok := e.(*syntax.Binary); ok {
 		// A comparison always fails if both sides are always as far apart.
 		if l, r := s.eval(b.L), s.eval(b.R); l.Node != nil && r.Node != nil && l.Node.Op == "const" && r.Node.Op == "const" && l.Node.DT == "i64" && r.Node.DT == "i64" {
 			s.never(b.Pos, l.Node.I-r.Node.I, "this assertion always fails")
 		}
-	} else if n, ok := e.(*syntax.Name); c == 0 && ok && n.ID == "false" {
+	} else if n, ok := e.(*syntax.Name); ok && n.ID == "false" {
 		s.fail(e.At(), "this assertion always fails")
+	}
+	return false
+}
+
+// claim checks an assertion about the result. The checker expects it to hold for all lengths that fulfil what the
+// function needs, and can only tell if its made-up ones do.
+func (s *scope) claim(e syntax.Expr) {
+	b1 := s.sample != nil && len(s.sample.misses) == 0
+	if held := s.assert(e); b1 {
+		s.sample.broken[e.At()] = !held
 	}
 }
 

@@ -352,7 +352,8 @@ stored(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], area[e], mu, lam)
     area *e neo_hookean(y, node, basis_grad, mu, lam)
 
 elasticity(x[v d<2], y[v d'<2], node : [e a<3]&v, mu, lam)
-    area, basis_grad = triangle_geometry(x, node)
+    assert x.v == y.v
+    area, basis_grad = poisson.triangle_geometry(x, node)
     energy, g        = value_and_grad{y}(stored)(y, node, basis_grad, area, mu, lam)
     energy, -g
 ```
@@ -532,6 +533,16 @@ It also says what an index is for. Hover over `b` in the signature of
 [`unet`](examples/unet.tensy), and you see that only batch norm needs it: `mean{i}`
 in `znorm`, through `level` → `dconv` → `bnrelu`.
 
+Lengths are part of this too. Here the prediction has half as many places as the target:
+
+```
+loss(guess[b p], y[b p]) = mse(maxpool(guess), y)
+```
+
+```text
+loss.tensy:1:18: 'p' has two lengths here: y.p is guess.p // 2. If you mean that, write: assert y.p == guess.p // 2
+```
+
 The checker also works out which sizes a function takes and returns. Here are
 two of the lines it prints for U-Net and the standard library.
 
@@ -541,7 +552,8 @@ maxpool(x[p ...]) → [p ...]float where out.p = x.p // 2
 unet(x[b p c], w : Weights) → [b p k]float where x.p % 16 = 0 and …
 ```
 
-Nobody wrote that last rule down. This U-Net halves its signal four times and
+The first rule is an assertion in the source, since a reader would expect both `p` to be
+equally long. Nobody wrote the last one down. This U-Net halves its signal four times and
 joins every level with a skip connection on the way back up. That only works if
 the length is a multiple of 16.
 

@@ -23,6 +23,7 @@
 ((identifier) @type.builtin (#any-of? @type.builtin "float" "int" "bool"))
 (type element: (qualified name: (identifier) @type))
 (position_type "&" @type.builtin index: (identifier) @variable.parameter)
+(position_type array: (identifier) @variable)
 
 (field_declaration name: (identifier) @variable.other.member)
 (member name: (identifier) @variable.other.member)

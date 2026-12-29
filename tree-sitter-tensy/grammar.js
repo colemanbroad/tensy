@@ -50,10 +50,10 @@ module.exports = grammar({
 
     shape_only: $ => $.shape,
 
-    // [b j<3 (h w) ...]&vo
+    // [b j<3 (h w) ...]&vo, or &x.vo where several arrays have a vo
     type: $ => choice(seq($.shape, optional($._element)), $._element),
     _element: $ => choice(field('element', choice($.identifier, $.qualified)), $.position_type),
-    position_type: $ => seq('&', field('index', $.identifier)),
+    position_type: $ => seq('&', optional(seq(field('array', $.identifier), '.')), field('index', $.identifier)),
     shape: $ => seq('[', repeat(choice($._index, alias($.sized, $.bound), $.group, $.ellipsis)), ']'),
 
     // j<3 in a type or a split. Other indices can follow, so the length is a number or a name such as n or x.p.

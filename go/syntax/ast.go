@@ -177,6 +177,7 @@ type Type struct {
 	Slots  []Slot
 	Rest   bool   // ...
 	Elem   string // "" when unstated, else float, int, bool, &i or a record such as Net or spiral.Net
+	Of     Name   // the parameter in &x.i, which says how many positions there are
 }
 
 // String writes a type as the source does.
@@ -198,6 +199,9 @@ func (t *Type) String() string {
 			in = append(in, "...")
 		}
 		out = "[" + strings.Join(in, " ") + "]"
+	}
+	if t.Of.ID != "" {
+		return out + "&" + t.Of.ID + "." + t.Elem[1:]
 	}
 	return out + t.Elem
 }
@@ -254,6 +258,12 @@ func Parts(e Expr) (out []Expr) {
 	return slices.DeleteFunc(slices.Clone(out), func(x Expr) bool { return x == nil })
 }
 
+// Mentions tells whether an expression reads a variable, outside the bodies of loops.
+func Mentions(e Expr, name string) bool {
+	n, ok := e.(*Name)
+	return ok && n.ID == name || slices.ContainsFunc(Parts(e), func(x Expr) bool { return Mentions(x, name) })
+}
+
 // Cells are the items of all rows in order.
 func (a *Array) Cells() (out []Expr) {
 	for _, x := range a.Items {
@@ -276,6 +286,7 @@ type Func struct {
 	Params []Param
 	Result *Type
 	Body   *Block
+	Claims []*Assert // assertions about the result, which they call out
 	Doc    string
 	Last   int // last line of the body
 }
@@ -314,6 +325,14 @@ func (f *File) Index(name string) (Index, bool) {
 		return Index{}, false
 	}
 	return f.Indices[at], true
+}
+
+// Types are the types that the signature writes.
+func (f *Func) Types() (out []*Type) {
+	for _, p := range f.Params {
+		out = append(out, p.Type)
+	}
+	return slices.DeleteFunc(append(out, f.Result), func(t *Type) bool { return t == nil })
 }
 
 // Slots lists the distinct indices of a function's parameters in order.

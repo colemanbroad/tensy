@@ -261,3 +261,27 @@ f(x[p r], n) = x{p[n:x.p - 1] r[:2] → q s}{s[1:]}[q=0]
           (index) (index)))
         (index_list (slice (index) (number))))
       (select (index) (number)))))
+
+==================
+Assertions and positions
+==================
+
+f(x[p], y[p], at : [e]&y.p) → [p]
+    assert out.p == x.p // 2 and y.p == out.p
+    x
+
+---
+
+(source_file
+  (function_definition (identifier)
+    (parameter_list
+      (parameter (identifier) (type (shape (index))))
+      (parameter (identifier) (type (shape (index))))
+      (parameter (identifier) (type (shape (index)) (position_type (identifier) (identifier)))))
+    (type (shape (index)))
+    (block
+      (assert_statement
+        (binary_expression
+          (binary_expression (member (identifier) (identifier)) (binary_expression (member (identifier) (identifier)) (number)))
+          (binary_expression (member (identifier) (identifier)) (member (identifier) (identifier)))))
+      (identifier))))

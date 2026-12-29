@@ -312,26 +312,63 @@ func (t *sampler) learn(n int64, f *formula) {
 	}
 }
 
-// follow is a length that follows from others. Made-up lengths can come in the wrong order, which would make it negative.
+// follow is a length that follows from others.
 func (t *sampler) follow(n int64, f *formula) int64 {
-	if t == nil {
-		return n
-	}
-	if n < 0 {
+	n = t.stand(n, f)
+	t.learn(n, f)
+	return n
+}
+
+// stand is the length that an index gets where the source asks for n. Made-up lengths can come in the wrong order,
+// which would make it negative.
+func (t *sampler) stand(n int64, f *formula) int64 {
+	if t != nil && n < 0 {
 		n = t.length(fmt.Sprint(n))
 	}
-	if t.tracer != nil && f != nil {
-		if f.branches() {
-			n = t.length("-" + f.String()) // otherwise it looks like one of the branches
-		}
-		t.learn(n, f)
+	if t != nil && t.tracer != nil && f != nil && f.branches() {
+		n = t.length("-" + f.String()) // otherwise it looks like one of the branches
 	}
 	return n
 }
 
+// add counts the terms of a sum. The number has the name "".
+func (f *formula) add(times int64, to map[string]int64) {
+	switch f.op {
+	case "+", "-":
+		f.parts[0].add(times, to)
+		if f.op == "-" {
+			times = -times
+		}
+		f.parts[1].add(times, to)
+	case "":
+		if f.name == "" {
+			times *= f.n
+		}
+		to[f.name] += times
+	default:
+		to[f.String()] += times
+	}
+}
+
+// always tells whether a ≥ b holds since b is a part of a, as in x.p + 2 ≥ x.p + 1.
+func (f *formula) always() bool {
+	if f.op != "≥" {
+		return false
+	}
+	rest := map[string]int64{}
+	f.parts[0].add(1, rest)
+	f.parts[1].add(-1, rest)
+	for name, n := range rest {
+		if n < 0 || n > 0 && name != "" && !named(name).isLength() {
+			return false
+		}
+	}
+	return true
+}
+
 // law notes what has to hold.
 func (t *sampler) law(f *formula, stated bool) {
-	if t == nil || t.tracer == nil || f == nil || f.isNumber() {
+	if t == nil || t.tracer == nil || f == nil || f.isNumber() || f.always() {
 		return
 	}
 	text := f.String()
@@ -472,8 +509,14 @@ func rules(files []*syntax.File, f *syntax.Func, rounds ...*sampler) (out []*for
 			}
 		}
 	}
-	// Lengths inside records come last.
-	slices.SortStableFunc(out[own:], func(a, b *formula) int { return cmp.Compare(a.depth(), b.depth()) })
+	// What the source says comes first, and lengths inside records last.
+	rank := func(f *formula) int {
+		if t.stated[f.String()] {
+			return 0
+		}
+		return f.depth()
+	}
+	slices.SortStableFunc(out[own:], func(a, b *formula) int { return cmp.Compare(rank(a), rank(b)) })
 	return out, own
 }
 

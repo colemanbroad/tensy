@@ -3,6 +3,7 @@ package lsp
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -98,10 +99,7 @@ func newTable(files []*syntax.File) *table {
 			}
 		}
 		for _, fn := range f.Funcs {
-			for _, p := range fn.Params {
-				types = append(types, p.Type)
-			}
-			types = append(types, fn.Result)
+			types = append(types, fn.Types()...)
 		}
 		for _, typ := range types {
 			for i := 0; typ != nil && i < len(typ.Slots); i++ {
@@ -115,7 +113,13 @@ func newTable(files []*syntax.File) *table {
 			for _, p := range fn.Params {
 				w.vars[p.ID] = t.sites[p.Pos]
 			}
+			for _, typ := range fn.Types() {
+				w.mention(typ.Of.Pos, w.vars[typ.Of.ID])
+			}
 			w.block(fn.Body)
+			for _, a := range fn.Claims {
+				w.expr(a.Cond)
+			}
 		}
 		t.indices(f)
 	}
@@ -155,11 +159,14 @@ func (t *table) link() {
 
 // indexNames lists the words of a type or signature.
 func indexNames(typ string) []string {
-	out := strings.FieldsFunc(typ, func(c rune) bool { return strings.ContainsRune("[]() ,:&.→", c) })
-	for i, n := range out {
-		out[i], _, _ = strings.Cut(n, "<") // [j<3 d]
-	}
-	return out
+	return strings.FieldsFunc(bare(typ), func(c rune) bool { return strings.ContainsRune("[]() ,:&.→", c) })
+}
+
+var aside = regexp.MustCompile(`<[^ \]]+|&[^ .,)&]+\.`)
+
+// bare drops the lengths in [j<3 d] and the array in &x.i from a type.
+func bare(typ string) string {
+	return aside.ReplaceAllStringFunc(typ, func(s string) string { return strings.Trim(s[:1], "<") })
 }
 
 // same lists the symbols that must share a name with s. Reading w.k needs the
@@ -369,7 +376,8 @@ func (t *table) indices(f *syntax.File) {
 				t.own[owner] = own
 			}
 		}
-		if skip || i > 0 && toks[i-1].Text == "." && toks[i-1].End == tok.Col && !t.lengths[tok.Pos] { // an unknown field
+		of := i > 2 && toks[i-3].Text == "&"                                                                  // &x.i
+		if skip || i > 0 && toks[i-1].Text == "." && toks[i-1].End == tok.Col && !t.lengths[tok.Pos] && !of { // an unknown field
 			continue
 		}
 		// muon.adam or spiral.Net, unless muon is a variable here

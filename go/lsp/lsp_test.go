@@ -378,6 +378,23 @@ func TestSlices(t *testing.T) {
 	}
 }
 
+// Assertions about the result and positions along an array mention indices like everything else.
+func TestSaid(t *testing.T) {
+	text := "f(x[p], y[p], at : [e]&y.p) → [p]\n    assert out.p == x.p // 2 and y.p == out.p\n    (for p < x.p // 2: x[p=2 * p]) + sum{e} y[p=at]\n"
+	c := start(t, nil)
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Error(got)
+	}
+	for mark, want := range map[string]int{"f(x[‸p": 13, "&y.‸p": 13, "&‸y": 4, "‸x.p //": 4} {
+		if got := c.ask("rename", "a.tensy", text, mark, object{"newName": "r"}); strings.Count(got, "newText") != want {
+			t.Errorf("renaming at %s should change %d places, not %s", mark, want, got)
+		}
+	}
+	if got := c.ask("hover", "a.tensy", text, "‸f(x"); !strings.Contains(got, "where y.p = x.p // 2") {
+		t.Error(got)
+	}
+}
+
 // Each file of a folder can have a main with names of its own.
 func TestMains(t *testing.T) {
 	text := "main(x[i k])\n    y = sum{k} x\n    y\n"

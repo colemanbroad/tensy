@@ -28,8 +28,9 @@ local_max2d(x[h w ...], high : int, wide : int) → [h w ...]
 # Starts at zero and keeps only complete windows. With a 5×5 window,
 # step 2 overlaps by 3 pixels per axis and step 5 gives disjoint tiles.
 strided2d(x[h w ...], kern[u v], step : int) → [h w ...]
-    high  = (x.h - kern.u) // step + 1
-    wide  = (x.w - kern.v) // step + 1
+    high = (x.h - kern.u) // step + 1
+    wide = (x.w - kern.v) // step + 1
+    assert out.h == high and out.w == wide
     tiles = for h < high, w < wide, u < kern.u, v < kern.v: x[h=h * step + u w=w * step + v]
     tiles *{u v} kern
 

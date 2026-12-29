@@ -2,7 +2,7 @@
 #
 #   x[i ...]   in a signature: x needs index i, and may have others
 #   x[(i)]     i may also stand for several indices, as in softmax{(h w)}(x)
-#   x.i        how long index i of x is
+#   x.i        how long index i of x is. In an assertion, out.i is that of the result
 #   f{a → b}   a call names the caller's indices in the order f first uses them,
 #              and → renames the indices of the result
 #   x *d y     sum over d of x * y
@@ -145,14 +145,24 @@ conv(x[p c ...], w[u c c']) → [p c' ...]
     win = for p < x.p, u < w.u: x[p=p + u - r] if 0 ≤ p + u - r < x.p else 0
     win *{u c} w
 
-maxpool(x[p ...]) → [p ...] = max{r} for p < x.p // 2, r < 2: x[p=2 * p + r]
+maxpool(x[p ...]) → [p ...]
+    assert out.p == x.p // 2
+    max{r} for p < x.p // 2, r < 2: x[p=2 * p + r]
 
-maxpool2d(x[h w ...]) → [h w ...] = maxpool{w}(maxpool{h}(x))
+maxpool2d(x[h w ...]) → [h w ...]
+    assert out.h == x.h // 2 and out.w == x.w // 2
+    maxpool{w}(maxpool{h}(x))
 
-maxpool3d(x[z h w ...]) → [z h w ...] = maxpool{z}(maxpool2d(x))
+maxpool3d(x[z h w ...]) → [z h w ...]
+    assert out.z == x.z // 2 and out.h == x.h // 2 and out.w == x.w // 2
+    maxpool{z}(maxpool2d(x))
 
 # Each position becomes w.r positions, one per kernel offset r.
-upconv(x[p c ...], w[r c c']) → [p c' ...] = (x *c w){(p r) → p}
+upconv(x[p c ...], w[r c c']) → [p c' ...]
+    assert out.p == x.p * w.r
+    (x *c w){(p r) → p}
 
 # Embeds windows of w.r positions that do not overlap.
-patchify(x[p c ...], w[r c m]) → [p m ...] = x{p → (p r<w.r)} *{r c} w
+patchify(x[p c ...], w[r c m]) → [p m ...]
+    assert x.p == out.p * w.r
+    x{p → (p r<w.r)} *{r c} w

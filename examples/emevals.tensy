@@ -103,6 +103,7 @@ type Tracing
 # belongs to no other neuron. Neurons with up to `spare` nodes in a segment don't merge it.
 # n = overlap(neuron, seg, for v < seg.v: 1, nt, ns) counts nodes. voi(n) and errors(n, spare) score those too.
 erl(n : [t s]int, neuron : [v]&t, seg : [v]&s, place[v k], a : [e]&v, b : [e]&v, spare) → Tracing
+    assert neuron.v == seg.v == place.v
     inside  = n > spare
     shared  = (sum{t} inside) > 1
     merger  = inside and shared

@@ -40,6 +40,7 @@ dconv(x[b p c], w : DConvW) → [b p c]float
     bnrelu(conv(h, w.wb), w.gb, w.sb){c" → c}
 
 up(x[b p c], skip[b p c], k : UpW) → [b p c]float
+    assert skip.p == 2 * x.p
     t = upconv(x, k.wt) + k.bt
     dconv([c: skip, t{c' → c}], k.k)
 

@@ -30,7 +30,8 @@ An index is the name of a dimension. A tensor uses each of its indices once, and
 
 Lengths belong to tensors, not to names. So `x` and `y` can both have an index `p`,
 one with 64 entries and the other with 32. The lengths only have to agree where the
-two meet, as in `x + y` or `x *p y`.
+two meet, as in `x + y` or `x *p y`. If a function ties them together in another way,
+it [says so](#saying-how-lengths-differ).
 
 `for i:` finds its length in the tensors that it reads along `i`. If it reads none, write
 the length. It can be any integer known when compiling, such as `x.p // 2` or an
@@ -194,7 +195,7 @@ Leave out an end of a slice to start at the first entry or stop after the last o
 count from the back with `z.t`:
 
 ```tensy
-next_token(z[t word], text : [t]&word) = xent(z{t[:z.t - 1]}, text{t[1:]})
+next_token(z[t word], text : [t]&word) = mean{t} xent(z{t[:z.t - 1]}, text{t[1:]})
 ```
 
 Both slices need the same number of entries, which the compiler checks. The ends are
@@ -220,6 +221,9 @@ select along any index. So is the result of arithmetic on a position, but
 ```tensy
 lookup(table[word dim], text : [t]&word) = table[word=text]
 ```
+
+If several parameters have an index `i`, `&i` needs them to be equally long. Otherwise
+write whose positions they are, as in `&x.i`.
 
 An index can also occur only as `&i`. Then it has the name of the index that the
 caller's positions belong to. Below, the result of `votes` has the index `class`. Positions
@@ -297,9 +301,45 @@ A function body is one expression after `=`, or indented lines of which the
 last is the result. `a, b` returns two values, and `x, y = f(z)` unpacks them.
 A name gets a value only once in a function. A loop variable may reuse a name
 from outside the loop, as in `fold i with w = w`.
+Functions cannot call themselves. When you compile a function, its untyped
+parameters are `float` inputs.
+
+### Saying how lengths differ
+
 `assert` checks a fact about lengths when compiling, and rejects a condition
-that depends on data. Functions cannot call themselves. When you compile a
-function, its untyped parameters are `float` inputs.
+that depends on data. `out` is the result, unless something else in the function has that
+name.
+
+```tensy
+halved(x[p ...]) → [p ...]
+    assert out.p == x.p // 2
+    max{r} for p < x.p // 2, r < 2: x[p=2 * p + r]
+```
+
+If two tensors in a signature share an index, a reader expects them to be equally long.
+So the result of `halved` would be a surprise, and without the assertion this function is an
+error:
+
+```text
+'p' has two lengths here: out.p is x.p // 2. If you mean that, write: assert out.p == x.p // 2
+```
+
+This catches a loss that compares a full image with a halved one:
+
+```text
+pooled(guess[b p], y[b p]) = mse(maxpool(guess), y)
+
+'p' has two lengths here: y.p is guess.p // 2. If you mean that, write: assert y.p == guess.p // 2
+```
+
+You don't need an assertion if the lengths are equal, if they have nothing to do with each
+other, or if the names differ, as in `half(x[p ...]) → [q ...]`. An assertion can also use
+a name for a length, such as `n` after `n = x.p // 2`. The compiler checks what you say.
+`assert out.p == x.p // 3` above would be an error too.
+
+The rule covers the indices that the signature shows, but not those in the fields of a
+record. It doesn't know what positions mean. If you compute them, as in `x[p=2 * q]`, nothing
+tells it that `x` should have twice as many entries.
 
 ## Loops
 
@@ -360,6 +400,7 @@ type UpW
     k  : [u c c']float
 
 up(x[p c], skip[p c], w : UpW) → [p c]
+    assert skip.p == 2 * x.p
     fine = upconv(x, w.wt)
     relu(conv([c: fine{c' → c}, skip], w.k)){c' → c}
 ```
@@ -412,7 +453,8 @@ Files say `float` and leave the format to the compiler or a
 
 `tensy check` evaluates every function with several sets of made-up lengths. It
 finds mistakes in names, types and indices, and assertions, lengths and
-positions that are wrong whatever the input. A mistake that depends on real
+positions that are wrong whatever the input. It also asks you to
+[say](#saying-how-lengths-differ) how two lengths with the same name differ. A mistake that depends on real
 lengths, such as `x[i=5]` when `i` has 3 entries, is reported when you compile.
 
 `tensy shapes` prints what every function returns. After `where`, it says what
@@ -425,8 +467,8 @@ cholesky(m[i j ...]) → [i j ...]float where m.i = m.j
 ```
 
 `out` is the result. These are its lengths if they differ from those of the parameters,
-lengths that have to match although their names differ, and what the assertions say. They include what
-the functions inside need. After three requirements, it only counts the rest.
+what the assertions say, and lengths that have to match although their names differ. They
+include what the functions inside need. After three requirements, it only counts the rest.
 Positions that could fall outside an index are not mentioned.
 
 ## Paths
@@ -563,7 +605,7 @@ param     = NAME [shape | ":" type]
 type      = shape [elem] | elem
 shape     = "[" (NAME ["<" size] | "(" NAME ")" | "...")* "]"
 size      = NUMBER | NAME ("." NAME)*          # 3, n or w.k.r
-elem      = "float" | "int" | "bool" | "&" NAME | path
+elem      = "float" | "int" | "bool" | "&" [NAME "."] NAME | path
 path      = [NAME "."] NAME                    # muon.adam is the adam of another file
 
 body      = NEWLINE INDENT statement* values NEWLINE DEDENT

@@ -211,7 +211,11 @@ func (p *parser) typ() *Type {
 		}
 	}
 	if p.accept("&") {
-		t.Elem = "&" + p.name("an index").ID
+		n := p.name("an index")
+		if p.accept(".") {
+			t.Of, n = n, p.name("an index")
+		}
+		t.Elem = "&" + n.ID
 	} else if p.peek().Kind == "name" {
 		t.Elem = p.outside("a type").ID
 	}
@@ -262,6 +266,7 @@ func (p *parser) function() *Func {
 		p.endLine()
 	} else {
 		fn.Body = p.block()
+		fn.claims()
 	}
 	last := p.at - 1
 	for p.toks[last].Kind == "dedent" {
@@ -269,6 +274,22 @@ func (p *parser) function() *Func {
 	}
 	fn.Last = p.toks[last].Line
 	return fn
+}
+
+// claims moves assertions about the result out of the body, unless `out` is a parameter or another name there.
+func (f *Func) claims() {
+	own := slices.ContainsFunc(f.Params, func(p Param) bool { return p.ID == "out" })
+	for _, st := range f.Body.Stmts {
+		a, ok := st.(*Assign)
+		own = own || ok && slices.ContainsFunc(a.Targets, func(n Name) bool { return n.ID == "out" })
+	}
+	f.Body.Stmts = slices.DeleteFunc(f.Body.Stmts, func(st Stmt) bool {
+		a, ok := st.(*Assert)
+		if ok = ok && !own && Mentions(a.Cond, "out"); ok {
+			f.Claims = append(f.Claims, a)
+		}
+		return ok
+	})
 }
 
 // ---- statements ----

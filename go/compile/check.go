@@ -124,7 +124,11 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 	if err := r.fitted(files, f, second); err != nil {
 		return err
 	}
-	r.Shown[r.Homes.Key(f.Name)] += where(rules(files, f, first, second))
+	laws, own := rules(files, f, first, second)
+	r.Shown[r.Homes.Key(f.Name)] += where(laws, own)
+	if err := cmp.Or(untrue(f, laws, first, second), unsaid(f, laws, first, second)); err != nil {
+		return err
+	}
 	if len(second.misses) == 0 {
 		return nil
 	}
@@ -143,6 +147,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 		t.changed, t.integers, t.certain = false, 0, false
 		clear(t.same)
 		clear(t.misses)
+		clear(t.broken)
 		if t.tracer != nil {
 			clear(t.how)
 		}
@@ -258,15 +263,17 @@ type sampler struct {
 	misses   map[string]bool // what went wrong, and by how much, with these lengths and all earlier ones
 	earlier  *sampler
 	round    int
-	certain  bool             // an error that every round has
-	given    map[string]int64 // the integers passed to the function
-	result   map[string]int64 // the length of each index in what it returns
-	order    []string         // those indices
+	certain  bool                // an error that every round has
+	given    map[string]int64    // the integers passed to the function
+	result   map[string]int64    // the length of each index in what it returns
+	order    []string            // those indices
+	several  bool                // it returns more than one tensor
+	broken   map[syntax.Pos]bool // assertions about the result that are false
 	*tracer
 }
 
 func newSampler(earlier *sampler) *sampler {
-	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, sums: map[int64][]int64{}, misses: map[string]bool{}, earlier: earlier, given: map[string]int64{}, result: map[string]int64{}}
+	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, sums: map[int64][]int64{}, misses: map[string]bool{}, earlier: earlier, given: map[string]int64{}, result: map[string]int64{}, broken: map[syntax.Pos]bool{}}
 	if earlier != nil {
 		t.round = earlier.round + 1
 	}
@@ -285,6 +292,7 @@ func (t *sampler) missed(what string) bool {
 
 // measure notes the lengths of what a function returns.
 func (t *sampler) measure(v *Val) {
+	t.several = v.Node == nil
 	for _, x := range v.leaves() {
 		for i, a := range x.Axes {
 			if b1 := hidden(a) || bound(a) || strings.HasPrefix(a, "…"); !b1 && !slices.Contains(t.order, plain(a)) {
@@ -361,6 +369,16 @@ func (t *sampler) least(n int64) int {
 	return moves
 }
 
+// torn tells whether an index of length n moved until it was stuck.
+func (t *sampler) torn(n int64) bool {
+	for k, v := range t.value {
+		if v == n && t.moves[k] >= stuck {
+			return true
+		}
+	}
+	return false
+}
+
 // fit makes an index of length n split into parts whose product is known times rest.
 func (c *Compiler) fit(n int64, parts []int64, known, rest int64) bool {
 	t := c.sample
@@ -397,7 +415,7 @@ func (c *Compiler) unify(a, b int64) bool {
 		// The lengths of the first two rounds were fine here, so this is a rule for them.
 		x, y := t.formula(a), t.formula(b)
 		t.equal(x, y, false)
-		if t.least(a) >= stuck || x != nil && y != nil && strings.Contains(y.String(), x.String()) {
+		if t.least(a) >= stuck || x != nil && y != nil && y.mentions(func(f *formula) bool { return f.String() == x.String() }) {
 			return true
 		}
 	} else if t.least(a) >= stuck {
@@ -479,6 +497,9 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 			}
 			seen[s.Name] = true
 		}
+		if field && t.Of.ID != "" {
+			fail(t.Of.Pos, "a field cannot name an array for its positions. Write %s", t.Elem)
+		}
 		if field && t.Rest {
 			fail(t.Pos, "a field needs all its indices, so ... cannot appear here")
 		}
@@ -520,6 +541,16 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 				typ(p.Type, false)
 			}
 			typ(fn.Result, false)
+			for _, t := range fn.Types() {
+				at := slices.IndexFunc(fn.Params, func(p syntax.Param) bool { return p.ID == t.Of.ID })
+				if t.Of.ID == "" {
+					continue
+				} else if at < 0 {
+					fail(t.Of.Pos, "%s has no parameter '%s'", fn.ID, t.Of.ID)
+				} else if of := fn.Params[at].Type; of == nil || !slices.ContainsFunc(of.Slots, func(s syntax.Slot) bool { return s.Name == t.Elem[1:] }) {
+					fail(t.Of.Pos, "the type of '%s' does not list index '%s'", t.Of.ID, t.Elem[1:])
+				}
+			}
 		}
 	}
 	return errs

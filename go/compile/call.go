@@ -159,11 +159,12 @@ func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, posi
 	return &out
 }
 
-// along is how long an index is in some values, or the largest number if they disagree or don't have it.
-func along(index string, vs []*Val) int64 {
+// along is how many positions a type such as &i or &x.i allows, where index is the i of the arguments vs.
+// It is the largest number if they disagree or don't have it.
+func along(t *syntax.Type, index string, f *syntax.Func, vs []*Val) int64 {
 	n := int64(math.MaxInt64)
-	for _, v := range vs {
-		if !v.has(index) {
+	for i, v := range vs {
+		if t != nil && t.Of.ID != "" && t.Of.ID != f.Params[i].ID || !v.has(index) {
 			continue
 		} else if d := v.dim(index); n != math.MaxInt64 && n != d {
 			return math.MaxInt64
@@ -265,7 +266,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		if to, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok && len(parts[to]) == 1 {
 			position = parts[to][0]
 		}
-		v := s.convert(at, "'"+p.ID+"'", args[i], p.Type, position, along(position, args))
+		v := s.convert(at, "'"+p.ID+"'", args[i], p.Type, position, along(p.Type, position, f, args))
 		var extra []string
 		to := map[string]string{}
 		if p.Type != nil {
@@ -410,7 +411,22 @@ func (s *scope) body(e *syntax.Call, in *scope) *Val {
 			panic(r)
 		}
 	}()
-	return in.result(in.fn, in.block(in.fn.Body))
+	return in.finish()
+}
+
+// finish evaluates the function's body, and then what the function claims about the result.
+func (s *scope) finish() *Val {
+	v := s.result(s.fn, s.block(s.fn.Body))
+	if len(s.fn.Claims) > 0 {
+		in := s.child()
+		in.vars["out"] = v
+		for _, a := range s.fn.Claims {
+			for _, c := range conditions(a.Cond) {
+				in.claim(c)
+			}
+		}
+	}
+	return v
 }
 
 func typeElem(t *syntax.Type) string {
@@ -437,7 +453,7 @@ func (s *scope) result(f *syntax.Func, v *Val) *Val {
 	for _, p := range f.Params {
 		given = append(given, s.vars[p.ID])
 	}
-	v = s.convert(at, "the result", v, f.Result, "", along(strings.TrimPrefix(f.Result.Elem, "&"), given))
+	v = s.convert(at, "the result", v, f.Result, "", along(f.Result, strings.TrimPrefix(f.Result.Elem, "&"), f, given))
 	if !f.Result.Shaped && f.Result.Elem != "" && len(v.free()) == 0 {
 		return v
 	}

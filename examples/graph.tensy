@@ -39,6 +39,7 @@ type EgnnW
     wh  : [m']float
 
 emsg(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [e j]
+    assert h.v == p.v
     dist = sum{k} (p[v=ds] - p[v=sr])^2
     silu(h[v=ds] *m w.we1 + h[v=sr] *m w.we2 + (for e j: dist * w.wd) + w.we)
 

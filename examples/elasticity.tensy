@@ -23,6 +23,7 @@ stored(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], area[e], mu, lam)
 
 # Energy and force on each vertex. x is the undeformed mesh.
 elasticity(x[v d<2], y[v d'<2], node : [e a<3]&v, mu, lam)
+    assert x.v == y.v
     area, basis_grad = poisson.triangle_geometry(x, node)
     energy, g        = value_and_grad{y}(stored)(y, node, basis_grad, area, mu, lam)
     energy, -g

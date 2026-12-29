@@ -28,7 +28,7 @@ var (
 // The first file that says something about an index decides.
 func (f *folder) legend(text string, source func(string) string, files ...string) string {
 	out, seen := "", map[string]bool{}
-	for _, name := range word.FindAllString(strings.Join(brackets.FindAllString(text, -1), " "), -1) {
+	for _, name := range word.FindAllString(strings.Join(brackets.FindAllString(bare(text), -1), " "), -1) {
 		for _, file := range files {
 			if tag, meaning := f.explain(file, name, source); !seen[name] && tag+meaning != "" {
 				seen[name] = true

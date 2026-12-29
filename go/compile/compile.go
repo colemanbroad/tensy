@@ -340,7 +340,7 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 		s.bindParam(p, s.input(p))
 		s.mode = saved
 	}
-	v := s.result(f, s.block(f.Body))
+	v := s.finish()
 	s.record(f.Name, v, false)
 	return v
 }
