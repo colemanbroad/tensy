@@ -32,12 +32,11 @@ type LoopStat struct {
 	TapeBytes int64
 }
 
-// Summary describes what a graph lowered to: op counts, loops, largest tensors and warnings.
+// Summary describes what a graph lowered to: op counts, loops and the largest tensors.
 type Summary struct {
-	Ops      map[string]int
-	Loops    []LoopStat
-	Largest  []TensorStat
-	Warnings []string
+	Ops     map[string]int
+	Loops   []LoopStat
+	Largest []TensorStat
 }
 
 func elemBytes(dt string) int64 {
@@ -124,24 +123,6 @@ func (g *Graph) Summarize(outs []*Node, infos []LoopInfo) Summary {
 				tensors = append(tensors, TensorStat{Op: n.Op, Dims: n.Dims, DT: n.DT, Bytes: b, InLoop: inLoop})
 			}
 		}
-		// Anti-cliff checks: flag large expanding gathers (un-lowered windows/weight gathers)
-		// and large expanding broadcasts into comparisons (un-lowered dense scatters/masks).
-		if n.Op == "gather" && len(n.In) > 0 {
-			outB, srcB := nodeBytes(n), nodeBytes(n.In[0])
-			if outB >= 1<<20 && len(n.Dims) >= 3 && outB >= 4*max(srcB, 1) || outB >= 4<<20 && outB >= 4*max(srcB, 1) {
-				s.Warnings = append(s.Warnings, fmt.Sprintf("large gather %s (%s) expands source %s (%s); check for an un-lowered window or weight gather",
-					Type(n.Dims, n.DT), formatBytes(outB), Type(n.In[0].Dims, n.In[0].DT), formatBytes(srcB)))
-			}
-		}
-		if (n.Op == "compare" || n.Op == "select") && nodeBytes(n) >= 1<<20 {
-			for _, x := range n.In {
-				if x.Op == "broadcast" && len(x.In) > 0 && size(n.Dims) >= 8*max(size(x.In[0].Dims), 1) {
-					s.Warnings = append(s.Warnings, fmt.Sprintf("large %s %s (%s) over broadcast from %s; check for an un-lowered scatter or dense mask",
-						n.Op, Type(n.Dims, n.DT), formatBytes(nodeBytes(n)), Type(x.In[0].Dims, x.In[0].DT)))
-					break
-				}
-			}
-		}
 	}
 	for _, n := range outs {
 		visit(n, false)
@@ -153,8 +134,6 @@ func (g *Graph) Summarize(outs []*Node, infos []LoopInfo) Summary {
 		tensors = tensors[:5]
 	}
 	s.Largest = tensors
-	slices.Sort(s.Warnings)
-	s.Warnings = slices.Compact(s.Warnings)
 	return s
 }
 
@@ -201,12 +180,6 @@ func (s Summary) Format() string {
 				loc = " (in loop)"
 			}
 			fmt.Fprintf(&b, "  %-10s %-28s %10s%s\n", t.Op, Type(t.Dims, t.DT), formatBytes(t.Bytes), loc)
-		}
-	}
-	if len(s.Warnings) > 0 {
-		b.WriteString("warnings:\n")
-		for _, w := range s.Warnings {
-			fmt.Fprintf(&b, "  ! %s\n", w)
 		}
 	}
 	return b.String()

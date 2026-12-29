@@ -51,8 +51,7 @@ type Options struct {
 	Schedule   *schedule.Schedule
 	Inspection *Inspection
 	Remat      bool // recompute loop steps in the backward pass
-	VJP        bool // also take a gradient for each result, and return one for each parameter
-	Split      bool // compile forward (with residuals) and backward as separate modules
+	Split      bool // also make a module that turns a gradient for each result into one for each parameter
 	Short      bool // integers have 32 bits outside, as in JAX
 	GPU        bool
 }
@@ -69,11 +68,11 @@ type Leaf struct {
 type Module struct {
 	MLIR            string
 	Inputs          []Leaf
-	Outputs         []Leaf // results, then probes, then residuals (when Split)
+	Outputs         []Leaf // results, then probes, then what the backward module needs
 	Results         int    // how many outputs are results
 	UnmatchedProbes []string
 	Schedule        string  // the choices made, in schedule syntax
-	Summary         string  // human-readable lowering summary (ops, loops, largest intermediates, warnings)
+	Summary         string  // counts of operations, loops and the largest values
 	Backward        *Module // set when Split is true
 }
 
@@ -226,8 +225,6 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	}
 	if opts.Split {
 		outs = c.splitPull(m, outs)
-	} else if opts.VJP {
-		c.pull(outs[:m.Results], m.Outputs[:m.Results], output)
 	}
 	m.Inputs = c.inputs
 	if err := c.schedule.Check(c.homes.PathHint); err != nil {
@@ -323,37 +320,6 @@ func (c *Compiler) splitPull(m *Module, fwdOuts []*graph.Node) []*graph.Node {
 	bwd.MLIR = c.g.ModuleWithCasts(bwdArgs, bwdOuts, cast)
 	m.Backward = bwd
 	return fwdOuts
-}
-
-// pull adds a gradient for each floating result to the inputs, and one for each floating parameter to the outputs.
-func (c *Compiler) pull(outs []*graph.Node, leaves []Leaf, output func(string, *Val)) {
-	params, args := slices.Clone(c.inputs), slices.Clone(c.args)
-	var from, seeds, wrt []*graph.Node
-	for i, n := range outs {
-		if graph.Float(n.DT) {
-			seed := c.g.Arg(len(c.args), n.Dims, n.DT)
-			leaf := leaves[i]
-			leaf.Path = "ct." + leaf.Path
-			c.args, c.inputs = append(c.args, seed), append(c.inputs, leaf)
-			from, seeds = append(from, n), append(seeds, seed)
-		}
-	}
-	for _, a := range args {
-		if graph.Float(a.DT) {
-			wrt = append(wrt, a)
-		}
-	}
-	grads := c.g.VJP(from, seeds, wrt)
-	for i, a := range args {
-		if !graph.Float(a.DT) {
-			continue
-		}
-		g := grads[slices.Index(wrt, a)]
-		if g == nil {
-			g = c.g.Fill(0, a.Dims, a.DT)
-		}
-		output("grad."+params[i].Path, &Val{Node: g, Axes: params[i].Axes})
-	}
 }
 
 // differentiated wraps f in a function that returns its value and gradient.

@@ -38,9 +38,10 @@ def for_cpu(file, loss):
     def run(*args):
         inputs = dict(zip(getattr(tensy.load(file), loss).types, args))
         arrays = tensy.flat(inputs)
-        program = tensy.Program(file, loss, [(k, x.shape) for k, x in arrays.items()], "--i32", "--vjp")
-        outs = program(arrays | {"ct.out": jnp.ones(())})
-        return outs["out"], [outs[f"grad.{k}"] for k in arrays if k.startswith(next(iter(inputs)) + ".")]
+        program = tensy.Program(file, loss, [(k, x.shape) for k, x in arrays.items()], "--i32", "--split")
+        outs = program(arrays)
+        grads = program.backward(arrays | outs | {"ct.out": jnp.ones(())})
+        return outs["out"], [grads[f"grad.{k}"] for k in arrays if k.startswith(next(iter(inputs)) + ".")]
     return run
 
 def main():

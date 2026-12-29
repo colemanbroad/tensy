@@ -434,6 +434,21 @@ func TestExamples(t *testing.T) {
 			if math.Abs(got-want) > 1e-5*math.Max(1e-2, math.Abs(want)) || want == 0 {
 				t.Errorf("the loss changes by %v along a direction, but the gradient says %v", got, want)
 			}
+			// Splitting the program into a forward and a backward one changes neither the loss nor the gradient.
+			in["ct.out"] = []float64{1}
+			_, split := pullback(t, files, e.fn, o, in)
+			k = 1
+			for _, l := range p.Inputs {
+				if l.Path == e.grad || strings.HasPrefix(l.Path, e.grad+".") {
+					if l.DType == "f64" && !near(split["grad."+l.Path], out[k]) {
+						t.Errorf("the split program has another gradient for %s", l.Path)
+					}
+					k++
+				}
+			}
+			if !near(split["out"], out[0]) {
+				t.Errorf("the split program returns %v, not %v", split["out"], out[0])
+			}
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package pjrt
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -180,19 +181,47 @@ func TestProductOrder(t *testing.T) {
 	}
 }
 
+// pullback runs the two programs that Split makes, on inputs and a gradient ("ct.…") for each floating result.
+func pullback(t *testing.T, files []*syntax.File, fn string, o compile.Options, in map[string][]float64) (*compile.Module, map[string][]float64) {
+	t.Helper()
+	o.Split = true
+	forward := compiled(t, files, fn, o)
+	c, _ := client()
+	backward, err := Load(c, forward.Backward)
+	if err != nil {
+		t.Fatal(err, "\n", forward.Backward.MLIR)
+	}
+	t.Cleanup(backward.Destroy)
+	all := maps.Clone(in)
+	for i, x := range run(t, forward, in) {
+		all[forward.Outputs[i].Path] = x
+	}
+	for i, x := range run(t, backward, all) {
+		all[backward.Outputs[i].Path] = x
+	}
+	return forward.Module, all
+}
+
 // A pullback takes a gradient for each floating result and returns one for each floating parameter.
 func TestPullback(t *testing.T) {
-	files := load(t, "", "type P\n    w b : [k]float\nf(p : P, x[n k], at : [n]&k) = (x * p.w)[k=at], at + 1, P(w=2 * p.w, b=x[n=0])\n")
-	o := compile.Options{VJP: true, Dims: map[string]int64{"n": 2, "k": 2}}
-	p := compiled(t, files, "f", o)
-	got := run(t, p, map[string][]float64{"p.w": {1, 2}, "p.b": {5, 5}, "x": {3, 4, 5, 6}, "at": {1, 0}, "ct.out_0": {1, 10}, "ct.out_2.w": {100, 200}, "ct.out_2.b": {7, 8}})
-	want := [][]float64{{8, 5}, {2, 1}, {2, 4}, {3, 4}, {250, 404}, {0, 0}, {7, 10, 10, 0}}
-	if !slices.EqualFunc(got, want, near) {
-		t.Errorf("got %v, want %v", got, want)
+	files := load(t, "", "type P\n    w b : [k]float\nf(p : P, x[n k], at : [n]&k) = (x * p.w)[k=at], at + 1, P(w=2 * p.w, b=x[n=0])\ncount(at : [n]int) = sum{n} at\n")
+	o := compile.Options{Dims: map[string]int64{"n": 2, "k": 2}}
+	in := map[string][]float64{"p.w": {1, 2}, "p.b": {5, 5}, "x": {3, 4, 5, 6}, "at": {1, 0}, "ct.out_0": {1, 10}, "ct.out_2.w": {100, 200}, "ct.out_2.b": {7, 8}}
+	want := map[string][]float64{"out_0": {8, 5}, "out_1": {2, 1}, "out_2.w": {2, 4}, "out_2.b": {3, 4}, "grad.p.w": {250, 404}, "grad.p.b": {0, 0}, "grad.x": {7, 10, 10, 0}}
+	for _, o.Short = range []bool{false, true} {
+		m, got := pullback(t, files, "f", o, in)
+		for path, x := range want {
+			if !near(got[path], x) {
+				t.Errorf("%s is %v, want %v", path, got[path], x)
+			}
+		}
+		if wide := m.Inputs[3].DType == "i64" && m.Outputs[1].DType == "i64"; wide == o.Short || m.Results != 4 {
+			t.Errorf("%d results, inputs %v, outputs %v", m.Results, m.Inputs, m.Outputs)
+		}
 	}
-	o.Short = true
-	if m, err := compile.Compile(files, "f", o); err != nil || m.Results != 4 || m.Inputs[3].DType != "i32" || m.Outputs[1].DType != "i32" || m.Outputs[6].Path != "grad.x" {
-		t.Errorf("%v: %d results, inputs %v, outputs %v", err, m.Results, m.Inputs, m.Outputs)
+	// Without a floating parameter, there is nothing to return.
+	if m, _ := pullback(t, files, "count", o, map[string][]float64{"at": {1, 0}}); len(m.Backward.Outputs) != 0 {
+		t.Errorf("count has gradients %v", m.Backward.Outputs)
 	}
 }
 
@@ -439,124 +468,64 @@ func TestShapes(t *testing.T) {
 	}
 }
 
-// Split VJP emits forward (with minimal residuals) and backward as separate modules.
-func TestSplitVJP(t *testing.T) {
-	src := "f(x[b i], w[i o], at : [b]&o)\n    |s| = 3\n    h = x *i w\n    y = fold s with y = h:\n        tanh(y) * exp(y)\n    y[o=at], at + 1, sum{b o} y^2\n"
+// The backward program reads what the forward one saved and never runs its loop again.
+func TestSplit(t *testing.T) {
+	src := `f(x[b i], w[i o], at : [b]&o)
+    |s| = 3
+    h = x *i w
+    y = fold s with y = h:
+        tanh(y) * exp(y)
+    y[o=at], at + 1, sum{b o} y^2
+g(x[b i], w[i o], at : [b]&o, seed[b], scale)
+    y, n, z = f(x, w, at)
+    (sum{b} seed * y) + scale * z
+`
 	files := load(t, "", src)
 	dims := map[string]int64{"b": 2, "i": 3, "o": 2}
-	in := map[string][]float64{"x": {0.3, -0.2, 0.5, -0.1, 0.4, 0.2}, "w": {0.5, -0.3, 0.2, 0.4, -0.6, 0.1}, "at": {1, 0}}
-	seeds := map[string][]float64{"ct.out_0": {0.7, -0.4}, "ct.out_2": {1.5}}
-
+	in := map[string][]float64{"x": {0.3, -0.2, 0.5, -0.1, 0.4, 0.2}, "w": {0.5, -0.3, 0.2, 0.4, -0.6, 0.1}, "at": {1, 0}, "seed": {0.7, -0.4}, "scale": {1.5},
+		"ct.out_0": {0.7, -0.4}, "ct.out_2": {1.5}}
+	want := map[string][]float64{}
+	for _, wrt := range []string{"x", "w"} {
+		want["grad."+wrt] = run(t, compiled(t, files, "g", compile.Options{Float: "f64", Grad: wrt, Dims: dims}), in)[1]
+	}
 	for _, tc := range []struct {
-		name  string
-		opts  compile.Options
-		rules string
-		prec  string
-		bf16  bool
+		name, schedule, precision string
+		opts                      compile.Options
+		close                     float64
 	}{
-		{"f64", compile.Options{Float: "f64", Dims: dims, Split: true}, "", "", false},
-		{"f32_i32_recompute", compile.Options{Float: "f32", Short: true, Dims: dims, Split: true}, "f/y: recompute", "", false},
-		{"f32_probe", compile.Options{Float: "f32", Short: true, Dims: dims, Split: true, Probes: []string{"f/h", "f/y/y[s=::2]"}}, "", "", false},
-		{"f32_bf16_compile", compile.Options{Float: "f32", Short: true, Dims: dims, Split: true}, "", "*: f32\nf/h: storage bf16", true},
+		{"f64", "", "", compile.Options{Float: "f64"}, 1e-12},
+		{"recompute", "f/y: recompute", "", compile.Options{Float: "f32", Short: true}, 1e-5},
+		{"probes", "", "", compile.Options{Float: "f32", Short: true, Probes: []string{"f/h", "f/y/y[s=::2]"}}, 1e-5},
+		{"bf16", "", "*: f32\nf/h: storage bf16", compile.Options{Float: "f32", Short: true}, 0}, // Run cannot pass bf16, which the Python bridges check
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := tc.opts
+			o.Dims, o.Split = dims, true
 			var err error
-			if tc.rules != "" {
-				if o.Schedule, err = schedule.Parse(tc.rules); err != nil {
+			if o.Schedule, err = schedule.Parse(tc.schedule); err != nil {
+				t.Fatal(err)
+			}
+			if tc.precision != "" {
+				if o.Precision, err = precision.Parse(tc.precision); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if tc.prec != "" {
-				if o.Precision, err = precision.Parse(tc.prec); err != nil {
-					t.Fatal(err)
+			m := compiled(t, files, "f", o).Module
+			for name, text := range map[string]string{"forward": m.MLIR, "backward": m.Backward.MLIR} {
+				if n := strings.Count(text, `"stablehlo.while"`); n != 1 {
+					t.Errorf("the %s program has %d loops, want 1", name, n)
 				}
 			}
-			splitMod, err := compile.Compile(files, "f", o)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if splitMod.Backward == nil {
-				t.Fatal("Split compiled without Backward module")
-			}
-			// Forward has the single forward loop; backward has only the backward loop (never re-runs forward).
-			if got := strings.Count(splitMod.MLIR, `"stablehlo.while"`); got != 1 {
-				t.Errorf("forward has %d while loops, want 1", got)
-			}
-			if got := strings.Count(splitMod.Backward.MLIR, `"stablehlo.while"`); got != 1 {
-				t.Errorf("backward has %d while loops, want 1", got)
-			}
-			if tc.bf16 && !strings.Contains(splitMod.Backward.MLIR, "bf16") {
-				t.Errorf("expected bf16 residual in backward MLIR")
-			}
-
-			c, err := client()
-			if err != nil {
-				t.Fatal(err)
-			}
-			fwdProg, err := Load(c, splitMod)
-			if err != nil {
-				t.Fatal(err, "\n", splitMod.MLIR)
-			}
-			t.Cleanup(fwdProg.Destroy)
-			bwdProg, err := Load(c, splitMod.Backward)
-			if err != nil {
-				t.Fatal(err, "\n", splitMod.Backward.MLIR)
-			}
-			t.Cleanup(bwdProg.Destroy)
-			if tc.bf16 {
-				return // Go host runner has no bf16 buffer type; JAX bridge tests bf16 values end-to-end.
-			}
-
-			// Compare split (fwd -> bwd) against monolithic --vjp.
-			monoOpts := o
-			monoOpts.Split, monoOpts.VJP = false, true
-			monoMod, err := compile.Compile(files, "f", monoOpts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			monoProg, err := Load(c, monoMod)
-			if err != nil {
-				t.Fatal(err, "\n", monoMod.MLIR)
-			}
-			t.Cleanup(monoProg.Destroy)
-
-			fwdOut := run(t, fwdProg, in)
-			bwdIn := map[string][]float64{}
-			for k, v := range in {
-				bwdIn[k] = v
-			}
-			for i, l := range splitMod.Outputs {
-				bwdIn[l.Path] = fwdOut[i]
-			}
-			for k, v := range seeds {
-				bwdIn[k] = v
-			}
-			bwdOut := run(t, bwdProg, bwdIn)
-
-			monoIn := map[string][]float64{}
-			for k, v := range in {
-				monoIn[k] = v
-			}
-			for k, v := range seeds {
-				monoIn[k] = v
-			}
-			monoOut := run(t, monoProg, monoIn)
-			monoByPath := map[string][]float64{}
-			for i, l := range monoMod.Outputs {
-				monoByPath[l.Path] = monoOut[i]
-			}
-			for i, l := range splitMod.Outputs {
-				if strings.HasPrefix(l.Path, "res.") {
-					continue
+			if tc.precision != "" {
+				if !strings.Contains(m.Backward.MLIR, "bf16") {
+					t.Error("the backward program reads nothing in bf16")
 				}
-				if !near(fwdOut[i], monoByPath[l.Path]) {
-					t.Errorf("%s: split %v != mono %v", l.Path, fwdOut[i], monoByPath[l.Path])
-				}
+				return
 			}
-			for i, l := range splitMod.Backward.Outputs {
-				if !near(bwdOut[i], monoByPath[l.Path]) {
-					t.Errorf("%s: split %v != mono %v", l.Path, bwdOut[i], monoByPath[l.Path])
+			_, got := pullback(t, files, "f", o, in)
+			for path, xs := range want {
+				if !slices.EqualFunc(got[path], xs, func(x, y float64) bool { return math.Abs(x-y) <= tc.close*math.Max(1, math.Abs(y)) }) {
+					t.Errorf("%s is %v, want %v", path, got[path], xs)
 				}
 			}
 		})
@@ -580,17 +549,8 @@ func TestSummary(t *testing.T) {
 	if !strings.Contains(rematMod.Summary, "recompute") {
 		t.Errorf("unexpected remat summary:\n%s", rematMod.Summary)
 	}
-	// An un-lowered dense mask over a large broadcast should emit an anti-cliff warning.
-	cliff := load(t, "", "f(x[v], ds : [e]&v) = for v: sum{e} (x[v=ds] if ds == v else 0)\n")
-	if m, err := compile.Compile(cliff, "f", compile.Options{Float: "f32", Dims: map[string]int64{"v": 512, "e": 512}}); err != nil {
-		t.Fatal(err)
-	} else if !strings.Contains(m.Summary, "scatter=1") || strings.Contains(m.Summary, "warnings:") {
-		t.Errorf("expected clean scatter lowering, got:\n%s", m.Summary)
-	}
-	dense := load(t, "", "f(a[m], b[n]) = for m n: (a + b) if a > b else 0\n")
-	if m, err := compile.Compile(dense, "f", compile.Options{Float: "f32", Dims: map[string]int64{"m": 600, "n": 600}}); err != nil {
-		t.Fatal(err)
-	} else if !strings.Contains(m.Summary, "warnings:") {
-		t.Errorf("expected dense broadcast warning, got:\n%s", m.Summary)
+	scatter := load(t, "", "f(x[v], ds : [e]&v) = for v: sum{e} (x[v=ds] if ds == v else 0)\n")
+	if m, err := compile.Compile(scatter, "f", compile.Options{Float: "f32", Dims: map[string]int64{"v": 512, "e": 512}}); err != nil || !strings.Contains(m.Summary, "scatter=1") {
+		t.Errorf("%v: expected one scatter, got:\n%s", err, m.Summary)
 	}
 }

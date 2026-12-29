@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/go-xla/installer"
@@ -161,6 +162,9 @@ func cast[A, B any](xs []A, f func(A) B) []B {
 
 // execute runs the program on buffers made by `put` and hands each output to `get`.
 func (p *Program) execute(put func(i int, l compile.Leaf) (*pjrt.Buffer, error), get func(i int, b *pjrt.Buffer) error) error {
+	if len(p.Outputs) == 0 {
+		return nil // PJRT cannot run a program without results
+	}
 	var bufs []*pjrt.Buffer
 	defer func() {
 		for _, b := range bufs {
@@ -260,25 +264,30 @@ func intDims(dims []int64) []int {
 	return out
 }
 
-// RunRaw executes the program reading raw row-major host bytes for each input
-// and writing raw host bytes into each output buffer.
-func (p *Program) RunRaw(inData, outData [][]byte) error {
-	if len(inData) != len(p.Inputs) {
-		return fmt.Errorf("expected %d inputs, got %d", len(p.Inputs), len(inData))
-	}
-	if len(outData) != len(p.Outputs) {
-		return fmt.Errorf("expected %d outputs, got %d", len(p.Outputs), len(outData))
+// RunRaw executes the program on row-major bytes for each input and writes those of each output.
+// A CPU reads aligned inputs where they are, so they must stay as they are until this returns.
+func (p *Program) RunRaw(in, out [][]byte) error {
+	if len(in) != len(p.Inputs) || len(out) != len(p.Outputs) {
+		return fmt.Errorf("the program has %d inputs and %d outputs, not %d and %d", len(p.Inputs), len(p.Outputs), len(in), len(out))
 	}
 	return p.execute(func(i int, l compile.Leaf) (*pjrt.Buffer, error) {
 		dt, err := pjrtDType(l.DType)
 		if err != nil {
 			return nil, err
 		}
-		return p.client.BufferFromHost().FromRawData(inData[i], dt, intDims(l.Dims)).Done()
+		dims := intDims(l.Dims)
+		if n := dt.SizeForDimensions(dims...); len(in[i]) != n {
+			return nil, fmt.Errorf("%s needs %d bytes, not %d", l.Path, n, len(in[i]))
+		}
+		start := unsafe.Pointer(unsafe.SliceData(in[i]))
+		if len(in[i]) > 0 && uintptr(start)%pjrt.BufferAlignment == 0 && p.client.Plugin().IsCPU() {
+			return p.client.CreateViewOfDeviceBuffer(start, dt, dims)
+		}
+		return p.client.BufferFromHost().FromRawData(in[i], dt, dims).Done()
 	}, func(i int, b *pjrt.Buffer) error {
-		if len(outData[i]) == 0 {
+		if len(out[i]) == 0 {
 			return nil
 		}
-		return b.ToHost(outData[i])
+		return b.ToHost(out[i])
 	})
 }

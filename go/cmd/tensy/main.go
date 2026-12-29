@@ -47,14 +47,14 @@ Options for compiling:
   --probe f/x,**/ex    also return these inner values
   --schedule FILE      layouts and checkpointing
   --precision FILE     numerical formats
-  --vjp                also take a gradient for each result, and return one for each parameter
-  --split              compile forward (with residuals) and backward as separate modules (with --json)
+  --split              also print a program that turns a gradient for each result into
+                       one for each parameter (with --json)
   --f64                use f64 instead of f32
   --i32                integers have 32 bits outside, as in JAX
   --gpu                keep convolutions that only a CPU runs faster as products of matrices
   --remat              recompute loop steps in the backward pass
   --json               print inputs, outputs and StableHLO as JSON
-  --summary            print lowered op counts, loop memory and warnings
+  --summary            print how many operations there are, what loops save and the largest values
   --inspect            print the choices made as JSON
   --dump-schedule      print the choices made as a schedule`
 
@@ -168,32 +168,29 @@ type job struct {
 	*flag.FlagSet
 	outside
 	fn, grad, dims, shapes, static *string
-	f64, remat, vjp, split, i32, gpu *bool
-	files                            []*syntax.File // set by compile
+	f64, remat, split, i32, gpu    *bool
+	files                          []*syntax.File // set by compile
 }
 
 func newJob(name string) *job {
 	f := flag.NewFlagSet(name, flag.ExitOnError)
 	return &job{f, newOutside(f), f.String("fn", "", ""), f.String("grad", "", ""), f.String("dims", "", ""), f.String("shapes", "", ""), f.String("static", "", ""),
-		f.Bool("f64", false, ""), f.Bool("remat", false, ""), f.Bool("vjp", false, ""), f.Bool("split", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), nil}
+		f.Bool("f64", false, ""), f.Bool("remat", false, ""), f.Bool("split", false, ""), f.Bool("i32", false, ""), f.Bool("gpu", false, ""), nil}
 }
 
 func (j *job) options() compile.Options {
 	if *j.fn == "" {
 		fatal(errors.New("name the function to compile with --fn"))
 	}
-	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Remat: *j.remat, VJP: *j.vjp, Split: *j.split, Short: *j.i32, GPU: *j.gpu}
+	o := compile.Options{Grad: *j.grad, Dims: numbers(*j.dims), Static: numbers(*j.static), Shapes: map[string][]int64{}, Float: "f32", Remat: *j.remat, Split: *j.split, Short: *j.i32, GPU: *j.gpu}
 	for _, kv := range items(*j.shapes) {
 		o.Shapes[kv[0]] = []int64{}
 		for _, d := range strings.FieldsFunc(kv[1], func(r rune) bool { return r == 'x' }) {
 			o.Shapes[kv[0]] = append(o.Shapes[kv[0]], number(d))
 		}
 	}
-	if (o.VJP || o.Split) && o.Grad != "" {
-		fatal(errors.New("--grad and --vjp/--split cannot be used together"))
-	}
-	if o.VJP && o.Split {
-		fatal(errors.New("--vjp and --split cannot be used together"))
+	if o.Split && o.Grad != "" {
+		fatal(errors.New("--grad and --split cannot be used together"))
 	}
 	if *j.f64 {
 		o.Float = "f64"

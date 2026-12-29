@@ -93,8 +93,12 @@ func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) strin
 		types = append(types, n.typ())
 		names = append(names, p.names[n])
 	}
-	return fmt.Sprintf("module @tensy {\n  func.func @main(%s) -> (%s) {\n%s    return %s : %s\n  }\n}\n",
-		strings.Join(decls, ", "), strings.Join(types, ", "), p.b.String(), strings.Join(names, ", "), strings.Join(types, ", "))
+	if len(outs) > 0 {
+		p.line("return %s : %s", strings.Join(names, ", "), strings.Join(types, ", "))
+	} else {
+		p.line("return")
+	}
+	return fmt.Sprintf("module @tensy {\n  func.func @main(%s) -> (%s) {\n%s  }\n}\n", strings.Join(decls, ", "), strings.Join(types, ", "), p.b.String())
 }
 
 func (p *printer) line(format string, args ...any) {
