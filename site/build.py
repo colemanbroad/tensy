@@ -69,7 +69,7 @@ HOME = ["Broadcasting by name", "Matching examples and forming pairs",
         "Programs and execution plans", "Further reading"]
 EXAMPLES = {
     "Language and sequences": dict(gpt2="GPT-2", moe="Mixture of experts", attention="Four kinds of attention", csa="Compressed sparse attention", sequences="Padded sequences"),
-    "Images and volumes": dict(unet="U-Net", unetr="UNETR", stardist="StarDist", vit3d="3D vision transformer", patches="Sliding windows", components="Connected regions",
+    "Images and volumes": dict(unet="U-Net", unetr="UNETR", stardist="StarDist", cover="How StarDist fills a star", vit3d="3D vision transformer", patches="Sliding windows", components="Connected regions",
                                lsd="Local shape descriptors", emevals="Scores for segmentations", radiance="Splats and radiance fields"),
     "Generating and representing": dict(flow="Flow matching", diffusion="Diffusion", vae="Variational autoencoder", mae="Masked autoencoder", lejepa="LeJEPA",
                                         jem="JEM", jem2="JEM, sharing encoder streams", jem_train="A JEM training step"),
@@ -77,7 +77,7 @@ EXAMPLES = {
     "Graphs, meshes and physics": dict(graph="Graph networks", poisson="Poisson's equation", elasticity="A rubber beam", motion="Orbits and throws", mandel="Mandelbrot"),
 }
 TITLES = {name: title for group in EXAMPLES.values() for name, title in group.items()} | {"stdlib": "Standard library"}
-FILMS = dict(spiral="spiral", flow="flow", motion="motion", elasticity="beam", mandel="mandel", attention="attention", stardist="stardist")  # pictures of whole examples
+FILMS = dict(spiral="spiral", flow="flow", motion="motion", elasticity="beam", mandel="mandel", attention="attention", stardist="stardist", cover="cover")  # pictures of whole examples
 GALLERY = dict(train="spiral", flow="flow", motion="motion", elements="beam", mandelbrot="mandel")  # films on the first page
 # One line of the README for each page of a group
 LINES = {

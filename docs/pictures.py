@@ -24,8 +24,9 @@ RUNS = {
     "mandel": "examples/mandel.tensy",
     "attention": "examples/attention.tensy",
     "stardist": "examples/stardist.tensy",
+    "cover": "examples/cover.tensy examples/cover.plan",
 }
-PAUSE = {"spiral": 2, "flow": 2, "beam": 1, "mandel": 2, "stardist": 2}  # seconds before a film starts again
+PAUSE = {"spiral": 2, "flow": 2, "beam": 1, "mandel": 2, "stardist": 2, "cover": 2}  # seconds before a film starts again
 DOTS = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]  # x and y for each bit of a braille sign
 INK, BACK = "#d5d9e3", "#15171f"
 SIZE = 8  # width of a character, and of a pixel

@@ -106,16 +106,22 @@ loss(p : Weights, image[b h w], goal : [b h w]Star)
 
 # ---- objects ----
 
-# Pixels inside the star around row y and column x. The corners of two neighboring rays form a
-# triangle with the middle. A pixel is in it if it lies past the first ray, before the second,
-# and not beyond the edge between the corners. A little more room closes gaps from rounding.
+# The pixels that each star covers. The middle of star i is in row y and column x, and its edge is
+# dist pixels away along each ray. The middle and the ends of two neighboring rays form a triangle.
+# A pixel belongs to the star if it is in one of these triangles. cover.tensy shows them in a film.
 cover(y[i], x[i], dist[i ray], high : int, wide : int) → [i h w]bool
     down, right = rays(dist.ray)
-    past        = for i, h < high, w < wide, ray: right * (h - y) - down * (w - x)
-    past'       = [ray: past{ray[1:]}, past{ray[:1]}]
-    dist'       = [ray: dist{ray[1:]}, dist{ray[:1]}]
-    edge        = dist * dist' * sin(2 * pi / dist.ray)
-    any{ray} (past > -0.001 and past' < 0.001 and past * dist - past' * dist' ≤ edge)
+    # How far a pixel is to the side of a ray: above 0 if the ray has to turn clockwise to reach it.
+    past  = for i, h < high, w < wide, ray: right * (h - y) - down * (w - x)
+    # The same for the next ray. The first one follows the last.
+    past' = [ray: past{ray[1:]}, past{ray[:1]}]
+    dist' = [ray: dist{ray[1:]}, dist{ray[:1]}]
+    # Between two rays, a pixel forms a small triangle with each of them. Twice their areas are
+    # past * dist and -past' * dist'. Beyond the edge, both together are larger than the whole.
+    parts = past * dist - past' * dist'
+    whole = dist * dist' * sin(2 * pi / dist.ray)
+    # The 0.001 closes gaps from rounding along the rays.
+    any{ray} (past > -0.001 and past' < 0.001 and parts ≤ whole)
 
 # The surest star removes others if they share more than 40% of the smaller one. Then the next
 # one that is left does, and so on. `most` limits how many pixels can propose a star. In the

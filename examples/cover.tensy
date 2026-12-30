@@ -1,0 +1,42 @@
+# How stardist.cover finds the pixels of a star, one triangle after the other. Gray is
+# between two neighboring rays. Orange is also inside the edge between their ends, so it
+# is in the star. Blue is what the triangles before have found.
+# Watch it with `tensy run cover.tensy cover.plan`, or make a page with a slider with
+# `tensy run -o cover.html cover.tensy cover.plan`.
+
+index
+    h w   : Position  # row and column
+    ray               # direction from the middle to the edge
+    frame             # picture of the film
+    rgb               # red, green and blue
+
+# A star around the middle of each picture. Rays of almost no length leave their triangles empty.
+stars(dist[frame ray], size : int) → [frame h w]bool
+    middle = for frame < dist.frame: size // 2
+    stardist.cover(middle, middle, dist, size, size)
+
+# The rays as lines, with a dot at each end.
+lines(dist[ray], size : int) → [h w]bool
+    down, right = stardist.rays(dist.ray)
+    row, col    = for h < size: h - size // 2, for w < size: w - size // 2
+    along       = for h w ray: row * down + col * right
+    aside       = for h w ray: row * right - col * down
+    any{ray} (abs(aside) < 0.5 and 0 ≤ along ≤ dist or aside^2 + (along - dist)^2 < 3)
+
+main()
+    n    = 12
+    size = 80
+    dist = for ray < n: 27 + 6 * sin(4 * pi * ray / n) + 3 * cos(6 * pi * ray / n)
+
+    # Every triangle takes six pictures, two for each step.
+    turn = for frame < 6 * n: frame // 6
+    step = for frame < 6 * n: frame % 6 // 2
+    pair = for frame, ray < n: ray == turn or ray == (turn + 1) % n
+    gap  = stars(for frame ray: 1000 if pair else 0.001, size)
+    new  = stars(for frame ray: dist if pair else 0.001, size)
+    old  = stars(for frame ray: dist if ray ≤ turn else 0.001, size)
+
+    blue = old or new and step == 2
+    film = for frame h w rgb:
+        [rgb: 1, 1, 1] if lines(dist, size) else [rgb: 1, 0.6, 0] if new and step == 1 else [rgb: 0.15, 0.4, 0.8] if blue else 0.3 if gap and step < 2 else 0.08
+    film

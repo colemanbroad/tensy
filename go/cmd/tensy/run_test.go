@@ -75,6 +75,7 @@ func TestRun(t *testing.T) {
 		{example("mandel"), "\n…\n[frame=95]\n"},
 		{example("motion"), "speed [d=2]\n10.76  14.39\nhit [d=2]\n10  "},
 		{example("sweep"), "after [r=8]\n0.716"},
+		{example("cover") + " " + filepath.Join(examples, "cover.plan"), "[frame=0]\n[h=0]\n0.08  0.08  0.08\n"},
 		{example("elasticity"), "[frame=99]\n-Inf  -Inf"},
 		{"first.tensy", "-2\n"},
 		{"twice.tensy", "1\nout_1 2\n"},
