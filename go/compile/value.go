@@ -23,12 +23,18 @@ import (
 type Val struct {
 	Node  *graph.Node
 	Axes  []string
-	Index string // i for positions of type &i
+	Index position // what the numbers are positions of, if they are any
 	Rec   *syntax.Record
 	Keys  []string
 	Items []*Val
 	guard bool     // a condition that other factors depend on
 	from  *formula // how an integer follows from lengths, to show rules
+}
+
+// position is the index that numbers of type &i belong to.
+type position struct {
+	name string // or ""
+	n    int64  // how long it is, or 0 if nothing says so
 }
 
 func bound(axis string) bool  { return strings.Contains(axis, "#") }
@@ -123,8 +129,8 @@ func (v *Val) elem(file string) string {
 			parts[i] = x.in(file)
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
-	case v.Index != "":
-		return "&" + plain(v.Index)
+	case v.Index.name != "":
+		return "&" + plain(v.Index.name)
 	case v.Node.DT == "i64":
 		return "int"
 	case v.Node.DT == "i1":
@@ -173,8 +179,8 @@ func (v *Val) rename(to map[string]string) *Val {
 				out.Axes[i] = b
 			}
 		}
-		if b, ok := to[x.Index]; ok {
-			out.Index = b
+		if b, ok := to[x.Index.name]; ok {
+			out.Index.name = b
 		}
 		return &out
 	})

@@ -44,6 +44,7 @@ ready(b, t, size : int) = size * (b + 1) ≤ t + 1
 
 # The k blocks with the best scores for each token, best first.
 search(x[t m], p : SparseW, k : int) → [t r]&b
+    assert p.find.bias.u == p.pack.bias.u  # so that a block is the same in both
     score = relu((x *m p.fq) *c pack(x, p.find)) *g (x *m p.fw)
     smallest{b → r}(for t b: -score if ready(b, t, p.find.bias.u) else inf, k)
 

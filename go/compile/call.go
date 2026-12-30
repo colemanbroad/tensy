@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 
@@ -66,7 +65,7 @@ func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {
 		if at < 0 {
 			s.fail(e.Pos, "%s needs a value for its field '%s'", r.ID, f.ID)
 		}
-		v, own := s.convert(e.Fields[at].Pos, "field '"+f.ID+"'", args[at], f.Type, "", math.MaxInt64), []string{}
+		v, own := s.convert(e.Fields[at].Pos, "field '"+f.ID+"'", args[at], f.Type, "", 0), []string{}
 		for _, slot := range f.Type.Slots {
 			if !v.has(slot.Name) {
 				s.fail(e.Fields[at].Pos, "field '%s' needs index '%s', but this is %s", f.ID, slot.Name, v)
@@ -82,8 +81,8 @@ func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {
 					y.Axes[j] = "." + a
 				}
 			}
-			if slices.Contains(own, y.Index) || hidden(y.Index) {
-				y.Index = "." + y.Index
+			if slices.Contains(own, y.Index.name) || hidden(y.Index.name) {
+				y.Index.name = "." + y.Index.name
 			}
 			return &y
 		})
@@ -114,8 +113,8 @@ func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {
 }
 
 // convert checks an element type. An int also works where a float is expected.
-// position is the index that &i means here, if it is not i, and n is how long that is.
-func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, position string, n int64) *Val {
+// index is the one that &i means here, if it is not i, and n is how long that is, or 0.
+func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, index string, n int64) *Val {
 	if t == nil || t.Elem == "" {
 		return v
 	}
@@ -146,33 +145,41 @@ func (s *scope) convert(at syntax.Pos, what string, v *Val, t *syntax.Type, posi
 			wrong(strings.Replace(t.Elem, "&", "a position along ", 1))
 		}
 		if i, ok := strings.CutPrefix(t.Elem, "&"); ok {
-			if position == "" {
-				position = i
+			index = cmp.Or(index, i)
+			if v.Index.name != "" && plain(v.Index.name) != plain(index) {
+				s.fail(at, "%s should hold positions along '%s', but this is %s", what, plain(index), v)
 			}
-			if v.Index != "" && v.Index != position && plain(v.Index) != plain(position) {
-				s.fail(at, "%s should hold positions along '%s', but this is %s", what, plain(position), v)
+			s.agree(at, v.Index, n)
+			out.Index = position{index, cmp.Or(n, v.Index.n)}
+			if n > 0 {
+				s.reach(at, v.Node, index, n)
 			}
-			out.Index = position
-			s.reach(at, v.Node, position, n)
 		}
 	}
 	return &out
 }
 
-// along is how many positions a type such as &i or &x.i allows, where index is the i of the arguments vs.
-// It is the largest number if they disagree or don't have it.
-func along(t *syntax.Type, index string, f *syntax.Func, vs []*Val) int64 {
-	n := int64(math.MaxInt64)
+// along is how many positions a type such as &i or &x.i allows, where index is the i of the arguments vs, or 0 if none has it.
+func (s *scope) along(t *syntax.Type, index string, f *syntax.Func, vs []*Val) (n int64) {
+	first := ""
 	for i, v := range vs {
-		if t != nil && t.Of.ID != "" && t.Of.ID != f.Params[i].ID || !v.has(index) {
+		if t == nil || t.Of.ID != "" && t.Of.ID != f.Params[i].ID || !v.has(index) {
 			continue
-		} else if d := v.dim(index); n != math.MaxInt64 && n != d {
-			return math.MaxInt64
-		} else {
-			n = d
+		}
+		if d := v.dim(index); first == "" {
+			first, n = f.Params[i].ID, d
+		} else if d != n && s.sample != nil {
+			return 0 // Perhaps they agree in the end. The checker looks at that.
+		} else if d != n {
+			s.fail(t.Pos, "%s", unclear(t, first, f.Params[i].ID))
 		}
 	}
 	return n
+}
+
+// unclear says that &i can belong to two parameters.
+func unclear(t *syntax.Type, a, b string) string {
+	return fmt.Sprintf("&%[1]s could be a position along %[2]s.%[1]s or %[3]s.%[1]s, which can differ. Write &%[2]s.%[1]s, or assert %[2]s.%[1]s == %[3]s.%[1]s", t.Elem[1:], a, b)
 }
 
 // fixed checks the lengths that a type gives, as in [j<3 d]. parts are the names that v has for its indices.
@@ -255,18 +262,18 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	}
 	// If no parameter has index i itself, &i takes the index that the caller's positions belong to.
 	for i, p := range f.Params {
-		if to, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok && args[i].Index != "" && parts[to] == nil {
-			parts[to], back[to] = []string{args[i].Index}, args[i].Index
+		if to, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok && args[i].Index.name != "" && parts[to] == nil {
+			parts[to], back[to] = []string{args[i].Index.name}, args[i].Index.name
 		}
 	}
 	var extras [][]string
 	for i, p := range f.Params {
 		at := e.Args[i].At()
-		position := ""
+		index := ""
 		if to, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok && len(parts[to]) == 1 {
-			position = parts[to][0]
+			index = parts[to][0]
 		}
-		v := s.convert(at, "'"+p.ID+"'", args[i], p.Type, position, along(p.Type, position, f, args))
+		v := s.convert(at, "'"+p.ID+"'", args[i], p.Type, index, s.along(p.Type, index, f, args))
 		var extra []string
 		to := map[string]string{}
 		if p.Type != nil {
@@ -314,12 +321,13 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		extras = append(extras, extra)
 		in.mode = s.plan.Mode(append(in.path, p.ID), in.mode)
 		v = v.rename(to)
-		if v.Node != nil && v.Index != "" {
-			v.Index = "…" + args[i].Index
-			if t := strings.TrimPrefix(typeElem(p.Type), "&"); position != "" || t == args[i].Index {
-				v.Index = t
-			} else if t := listed[args[i].Index]; t != "" {
-				v.Index = t
+		if v.Node != nil && v.Index.name != "" {
+			own := args[i].Index.name
+			v.Index.name = "…" + own
+			if t := strings.TrimPrefix(typeElem(p.Type), "&"); index != "" || t == own {
+				v.Index.name = t
+			} else if t := listed[own]; t != "" {
+				v.Index.name = t
 			}
 		}
 		in.bindParam(p, v)
@@ -384,10 +392,10 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 				}
 			}
 		}
-		if b, ok := back[x.Index]; ok {
-			out.Index = b
+		if b, ok := back[x.Index.name]; ok {
+			out.Index.name = b
 		} else {
-			out.Index = strings.TrimPrefix(x.Index, "…")
+			out.Index.name = strings.TrimPrefix(x.Index.name, "…")
 		}
 		return &out
 	})
@@ -443,17 +451,21 @@ func (s *scope) bindParam(p syntax.Param, v *Val) {
 	s.visit(append(slices.Clone(s.path), p.ID), "parameter", p.Pos)
 }
 
+// params are the values of f's parameters inside it.
+func (s *scope) params(f *syntax.Func) (out []*Val) {
+	for _, p := range f.Params {
+		out = append(out, s.vars[p.ID])
+	}
+	return out
+}
+
 // result checks a function's value against its declaration.
 func (s *scope) result(f *syntax.Func, v *Val) *Val {
 	at := f.Body.Result.At()
 	if v = s.store(v); f.Result == nil {
 		return v
 	}
-	var given []*Val
-	for _, p := range f.Params {
-		given = append(given, s.vars[p.ID])
-	}
-	v = s.convert(at, "the result", v, f.Result, "", along(f.Result, strings.TrimPrefix(f.Result.Elem, "&"), f, given))
+	v = s.convert(at, "the result", v, f.Result, "", s.along(f.Result, strings.TrimPrefix(f.Result.Elem, "&"), f, s.params(f)))
 	if !f.Result.Shaped && f.Result.Elem != "" && len(v.free()) == 0 {
 		return v
 	}
@@ -630,9 +642,9 @@ func (s *scope) widen(at syntax.Pos, name string, old, new *Val) (*Val, bool) {
 	} else if graph.Float(dt) != graph.Float(b.Node.DT) && b.Node.DT == "i1" || (dt == "i1") != (b.Node.DT == "i1") {
 		s.fail(at, "'%s' starts as %s, but a step gives %s", name, old, new)
 	}
-	index := ""
+	index := position{}
 	if dt == "i64" {
-		index = s.along(at, &a, &b)
+		index = s.mixed(at, &a, &b)
 	}
 	if dt == old.Node.DT && len(axes) == len(old.Axes) && index == a.Index {
 		return &a, a.Node == old.Node

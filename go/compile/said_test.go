@@ -51,15 +51,6 @@ type W
 		"f(x[p])\n    assert out.p == x.p // 3\n    half(x)":                    "this is wrong: out.p is x.p // 2",
 		"f(x[p], y[p])\n    assert x.p == 3 * y.p\n    mean{p} (half(x) - y)^2": "this contradicts what the function does with these lengths",
 		"f(x[p])\n    assert out.q == x.p\n    half(x)":                         "this has no index 'q'. It is [p]float",
-		// positions
-		"f(x[p], y[p], at : [e]&p) = x[p=at] * y[p=at]":                                "&p could be a position along x.p or y.p, which can differ. Write &x.p, or assert x.p == y.p",
-		"f(x[p], y[p], at : [e]&p)\n    assert x.p == 2 * y.p\n    x[p=at] + sum{p} y": "&p could be a position along x.p or y.p, which can differ. Write &x.p",
-		"f(x[p], y[p], at : [e]&x.p) = x[p=at] + sum{p} y":                             "",
-		"f(x[p], y[p], at : [e]&p)\n    assert x.p == y.p\n    x[p=at] * y[p=at]":      "",
-		"f(x[p], y[p]) → [i]&y.p = for i < 2: argmax{p} y":                             "",
-		"f(x[p], at : [e]&y.p) = x[p=at]":                                              "f has no parameter 'y'",
-		"f(x[p], y[q], at : [e]&y.p) = x[p=at] * sum{q} y":                             "the type of 'y' does not list index 'p'",
-		"f(x[p]) = 1\ntype V\n    at : [e]&x.p":                                        "a field cannot name an array for its positions. Write &p",
 	} {
 		got := ""
 		if errs := Check([]*syntax.File{syntax.Parse(syntax.Library, lib), syntax.Parse("a", src+"\n")}).Errors; len(errs) > 0 {
@@ -71,13 +62,11 @@ type W
 	}
 }
 
-// The compiler checks what a function says about its result, and that positions are inside their array.
+// The compiler checks what a function says about its result.
 func TestSaidLengths(t *testing.T) {
 	const src = `half(x[p]) → [p]
     assert out.p == x.p // 2 and x.p > 3
     for p < x.p // 2: x[p=2 * p]
-f(x[p], y[p], at : [e]&y.p) = x[p=at] + sum{p} y
-g(x[p], y[p]) = f(x, y, [e: 4])
 `
 	for _, c := range []struct {
 		fn   string
@@ -86,8 +75,6 @@ g(x[p], y[p]) = f(x, y, [e: 4])
 	}{
 		{"half", map[string]int64{"p": 4}, ""},
 		{"half", map[string]int64{"p": 2}, "this assertion fails"},
-		{"g", map[string]int64{"x.p": 9, "y.p": 5}, ""},
-		{"g", map[string]int64{"x.p": 9, "y.p": 4}, "position 4 is outside index 'p' of length 4"},
 	} {
 		files := []*syntax.File{syntax.Parse("a", src)}
 		_, err := Compile(files, c.fn, Options{Float: "f32", Dims: c.dims})

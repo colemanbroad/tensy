@@ -191,7 +191,7 @@ func fits(f *syntax.Func, slots []syntax.Slot, pick [][]string, args []*Val, has
 		b1 := len(extras[i]) < open
 		b2 := must > open && !many
 		along, positions := strings.CutPrefix(p.Type.Elem, "&")
-		b3 := positions && args[i].Index != "" && to[along] != nil && !slices.Equal(to[along], []string{plain(args[i].Index)})
+		b3 := positions && args[i].Index.name != "" && to[along] != nil && !slices.Equal(to[along], []string{plain(args[i].Index.name)})
 		if b1 || b2 || b3 {
 			return false
 		}

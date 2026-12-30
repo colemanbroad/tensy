@@ -312,7 +312,7 @@ func (s *scope) reveal(at syntax.Pos, v *Val) *Val {
 				s.fail(at, "this field has its own index '%s' and so does the record around it", plain(a))
 			}
 		}
-		out.Index = strings.TrimPrefix(x.Index, ".")
+		out.Index.name = strings.TrimPrefix(x.Index.name, ".")
 		return &out
 	})
 }
@@ -326,8 +326,8 @@ func hide(v *Val, keep []string) *Val {
 				out.Axes[i] = "." + a
 			}
 		}
-		if out.Index != "" && !slices.Contains(keep, out.Index) {
-			out.Index = "." + out.Index
+		if out.Index.name != "" && !slices.Contains(keep, out.Index.name) {
+			out.Index.name = "." + out.Index.name
 		}
 		return &out
 	})
@@ -476,7 +476,7 @@ func (s *scope) choose(at syntax.Pos, c, a, b *Val) *Val {
 		x, y := s.match(s.arrange(a, axes, dims), s.arrange(b, axes, dims))
 		out := &Val{Node: s.g.Select(s.arrange(c, axes, dims), x, y), Axes: axes}
 		if out.Node.DT == "i64" {
-			out.Index = s.along(at, a, b)
+			out.Index = s.mixed(at, a, b)
 		}
 		if out.Node.Op == "const" {
 			out.from = build("if", a.from, c.from, b.from)
@@ -485,12 +485,28 @@ func (s *scope) choose(at syntax.Pos, c, a, b *Val) *Val {
 	})
 }
 
-// along is the index that positions from either of two values belong to. A plain integer can join them.
-func (s *scope) along(at syntax.Pos, a, b *Val) string {
-	if a.Index != "" && b.Index != "" && plain(a.Index) != plain(b.Index) {
-		s.fail(at, "this mixes positions along '%s' and '%s'", plain(a.Index), plain(b.Index))
+// mixed is the index that positions from either of two values belong to. A plain integer can join them.
+func (s *scope) mixed(at syntax.Pos, a, b *Val) position {
+	p, q := a.Index, b.Index
+	if p.name == "" || q.name == "" {
+		return cmp.Or(p, q)
 	}
-	return cmp.Or(a.Index, b.Index)
+	if plain(p.name) != plain(q.name) {
+		s.fail(at, "this mixes positions along '%s' and '%s'", plain(p.name), plain(q.name))
+	}
+	s.agree(at, p, q.n)
+	return position{p.name, cmp.Or(p.n, q.n)}
+}
+
+// agree wants positions to belong to an index of length n.
+func (s *scope) agree(at syntax.Pos, p position, n int64) {
+	if p.n == 0 || n == 0 || s.unify(p.n, n) {
+		return
+	}
+	if s.sample != nil {
+		s.fail(at, "these positions are for another length of '%[1]s'. Assert that the two are equal, or add the start of a slice such as x{%[1]s[1:]}", plain(p.name))
+	}
+	s.fail(at, "these positions are for %[2]d entries along '%[1]s', but there are %[3]d here. Add the start of a slice such as x{%[1]s[1:]}", plain(p.name), p.n, n)
 }
 
 var builtins = map[string]string{
@@ -594,7 +610,7 @@ func (s *scope) stack(e *syntax.Array, items []*Val, sizes []int64) *Val {
 		} else if v.Node.DT == "i64" && dt == "i1" {
 			dt = "i64"
 		}
-		parts[i], out.Index = &x, s.along(e.Pos, out, v)
+		parts[i], out.Index = &x, s.mixed(e.Pos, out, v)
 	}
 	// The new index stays where the widest item has it, and otherwise comes first.
 	axes, dims := s.join(e.Pos, parts...)
@@ -916,9 +932,9 @@ func (s *scope) reduction(e *syntax.Reduce) *Val {
 				s.fail(e.Pos, "%s needs at least one entry", e.Op)
 			}
 			op := map[string]string{"argmax": "maximum", "argmin": "minimum"}[e.Op]
-			return &Val{Node: s.g.Winner(op, s.number(x.Node), 0), Axes: rest, Index: axes[0]}
+			return &Val{Node: s.g.Winner(op, s.number(x.Node), 0), Axes: rest, Index: position{axes[0], sizes[0]}}
 		case "argsort":
-			return s.select_(e.Pos, &Val{Node: s.g.Argsort(s.number(x.Node), 0), Axes: x.Axes, Index: axes[0]})
+			return s.select_(e.Pos, &Val{Node: s.g.Argsort(s.number(x.Node), 0), Axes: x.Axes, Index: position{axes[0], sizes[0]}})
 		case "any", "all":
 			if x.Node.DT != "i1" {
 				s.fail(e.Pos, "%s needs conditions, not %s", e.Op, body)
@@ -995,8 +1011,8 @@ func (s *scope) gather(e *syntax.Gather) *Val {
 		if v.Node == nil || v.Node.DT != "i64" {
 			s.fail(it.Pos, "a position must be an integer, not %s", v)
 		}
-		if v.Index != "" && plain(v.Index) != it.Index && len(names([]string{v.Index})) > 0 {
-			s.fail(it.Pos, "these positions are for index '%s', not '%s'", plain(v.Index), it.Index)
+		if i := v.Index.name; i != "" && plain(i) != it.Index && len(names([]string{i})) > 0 {
+			s.fail(it.Pos, "these positions are for index '%s', not '%s'", plain(i), it.Index)
 		}
 	}
 	x := s.without(targets).eval(e.X)
@@ -1007,6 +1023,7 @@ func (s *scope) gather(e *syntax.Gather) *Val {
 	}
 	return s.select_(e.Pos, x.each(func(x *Val) *Val {
 		for i, t := range targets {
+			s.agree(e.Items[i].Pos, at[i].Index, x.dim(t))
 			s.reach(e.Items[i].Pos, at[i].Node, t, x.dim(t))
 		}
 		return s.take(x, targets, at)
@@ -1144,8 +1161,8 @@ func (s *scope) swap(e *syntax.Rename) *Val {
 		out := &Val{Node: x.Node, Axes: slices.Clone(x.Axes), Index: x.Index}
 		for i := range from {
 			// Positions along p stay positions along p in a slice.
-			if len(from[i]) == 1 && from[i][0] == x.Index && len(to[i]) == 1 && !e.Items[i].Slice {
-				out.Index = to[i][0]
+			if len(from[i]) == 1 && from[i][0] == x.Index.name && len(to[i]) == 1 && !e.Items[i].Slice {
+				out.Index.name = to[i][0]
 			}
 		}
 		for i := range from {
@@ -1265,7 +1282,8 @@ func (s *scope) regroup(at syntax.Pos, x *Val, from, to []string, dims []int64) 
 		for _, f := range from {
 			lengths = append(lengths, x.dim(f))
 		}
-		if s.sample != nil && s.sample.tracer != nil {
+		if s.sample != nil {
+			s.sample.joins[n] = lengths
 			s.sample.learn(n, s.sample.product(lengths...))
 		}
 		first = slices.Index(axes, from[0])

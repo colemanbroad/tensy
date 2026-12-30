@@ -258,6 +258,7 @@ type sampler struct {
 	moves    map[string]int
 	same     map[int64]int64   // made equal during this evaluation
 	sums     map[int64][]int64 // lengths that differ by a fixed number from the length of an array that joins them, or of their slice
+	joins    map[int64][]int64 // the lengths behind that of an index that joins several
 	changed  bool
 	integers int
 	misses   map[string]bool // what went wrong, and by how much, with these lengths and all earlier ones
@@ -273,7 +274,7 @@ type sampler struct {
 }
 
 func newSampler(earlier *sampler) *sampler {
-	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, sums: map[int64][]int64{}, misses: map[string]bool{}, earlier: earlier, given: map[string]int64{}, result: map[string]int64{}, broken: map[syntax.Pos]bool{}}
+	t := &sampler{value: map[string]int64{}, moves: map[string]int{}, same: map[int64]int64{}, sums: map[int64][]int64{}, joins: map[int64][]int64{}, misses: map[string]bool{}, earlier: earlier, given: map[string]int64{}, result: map[string]int64{}, broken: map[syntax.Pos]bool{}}
 	if earlier != nil {
 		t.round = earlier.round + 1
 	}
@@ -302,8 +303,8 @@ func (t *sampler) measure(v *Val) {
 	}
 }
 
-// Every sample is 192 times its own prime, so it can be halved and split. In
-// the third round it is just a prime, so that not every length is even. To find
+// Every sample is 192 times its own prime, so it can be halved and split. The
+// second round starts with the larger ones. In the third round it is just a prime, so that not every length is even. To find
 // rules, it is one less than a multiple of 192. Halves of it are odd too, and no
 // half or third of one sample is another sample.
 func (t *sampler) length(key string) int64 {
@@ -313,7 +314,9 @@ func (t *sampler) length(key string) int64 {
 	p, n, scale := int64(5), len(t.value), int64(192)
 	switch t.round {
 	case 1:
-		n = 2*n + 3
+		if n = 2*n + 3; n < 43 {
+			n = 44 - n // so that x.t // w.u isn't always 0 or 1 when w comes after x
+		}
 	case 2:
 		p, scale = 199, 1
 	}
@@ -419,6 +422,15 @@ func (c *Compiler) unify(a, b int64) bool {
 			return true
 		}
 	} else if t.least(a) >= stuck {
+		// Two joined indices agree if their parts do.
+		x, y, fit := t.joins[a], t.joins[b], true
+		for i := 0; i < len(x) && len(x) == len(y); i++ {
+			fit = c.unify(x[i], y[i]) && fit
+		}
+		if fit && len(x) > 0 && len(x) == len(y) {
+			t.same[a] = b
+			return true
+		}
 		// Arrays that join or slice others agree if one of those gets another length.
 		for _, x := range [][2]int64{{a, b}, {b, a}} {
 			for _, n := range t.sums[x[0]] {
@@ -447,6 +459,7 @@ func (c *Compiler) settled(v *Val) *Val {
 	}
 	return v.each(func(x *Val) *Val {
 		out := *x
+		out.Index.n = c.sample.find(x.Index.n)
 		for i, n := range x.Node.Dims {
 			out.Node = c.resize(out.Node, i, c.sample.find(n))
 		}

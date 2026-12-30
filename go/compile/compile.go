@@ -340,6 +340,13 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 		s.bindParam(p, s.input(p))
 		s.mode = saved
 	}
+	for _, p := range f.Params {
+		if i, ok := strings.CutPrefix(typeElem(p.Type), "&"); ok {
+			v := *s.vars[p.ID]
+			v.Index.n = s.along(p.Type, i, f, s.params(f)) // which all parameters together say
+			s.vars[p.ID] = &v
+		}
+	}
 	v := s.finish()
 	s.record(f.Name, v, false)
 	return v
@@ -436,7 +443,7 @@ func (s *scope) leaf(path string, t *syntax.Type, axes, keys []string, dims []in
 	case t.Elem == "int":
 		leaf.DType = "i64"
 	case strings.HasPrefix(t.Elem, "&"):
-		leaf.DType, leaf.Index, v.Index = "i64", t.Elem[1:], dots+t.Elem[1:]
+		leaf.DType, leaf.Index, v.Index.name = "i64", t.Elem[1:], dots+t.Elem[1:]
 	}
 	want := leaf.DType
 	if want == "i64" && s.opts.Short {

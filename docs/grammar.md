@@ -222,6 +222,14 @@ select along any index. So is the result of arithmetic on a position, but
 lookup(table[word dim], text : [t]&word) = table[word=text]
 ```
 
+A position only fits an array that is as long along `i` as the one that it was found in.
+So `x[t=argmax{t} x{t[1:]}]` is an error, because the slice starts one entry later. Add the
+start to make it a plain integer:
+
+```tensy
+largest_after_first(x[t]) = x[t=1 + argmax{t} x{t[1:]}]
+```
+
 If several parameters have an index `i`, `&i` needs them to be equally long. Otherwise
 write whose positions they are, as in `&x.i`.
 
