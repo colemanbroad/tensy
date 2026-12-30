@@ -1,8 +1,12 @@
 # Plans
 
-A `.tensy` file holds only the math. A `.plan` file says what to log from it, how to
-run it and how to round it. Keep the plan with the settings of a run, because it can
-change the results.
+A program defines a computation. A plan refers to values in that program
+by name and specifies what to record, which intermediates to retain for
+the backward pass, how to arrange axes in memory and which numeric formats
+to use. The same program can run with several plans.
+
+Precision settings introduce rounding, so record the plan alongside the
+program and inputs when reproducing a numerical result.
 
 ## A first plan
 

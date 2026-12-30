@@ -1,37 +1,122 @@
 # Tensy
 
-**What if the axis names in `einsum` worked everywhere?**
+**Tensor equations with named axes**
 
-Tensy is a small, experimental language for tensor math. You name the axes.
-The compiler lines them up, checks them before anything runs, writes the
-gradients and runs the result with XLA, the engine behind JAX.
+Tensy is a language for tensor math with automatic differentiation and
+compile-time shapes. It takes the names you would give axes in an `einsum`
+and uses them throughout a program, from the function signature to the
+gradient of the loss.
 
-It's a single command that doesn't need Python. To skip ahead and run
-something, [try it](#try-it).
+```tensy
+linear_loss(w[d], x[b d], y[b])
+    pred = x *d w
+    mean{b} (pred - y)^2
 
-## The bug you've already written
+update(w[d], x[b d], y[b], rate)
+    w - rate * grad{w}(linear_loss)(w, x, y)
+```
+
+Each example `b` has features `d`. The product `x *d w` sums over features,
+leaving one prediction per example. The mean squared error over `b` is a scalar.
+Differentiating it with respect to `w` gives one derivative per feature,
+so the update has the same shape as `w`.
+
+## Named dimensions
+
+A shape like `[32, 32]` tells you how many entries a matrix has. To subtract
+a vector of length 32, you also need to know whether its entries correspond
+to rows or columns. Tensy keeps that information in the expression.
+
+```tensy
+center_features(x[b d]) = x - mean{b} x
+center_examples(x[b d]) = x - mean{d} x
+```
+
+In the first line the mean has axis `d`, so each feature has its own mean
+across the batch. In the second it has axis `b`, so each example has its
+own mean across features. Both expressions work unchanged when the batch
+size equals the number of features.
+
+**Broadcasting** matches shared axes by name and checks that their lengths
+agree. For elementwise subtraction, one operand must contain every axis of
+the other. The operand with fewer axes repeats along the axes it lacks.
+
+## Matching examples and forming pairs
+
+Consider a batch of four predictions shaped `[4, 1]` and four targets shaped
+`[4]`. Both contain the values 0, 1, 2, 3 in order.
 
 ```python
-# pred has shape [batch, 1], y has shape [batch]
+# PyTorch or JAX
 loss = ((pred - y) ** 2).mean()
 ```
 
-Take `y = [0, 1, 2, 3]` and a model that gets every answer right. PyTorch
-and JAX both return **2.5**. Shapes line up from the right, so the
-subtraction compares every prediction with every target. Nothing
-crashes. The model just trains badly.
+Positional broadcasting aligns dimensions from the right. The difference
+has shape `[4, 4]`, so the loss averages 16 comparisons and returns **2.5**.
 
 ```tensy
 mean_square(pred[b o], y[b]) = mean{b o} (pred - y)^2
 ```
 
-Tensy returns **0**. Both arguments have an axis called `b`, so that's
-where they line up. And if two tensors each had an axis the other lacks, you
-would get an error instead of a table of all pairs.
+Here `b` identifies the example in both inputs. The difference has shape
+`[b o]`, with four entries in all. The loss is **0**.
 
-## A neural network, trained by one command
+Sometimes the table of all pairs is exactly what you want. To compare
+every prediction with every target, give the target its own axis `j` and
+write `for b j:` to vary the two independently.
 
-Here is a network with two hidden layers, its loss, and Adam.
+```tensy
+pair_errors(pred[b o], y[b]) → [b j o]
+    target = y{b → j}
+    for b j: (pred - target)^2
+```
+
+## Axis names and lengths
+
+An axis name describes a role. Its length belongs to a particular tensor.
+In a signal, `p` can mean position at every resolution of a network.
+
+```tensy
+pool(x[p ...]) → [p ...]
+    max{r} for p < x.p // 2, r < 2: x[p=2 * p + r]
+```
+
+The integer `x.p` counts input positions. Inside the loop, `p` is an output
+position. Output 0 takes the larger of inputs 0 and 1, output 1 uses
+inputs 2 and 3, and so on. The `...` carries other axes, such as batch
+and channel, through the function.
+
+For a signal of length 64, two calls produce lengths 32 and 16. All three
+tensors can use the same name `p`. Adding two of them requires equal
+lengths. [U-Net](examples/unet.tensy) upsamples a signal before combining
+it with a skip connection at the same resolution.
+
+The language server for [VS Code](vscode/README.md) and [Helix](tree-sitter-tensy/README.md) shows the inferred rule
+`out.p = x.p // 2` on hover. [Shape checking](#shape-checking-and-assertions)
+explains how the compiler infers these rules and checks a particular call.
+
+## Programs and execution plans
+
+A `.tensy` file defines functions on tensors and records of tensors.
+A [training loop](#training-a-spiral-classifier) can differentiate a loss
+with respect to a whole record of weights and update every field with one
+expression. A host program can also call individual functions from [JAX](#call-it-from-jax).
+
+An optional [`.plan` file](#logging-memory-and-precision) selects values to log,
+intermediates to recompute, memory layouts and floating-point formats.
+For example, you can measure the loss every ten steps or compare two
+precision settings while keeping the same model source.
+
+The compiler specializes a function to its input shapes, generates its
+derivatives where requested and emits [StableHLO](https://openxla.org/stablehlo).
+[XLA](https://openxla.org/xla) compiles those operations for the CPU or GPU.
+The [command-line tools](#try-it) run standalone programs without Python.
+
+## Training a spiral classifier
+
+The [spiral example](examples/spiral.tensy) assigns points in the plane to
+one of two classes. The input `x[c n d]` holds coordinate `d` of point `n`
+on spiral `c`. The record `p` holds the network’s weights and biases.
 
 ```tensy
 net(x[d ...], p : Net) = tanh(tanh(x *d p.wa + p.ba) *h p.wb + p.bb) *h' p.wc
@@ -47,32 +132,34 @@ train(p : Net, x[c n d]) → [step]Net
     trained
 ```
 
-`*d` means multiply and sum over `d`. In the loss, `for c:` lets you use `c` as a
-number, 0 for points of the first class and 1 for the second. `scan` repeats the
-update and passes `p`, `m` and `v` on to the next step. `p` holds every weight of
-the network, and `g`, `m` and `v` have the same fields. You write the update once,
-with no `tree_map` in sight.
+The first product contracts the two coordinates `d` against the first
+weight matrix. The next two products contract the hidden layers `h` and
+`h'`. The result is a single score for each point. In the loss, `for c:`
+makes the class number available, so `1 - 2 * c` gives the two classes
+opposite signs.
 
-`train` returns the network after every step, not just the last one. So you can
-watch it learn.
+`grad{p}(loss)` returns a record with the same fields as `p`. Arithmetic
+on records applies to corresponding fields. Each step of `scan` updates
+the parameters and two running estimates, `m` and `v`, of the first and
+second moments of the gradient.
 
-The rest of [the file](examples/spiral.tensy) makes two spirals of points and
-asks 100 of these networks which one each spot belongs to. The bright dots are the
-points they learn from.
+`scan` retains each step along a new axis. The example samples 100 of the
+1,000 parameter sets and evaluates the classifier on a grid. Color shows
+the predicted class and the bright dots mark the training points.
 
 ![A film in a terminal. Two regions of color wind around each other until each covers one of two spirals of points](docs/pictures/spiral.svg)
 
-Compiling, 1,000 training steps and all 100 pictures take **0.17 seconds** on an
-Apple M5 Max. Then `tensy run` plays them in your terminal.
+Run `tensy run examples/spiral.tensy` to display the sequence in a terminal.
 
-## Math, logging, scheduling and quantization are separate concerns
+## Logging, memory and precision
 
-A training script often does four jobs at once. The model fills up with `.item()`
-calls, `checkpoint(...)` wrappers and `autocast` blocks, so changing how it runs means
-editing what it computes. A Tensy program is only the math. The rest goes into a plan, a
-short file that points into the program by name. This is
-[`spiral.plan`](examples/spiral.plan), for the
-[spiral network](#a-neural-network-trained-by-one-command):
+A loss often appears inside a gradient calculation several calls deep in
+a training loop. Returning it for inspection would change the signatures
+of the intervening functions. A plan can refer to that loss by its path
+in the program.
+
+[`spiral.plan`](examples/spiral.plan) records the loss and gradient statistics
+at different intervals and sets the precision of the [spiral classifier](#training-a-spiral-classifier).
 
 ```text
 g/loss[step=::10]:  log
@@ -86,30 +173,26 @@ Run it with `tensy run examples/spiral.tensy examples/spiral.plan`.
 |---|---|---|---|
 | **Logging** | which values to look at | `log` | no |
 | **Scheduling** | what to store and what to compute again | `recompute`, `save`, `layout` | no |
-| **Quantization** | how many bits each value gets | `storage`, `compute`, `accumulate` | yes, by rounding |
+| **Precision** | how many bits each value gets | `storage`, `compute`, `accumulate` | yes, by rounding |
 
-Each line starts with the path of a value, the functions and variables that lead to it.
-The loss of this network is `main/nets/train/trained/g/loss`, and the end of a path is
-enough, so `g/loss` will do. The names in your math are the names in your logs.
-
-**Logging.** `g/loss` is what `loss` returns in the line that computes `g`, and
-`[step=::10]` keeps every tenth step, like a slice in Python. You can read any
-variable of any function this way. For a quick look without a file, use
-`--probe 'g/loss[step=::10]'`.
+The full path to the loss is `main/nets/train/trained/g/loss`. A suffix
+such as `g/loss` matches every path with that ending. The slice
+`[step=::10]` selects every tenth step. For a single run you can also
+pass `--probe 'g/loss[step=::10]'` on the command line.
 
 ![The loss of 100 steps as a falling curve in a terminal](docs/pictures/loss.svg)
 
-`g` holds the gradients of all weights, which would fill pages. `log rms` passes each of
-them through `rms` first, a function of one line in the standard library, and returns one
-number per weight. You can name your own functions there too.
+`log rms` applies the standard library’s root mean square function to
+each field of the gradient record. It returns one number per field.
+A user-defined function works here too.
 
-**Quantization.** The last line rounds everything in the network to 16 bits, but still
-adds up in 32. The network still gets every point right, and its loss ends at 1.8e-5
-instead of 1.7e-5. You can choose `bf16`, `f32` or `f64` for each path. Integer formats
-such as `int8` aren't there yet.
+The rule for `net` uses BF16 for storage and computation and FP32 for
+accumulation. Rounding changes the final loss in this example from
+1.7e-5 to 1.8e-5.
 
-**Scheduling.** Training [GPT-2](examples/gpt2.tensy) stores what every layer computed
-for the backward pass. With this line, it computes the layers again instead.
+The backward pass through [GPT-2](examples/gpt2.tensy) needs intermediate
+values from the forward pass. This rule trades additional computation for
+lower peak memory by recomputing them.
 
 ```text
 gpt2/x: recompute
@@ -118,16 +201,15 @@ gpt2/x: recompute
 With 8 layers, the loss and its gradients then need 22 MiB of working memory instead
 of 102, and take 28% longer. The gradients are the same to the last bit.
 
-None of this touches the model, so you can keep several plans and compare them. And a
-line for a path that doesn't exist is an error, so renaming a function can't silently
-switch off its settings. Your editor shows that while you type. The details are in
-[plans](docs/plan.md).
+The compiler reports a plan path that matches nothing. The [plan reference](docs/plan.md)
+covers path matching, logging functions and the formats available for each operation.
 
-## Turn noise into data
+## Flow matching on two spirals
 
-Image generators like Stable Diffusion 3 start with pure noise and move it, step by
-step, until it is a picture. That is called flow matching. To learn it, mix each data
-point `x` with noise, and train a network to guess `x` from the mix.
+In this example a network learns a velocity field that transports a cloud
+of random points onto two spirals. Training starts with a point `x` on a
+spiral and a noise sample. At time `t`, their interpolation `z` lies a
+fraction `t` of the way from the noise to the point.
 
 ```tensy
 # Where to move from z, if the clean point is x and the time left is 1 - t.
@@ -140,11 +222,14 @@ loss(p : Net, x[c n d], noise[c n d], t[n])
     mean{c n d} (velocity(x, z, t) - velocity(clean(z, t, p), z, t))^2
 ```
 
-`clean` is the network. It knows which of two spirals `c` a point should end on. Every
-point `n` gets its own time, from 0 for noise to 1 for data. `t` has the axis `n`, so it
-lines up with the points. In PyTorch you'd write `t[None, :, None]`.
+The network `clean` predicts the endpoint from the current position, time
+and class. The loss compares the velocity toward that estimate with the
+velocity toward the known endpoint. The denominator has a lower bound
+of 0.05 to limit amplification near the end of the trajectory.
 
-Now start with fresh noise and follow the velocity.
+During training, `t[n]` supplies a time per point. It broadcasts over class
+`c` and coordinate `d`. During sampling, all points advance at the same
+time, so `t` is a scalar.
 
 ```tensy
 flow(z[c n d], p : Net) → [s c n d]
@@ -158,20 +243,22 @@ flow(z[c n d], p : Net) → [s c n d]
         z' if s == steps - 1 else z + dt * (v + v') / 2
 ```
 
-Here `t` is one number for all points, and `clean` and `velocity` take that just as
-well. Each step averages the velocities at its two ends, which is Heun's method. `scan`
-keeps the points after every step, so you can watch them find their places.
+Each step estimates a destination `z'` using the initial velocity. Heun’s
+method then averages the velocities at the start and the estimated
+destination. The final step uses the initial estimate directly. The
+`scan` returns all 100 positions along `s`.
 
 ![A film in a terminal. A cloud of orange and blue points shrinks, starts to turn and becomes two thin spirals](docs/pictures/flow.svg)
 
-[The whole file](examples/flow.tensy) takes 1.9 seconds, compiling included. It trains
-for 4,000 steps, moves 1,000 points and draws the film. On average, the points end within
-0.015 of their spiral, which has a radius of 1.
+[Run the full example](examples/flow.tensy) with `tensy run examples/flow.tensy`.
+It trains for 4,000 steps and then generates 1,000 points.
 
-## Write the energy, get the motion
+## Forces from potential energy
 
-Three equal masses pull on each other. You write their energy, `grad` turns it
-into forces, and `scan` takes one time step after another.
+For three bodies of equal mass, the gravitational potential energy is
+a sum over pairs. The condition `i < j` counts each pair once. The force
+on a body is the negative gradient of that energy with respect to its
+position.
 
 ```tensy
 potential(x[i d])
@@ -186,14 +273,16 @@ simulate(x[i d], v[i d], dt) → [t i d]
     path
 ```
 
-From just the right start, all three chase each other around a figure eight. Each
-leaves a trail that fades.
+Each step updates velocity first, then uses the new velocity to update
+position. The initial conditions in [the orbit example](examples/motion.tensy)
+put all three bodies on the same figure-eight trajectory.
 
 ![A film in a terminal. Three comets, red, green and blue, follow each other around a figure eight](docs/pictures/motion.svg)
 
-**Now run it backwards.** `throw` is another small simulation. It says where a
-ball is after two seconds of flight with air drag. How do you throw it to hit a
-target? Ask for the gradient of the miss, through all 100 steps of the flight.
+The second calculation differentiates through a simulation. The function
+`throw` integrates a projectile’s motion with drag for 100 steps over two
+seconds. To find an initial velocity `v` that reaches a target, `aim`
+minimizes the squared distance between the final position and the target.
 
 ```tensy
 miss(v[d], target[d]) = sum{d} (throw(v) - target)^2
@@ -203,12 +292,14 @@ aim(target[d]) → [d]
 ```
 
 For a target on the ground 10 meters away, `aim` finds `[10.76, 14.39]`. That
-throw lands within a tenth of a millimeter. Compiling, the orbit and the aiming
-take 0.09 seconds together.
+throw lands within a tenth of a millimeter of the target.
 
-## Attention without the reshaping
+## Attention over time and space
 
-You may know this one by heart.
+Causal self-attention uses the sequence axis twice. Each query position
+compares its features with those of every earlier key and its own key.
+In this PyTorch implementation, the reshapes expose the heads and the
+transposes put the axes in the order expected by matrix multiplication.
 
 ```python
 B, T, C = x.shape
@@ -222,7 +313,8 @@ y = F.softmax(a, dim=-1) @ v
 y = self.out(y.transpose(1, 2).contiguous().view(B, T, C))
 ```
 
-Here it is in Tensy, weights included.
+In Tensy the projection weights already have axes for the head and its
+features. The index `j` selects the query, key or value projection.
 
 ```tensy
 attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
@@ -235,17 +327,19 @@ attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     a *t' v *{head d} out
 ```
 
-`{t → t'}` gives the times of the keys and values a second name. So each time `t`
-can score every time `t'`, and the mask hides the future. `q.d` is the length of
-`q` along `d`. Nothing gets transposed, because no axis has a position to be in. The batch
-`b` appears only in the signature. The heads come along on their own until the last
-line sums them away.
+Renaming the key and value positions to `t'` makes them independent of
+query position `t`. The product `q *d k` sums over the features within a
+head. It retains one score for each batch, head, query and key. The mask
+excludes future keys before softmax normalizes each row over `t'`.
 
-**You choose what to attend over by renaming it.** The
-[standard library](examples/stdlib.tensy) has a general `attn(q, k, v)`, which
-compares queries with keys along their features `d`. Any other name that both share
-stays lined up. Where the keys have a name that the queries don't, each query looks
-at all of it. This video model uses that twice.
+The first product on the last line takes a weighted average over keys. The second
+projects the combined heads back into the model dimension.
+
+### Temporal and spatial attention
+
+The [standard library](examples/stdlib.tensy) generalizes the same operation
+to several axes. In a video, the choice of which axes to rename determines
+which positions can exchange information.
 
 ```tensy
 index
@@ -262,24 +356,22 @@ video_block(x[b t h w d]) → [b t h w d]
     y + attn(y, pixels, pixels)
 ```
 
-`frames` is the same video, except that its time axis is called `t'`. That is the
-only name `x` doesn't have, so the first `attn` runs over time and `b`, `h` and `w`
-stay lined up. In `pixels` the new names are `h'` and `w'`, so the second one runs
-over the whole picture and `t` stays lined up.
+In the first call, the shared axes `b h w` fix a pixel in a clip. Each
+frame attends to that pixel in every frame. In the second, `b t` fix a
+frame and each pixel attends to all pixels in it. Renaming all three
+axes with `x{t h w → t' h' w'}` would allow attention across the entire clip.
 
-In PyTorch you'd reshape the other axes into the batch, attend, reshape back, and
-do it again for the next axis. And if you can afford to let every pixel look at
-every pixel of every frame, that's one step with `x{t h w → t' h' w'}`.
+The `index` block documents the axes for the editor. Tags such as
+`Position` and `Channel` also guide the compiler when it matches the
+arguments to the axes of `attn`.
 
-The `index` block says what the letters mean. Your editor shows it when you hover
-over a letter, or over a function or array that uses it. The compiler uses it too.
-`attn` attends over a `Position` and compares `Channel`s, which rules out most
-mix-ups.
+## Normalization over groups of axes
 
-## Four norms, one function
-
-Batch, layer, instance and group norm do the same arithmetic over different
-axes. In Tensy the axes are the only thing that changes.
+The choice of axes determines which entries share a mean and variance.
+For images, batch normalization computes one pair of statistics per
+channel. Instance normalization computes a separate pair for each
+channel of each image. These examples show the normalization step,
+omitting learned scales, biases and running statistics.
 
 ```tensy
 batch_norm(x[b c h w])    = znorm{(b h w)}(x, 1e-5)
@@ -288,17 +380,18 @@ instance_norm(x[b c h w]) = znorm{(h w)}(x, 1e-5)
 group_norm(x[b c h w])    = znorm{(k h w)}(x{c → (g<32 k)}, 1e-5){(g k) → c}
 ```
 
-`znorm` is an ordinary function from the standard library. It subtracts the mean
-and divides by the standard deviation along one axis `i`. The braces say what
-`i` stands for, and it can be several axes at once. Group norm splits `c` into
-32 groups `g` of `k` channels, then puts them back.
+The [standard library](examples/stdlib.tensy) defines `znorm` by subtracting
+the mean and dividing by the square root of the variance plus `1e-5`.
+The braces select the axes for both reductions. Group normalization
+splits `c` into 32 groups of `k` channels, normalizes each group over
+`k h w`, then merges the group and channel axes.
 
-## A gradient for every example
+## Per-example gradients
 
-Private training clips each example's gradient before averaging, so no single
-example can pull too hard. PyTorch and JAX usually hand you the average, with
-the individual gradients already gone. Getting them back takes something like
-`vmap(grad(sq_err), in_axes=(None, 0, 0))`.
+Clipping bounds the contribution of each example to a parameter update.
+The order of operations matters. Two large, opposite gradients can
+cancel in the batch mean, so its size tells us little about either
+individual gradient.
 
 ```tensy
 sq_err(w[d], x[d], y) = (x *d w - y)^2
@@ -309,16 +402,16 @@ clipped_grad(w[d], x[b d], y[b]) → [d]
     mean{b} g / (size if size > 1 else 1)
 ```
 
-`sq_err` is written for one example. `for b:` asks for its gradient at every
-`b`, so `g` has shape `[b d]`. The next two lines measure each gradient, shrink
-the ones longer than 1, and average. Put `mean{b}` in front of `for b:` and you
-get the ordinary batch gradient. The `for b:` line works just as well when `w` is
-a whole struct of parameters, like GPT-2's.
+The gradient of `sq_err` has axis `d`. Applying it at each `b` gives
+`g[b d]`. Reducing over `d` gives a vector of norms `size[b]`. Each
+gradient is divided by the larger of its norm and 1 before the mean
+over `b` removes the batch axis.
 
-## Graphs without a graph library
+## Aggregation along graph edges
 
-In a graph, each node has its own number of neighbors. List the edges, and
-that stops being a problem.
+A graph with variable node degree can be represented by two vectors of
+equal length. Entry `e` gives the source and destination of a directed
+edge. Each node receives the mean of its incoming feature vectors.
 
 ```tensy
 neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
@@ -327,19 +420,21 @@ neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
     total / (count if count > 0 else 1)
 ```
 
-Edge `e` goes from node `src` to node `dst`. The type `&v` says that these
-numbers point at nodes, so `x[v=src]` looks up a feature vector for every edge.
-Each sum adds up the edges that arrive at `v`. It reads like a loop over all
-nodes and edges, but compiles to a single scatter over the edges.
+The type `[e]&v` gives one vertex position per edge. Looking up
+`x[v=src]` produces features with axes `[e d]`. The mask `dst == v`
+selects the edges arriving at vertex `v`. A vertex with no incoming
+edges gets a zero vector. The compiler recognizes the masked sum as
+a scatter that accumulates contributions at their destinations.
 
-[GCN, GAT and EGNN](examples/graph.tensy) are written the same way, and
-[padded sequences](examples/sequences.tensy) use a mask like the one above.
+[GCN, GAT and EGNN](examples/graph.tensy) use this representation with
+different functions for computing messages.
 
-## Finite elements without the assembly
+## Elastic forces on a triangular mesh
 
-The fiddly part of a finite element code is assembly, which adds the
-contribution of every triangle to one big sparse matrix. Here you write the
-energy of the triangles, and that's all.
+A triangular mesh stores positions by vertex, but the elastic energy
+is a sum over triangles. A vertex shared by several triangles receives
+a force contribution from each one. Differentiating the sum assembles
+these contributions at the vertices.
 
 ```tensy
 neo_hookean(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], mu, lam) → [e]
@@ -358,26 +453,25 @@ elasticity(x[v d<2], y[v d'<2], node : [e a<3]&v, mu, lam)
     energy, -g
 ```
 
-A mesh is a graph too. `node` lists the three corners `a` of every triangle `e`,
-and `y[v=node]` looks up where they are. `f` says how each triangle is
-stretched, `neo_hookean` turns that into the energy of rubber, and `stored` adds
-it up. The gradient goes back through the lookup and adds up the forces wherever
-triangles share a corner. That was the assembly.
+`node[e a]` lists the three vertices of each triangle. The lookup
+`y[v=node]` gathers their deformed positions. Contracting over `a`
+with the reference basis gradients gives a deformation gradient `f`
+for each triangle. Its determinant measures the change in area.
 
-Clamp one end of a rubber beam and let go. The forces move the other vertices, and
-the beam swings under its own weight until friction brings it to rest. The colors
-show the strain.
+`stored` weights the energy density by reference area and sums over
+triangles. The negative gradient with respect to `y` gives the elastic
+force at every vertex. In the [beam simulation](examples/elasticity.tensy),
+one end is fixed while the rest moves under gravity. Color shows strain.
 
 ![A film in a terminal. A beam falls, swings back and comes to rest, with the largest strain where it is clamped](docs/pictures/beam.svg)
 
-Those are 256 triangles and 8,000 steps in 0.27 seconds, compiling included. The
-[Poisson solver](examples/poisson.tensy) works the same way with conjugate
-gradients. You can differentiate through the whole solve, say to find the heat
-source behind the temperatures you measured.
+The [Poisson example](examples/poisson.tensy) uses the same mesh geometry
+in a conjugate gradient solver. Differentiating through the solve gives
+the sensitivity of a temperature measurement to the heat source.
 
-## Try eight learning rates at once
+## A sweep over learning rates
 
-`descend` trains the [spiral network](#a-neural-network-trained-by-one-command) with
+`descend` trains the [spiral network](#training-a-spiral-classifier) with
 plain gradient descent. Put `for r:` in front, and it trains one network for each learning
 rate, side by side.
 
@@ -396,14 +490,16 @@ after [r=8]
 0.67754  0.6674  0.65491  0.63881  0.5728  0.41325  0.088655  0.010078
 ```
 
-Eight networks take 0.17 seconds, compiling included. One takes 0.09. The network
-itself is in another file, `spiral.tensy`. Put the name of that file in front of its
-functions and types. There is nothing to import.
+Every run starts from the same parameters and sees the same points.
+The output keeps the axis `r`, so entry `r` is the final loss for
+`lr[r]`. The prefix `spiral.` refers to definitions in the adjacent
+file [spiral.tensy](examples/spiral.tensy).
 
-## Write the definition, get the fast version
+## Convolution as a sum over offsets
 
-This is what a convolution means, spelled out with positions. Slide a kernel
-over an image, multiply, and sum.
+A kernel covers a rectangular patch of the input. With unit stride
+and no padding there are `x.h - kernel.kh + 1` valid starting rows.
+The same calculation gives the number of starting columns.
 
 ```tensy
 conv2d(x[h w c], kernel[kh kw c c']) → [h' w' c']
@@ -412,15 +508,21 @@ conv2d(x[h w c], kernel[kh kw c c']) → [h' w' c']
     for h' < rows, w' < cols: sum{kh kw c} for kh kw: x[h=h' + kh, w=w' + kw] * kernel
 ```
 
-The compiler recognizes the pattern and hands XLA a single convolution. So you
-can change the definition without looking for the right argument. Read `x` at
-`h' + 2 * kh` and `w' + 2 * kw`, adjust `rows` and `cols`, and the convolution is
-dilated.
+At each output position `h' w'`, the indices `kh kw` give offsets
+into the patch. Summing over the offsets and input channels `c`
+leaves one value per output channel `c'`. Tensy recognizes this
+pattern and emits a convolution for XLA.
 
-## Write it for one point
+For dilation two, use offsets `2 * kh` and `2 * kw`. The kernel now
+spans `2 * (kernel.kh - 1) + 1` rows. The output therefore has
+`x.h - 2 * (kernel.kh - 1)` rows, with the analogous change for columns.
 
-The Mandelbrot set asks how long a point of the plane stays near zero when you
-square it and add it again and again. So write that loop for one point.
+## The Mandelbrot set
+
+For each complex number `c`, start with `z = 0` and iterate `z = z² + c`.
+If the magnitude of `z` exceeds two, the sequence escapes. This program
+counts iterations within that radius, stopping the count at 300.
+The pairs `cr, ci` and `zr, zi` hold the real and imaginary parts.
 
 ```tensy
 mandelbrot(cr, ci) → int
@@ -440,15 +542,16 @@ zoom(cr[frame x], ci[frame y]) = for frame y x: mandelbrot(cr, ci)
 
 ![A film in a terminal that zooms into the edge of the Mandelbrot set, down to a spiral](docs/pictures/mandel.svg)
 
-All of these pictures are plain text. `tensy run` draws any large enough result
-this way, in every terminal with colors and even over `ssh`. If there are more than
-ten pictures, they play as a film.
+The result of `picture` has one count per pixel. The extra axis in
+`zoom` selects a different coordinate grid for each frame. Run
+`tensy run examples/mandel.tensy` to see the sequence in a color terminal.
 
-## Shortest paths, which `einsum` can't do
+## Shortest paths by repeated squaring
 
-Multiply two matrices, but add where you would multiply and take the smallest
-where you would sum. That finds the best way from `i` to `j` through any town
-`mid`.
+Let `road[i j]` be the cost of a direct trip from `i` to `j`, with zero
+on the diagonal and infinity for missing roads. A route through `mid`
+costs the sum of its two legs. Minimizing over `mid` picks the cheapest
+route. This is matrix multiplication over the min-plus semiring.
 
 ```tensy
 shortest(road[i j]) → [i j]
@@ -458,24 +561,26 @@ shortest(road[i j]) → [i j]
         min{mid} for i j mid: first + rest
 ```
 
-Every round doubles how many roads a path can take, so three rounds cover eight.
-And the gradient of a distance tells you the route. It is 1 for every road on
-the way and 0 for the others.
+After one round, each entry covers paths of at most two edges.
+The zero diagonal allows either leg to have length zero. The second
+round covers four edges and the third covers eight. For a unique shortest
+path between distinct vertices, increasing the cost of an edge on that
+path by a small amount increases the total by the same amount.
 
-## Small ideas stay small
+## LoRA, rotary embeddings, CLIP and MAML
 
 **LoRA** adds a trainable low-rank update to frozen weights. The
-[attention function](#attention-without-the-reshaping) doesn't change.
+[attention function](#attention-over-time-and-space) doesn't change.
 
 ```tensy
 lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank head d]) → [b t dim]
     attention(x, qkv + down *rank up, out)
 ```
 
-**Rotary embeddings** tell attention where each token is. They split the features
-into pairs and turn each pair by an angle that grows with the position `t`. So write
-the rotation matrix the way you would on paper. `[p p': …]` says that `p` counts its
-rows and `p'` its columns.
+**Rotary embeddings** split features into pairs. Each pair `k` rotates
+by an angle proportional to position `t`, with a frequency that depends
+on `k`. In the rotation matrix `[p p': …]`, `p` selects a row and `p'`
+selects a column.
 
 ```tensy
 rope(x[t d ...]) → [t d ...]
@@ -488,8 +593,10 @@ rope(x[t d ...]) → [t d ...]
 There is one such matrix for every `t` and `k`, because `angle` has both. Batch and
 heads pass through the `...`.
 
-**CLIP** matches images with texts. It needs a softmax over the texts and one
-over the images, so you name them.
+**CLIP** compares every image with every text. Renaming the text axis
+to `b'` creates the matrix of similarities. Its diagonal contains the
+matched pairs. The two log softmax terms normalize over texts for each
+image and over images for each text.
 
 ```tensy
 clip_loss(image[b d], text[b d], scale)
@@ -498,9 +605,10 @@ clip_loss(image[b d], text[b d], scale)
     -mean{b} sum{b'} pair * (logsoftmax{b'}(z) + logsoftmax{b}(z)) / 2
 ```
 
-**Learning to learn** looks for weights that adapt to a new task in five steps.
-The gradient of `after_adapting` goes through all five, and each of them already
-contains a `grad`.
+**Model-agnostic meta-learning (MAML)** optimizes an initialization.
+Five gradient steps adapt the initial weights to a task. Differentiating
+the loss after adaptation requires differentiating through those five
+updates, including the gradient calculation in each one.
 
 ```tensy
 error(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
@@ -512,10 +620,15 @@ after_adapting(w[d], x[task i d], y[task i], x_new[task i d], y_new[task i])
     mean{task} for task: error(adapt(w, x, y), x_new, y_new)
 ```
 
-## Mistakes show up before you run
+## Shape checking and assertions
 
-Sum over the features, then take a softmax over the last axis. In PyTorch
-the last axis is now the rows, so you quietly normalize the wrong thing.
+A function can have a shape error for every possible input, or only for
+particular lengths. The distinction determines when Tensy can diagnose it.
+
+### An axis that no longer exists
+
+Save this example as `scores.tensy`. The reduction removes `d`, leaving
+one total per row. The softmax then asks for a feature axis that is gone.
 
 ```
 scores(x[i d])
@@ -524,40 +637,66 @@ scores(x[i d])
 ```
 
 ```text
+$ tensy check scores.tensy
 scores.tensy:3:16: 'x' of softmax needs index 'd', but this is [i]float
 ```
 
-You get the same messages [in your editor](tree-sitter-tensy/README.md),
-along with the shape of any variable and the meaning of any index you hover over.
-It also says what an index is for. Hover over `b` in the signature of
-[`unet`](examples/unet.tensy), and you see that only batch norm needs it: `mean{i}`
-in `znorm`, through `level` → `dconv` → `bnrelu`.
+The language server reports the same error in your editor.
+Hovering over `total` shows its type, `[i]float`.
 
-Lengths are part of this too. Here the prediction has half as many places as the target:
+### A condition on the caller
 
+```tensy
+pooled(guess[b p], y[b p]) = mse(maxpool(guess), y)
 ```
-loss(guess[b p], y[b p]) = mse(maxpool(guess), y)
-```
+
+The two inputs both use `p` for position. The subtraction inside `mse`
+compares the **pooled** prediction with the target. For a prediction
+of length 64 the target must have length 32. The compiler can describe
+that requirement before either length is known.
 
 ```text
-loss.tensy:1:18: 'p' has two lengths here: y.p is guess.p // 2. If you mean that, write: assert y.p == guess.p // 2
+$ tensy shapes pooled.tensy
+pooled(guess[b p], y[b p]) → float where y.p = guess.p // 2
 ```
 
-The checker also works out which sizes a function takes and returns. Here are
-two of the lines it prints for U-Net and the standard library.
+`tensy check` evaluates functions with several sets of sample lengths.
+The compiler tracks expressions such as `guess.p // 2` and simplifies
+them to produce the `where` clauses shown by `tensy shapes` and the editor.
+These summaries can omit constraints. Passing the check does not establish
+that every possible input shape works.
 
-```text
-$ tensy shapes examples/stdlib.tensy examples/unet.tensy
-maxpool(x[p ...]) → [p ...]float where out.p = x.p // 2
-unet(x[b p c], w : Weights) → [b p k]float where x.p % 16 = 0 and …
+### Explicit requirements
+
+A function can state a restriction that the computation alone would
+leave implicit or would never impose. This version of pooling requires
+complete pairs, so it rejects an odd length instead of dropping the last entry.
+
+```tensy
+pool_pairs(x[p ...]) → [p ...]
+    assert x.p % 2 == 0
+    assert out.p == x.p // 2
+    max{r} for p < x.p // 2, r < 2: x[p=2 * p + r]
 ```
 
-The first rule is an assertion in the source, since a reader would expect both `p` to be
-equally long. Nobody wrote the last one down. This U-Net halves its signal four times and
-joins every level with a skip connection on the way back up. That only works if
-the length is a multiple of 16.
+The first assertion checks an input. The second checks the result, called
+`out` here. When you run a program, Tensy compiles it for the actual input
+shapes. With 17 entries the first assertion fails during compilation.
+With 18 the result has 9 entries. Neither assertion runs on the device.
+A condition such as `min{p} x > 0` depends on tensor data and cannot be
+used in a compile-time assertion.
 
-## What you already know, by name
+The same reasoning applies across calls. [U-Net](examples/unet.tensy)
+halves its spatial resolution four times and doubles it on the way back.
+Each skip connection requires matching positions, so the initial length
+must be divisible by 16.
+
+## From PyTorch and JAX
+
+Read each row as an operation on the same input tensors. In the Tensy
+column, names such as `d` and `t` identify the axes that the Python
+expression selects by position. The array literal stacks along a new
+axis or concatenates along an existing one.
 
 | PyTorch / JAX | Tensy |
 |---|---|
@@ -595,7 +734,7 @@ If your shell can't find `tensy`, add `$(go env GOPATH)/bin` to your `PATH`. The
 first run downloads XLA, about 41 MB. After that, `tensy` works offline and from
 any folder.
 
-**Now write your own.** Save this as `distances.tensy`.
+Save this as `distances.tensy`.
 
 ```tensy
 main(x[i d])
@@ -614,10 +753,10 @@ $ tensy run distances.tensy x='[[0, 0], [3, 0], [0, 4]]'
 4  5  0
 ```
 
-**Change it.** Replace the last line with `x *d y` and run it again. You get
+Replace the last line with `x *d y` and run it again. You get
 every dot product, just like `einsum("id,jd->ij", x, x)`.
 
-**See it.** Start `tensy repl` and open [localhost:8787](http://localhost:8787)
+Start `tensy repl` and open [localhost:8787](http://localhost:8787)
 for an editor that plots the results.
 
 ## Bring your own data
@@ -646,8 +785,10 @@ w = np.load("fit.npz")["w"]
 
 ## Call it from JAX
 
-Keep your training loop, and write only the model in Tensy. After `pip install './python[jax]'`,
-the functions of a file work inside `jax.jit` and `jax.grad`.
+The Python package calls the `tensy` executable to compile a function
+for the shapes of its arguments. [Install the compiler](#try-it) and
+run `pip install './python[jax]'` from the repository root. In this
+example JAX supplies the parameters, input batch and targets.
 
 ```python
 import jax, tensy
@@ -656,18 +797,21 @@ unet = tensy.load("examples/unet.tensy")
 loss, grads = jax.jit(jax.value_and_grad(unet.loss))(params, x, y)
 ```
 
-`params` is a dict with one entry per field of the record, and so is `grads`. Tensy
-writes the gradient, so JAX never looks inside. Instead of `jax.vmap`, put `for b:` in
-the program. A [plan](docs/plan.md) goes behind the file, as in
-`tensy.load("gpt2.tensy", "gpt2.plan")`. This is new and only tested with JAX 0.12.2.
+`params` and `grads` are dictionaries with one entry per field of the
+weights record. Tensy supplies the backward computation used by
+`jax.value_and_grad`. For batching, express the batch axis in Tensy,
+for example with `for b:`. Pass a [plan](docs/plan.md) as a second
+argument to `tensy.load`. The bridge has been tested with JAX 0.12.2.
 
 `tensy hlo` writes the program as [StableHLO](https://openxla.org/stablehlo), and
 `tensy bind` writes a typed Go package.
 
-## Is it fast?
+## CPU and GPU benchmarks
 
-XLA does the heavy lifting. Here is the loss with all its gradients, next to JAX with
-its own convolutions.
+Each benchmark evaluates a loss and all its parameter gradients.
+The tables report execution and compilation time separately where
+available. The JAX implementations use the framework’s convolution
+operators.
 
 | Milliseconds, lower is better | Run, JAX | Run, Tensy | Compile, JAX | Compile, Tensy |
 |---|---:|---:|---:|---:|
@@ -675,11 +819,10 @@ its own convolutions.
 | 1D U-Net | 1.62 | **1.03** | **221** | 230 |
 | 1D UNETR | 1.68 | **1.51** | 398 | **343** |
 
-The U-Net gains the most, because its gradients are products of matrices here. A CPU
-does those faster than the convolutions that JAX asks for, although they need more
-working memory, 2.5 MiB instead of 2.2. If you tune JAX by hand in the same way, it
-catches up, with 1.02 ms for the U-Net and 1.47 ms for UNETR. In Tensy you write what
-a convolution means and leave that choice to the compiler.
+For U-Net, Tensy expresses convolution gradients as matrix products.
+On this CPU, the change reduces execution time and increases working
+memory from 2.2 to 2.5 MiB. A JAX implementation using the same approach
+takes 1.02 ms for U-Net and 1.47 ms for UNETR.
 
 These are small models in `float32` on an Apple M5 Max CPU. Each time is the median of
 three runs of `just compare`, which also checks every gradient against JAX in `float64`.
@@ -693,26 +836,22 @@ On a GPU, an NVIDIA L4, we timed much larger models with `python -m bench.gpu`.
 | 1D U-Net | 38 | **32** | **628 MiB** | 633 MiB |
 | 1D UNETR | 101 | **96** | 2.3 GiB | **2.0 GiB** |
 
-Times still vary there. One of the three GPT-2 runs was 6% slower than JAX. Compiling
-takes longer than in JAX, for UNETR 75 seconds instead of 25. Both use all 32 bits here.
-By default, JAX rounds the inputs of products to fewer bits on this GPU, which is faster
-and less accurate. In Tensy you [turn that on by path](docs/plan.md#f32-on-a-gpu).
+One of three GPT-2 runs took 6% longer in Tensy than in JAX. For UNETR,
+compilation took 75 seconds in Tensy and 25 in JAX. Both implementations
+used full FP32 inputs for matrix products in these measurements.
+[Plan settings](docs/plan.md#f32-on-a-gpu) can enable TF32 for selected products.
 
-## Where to next
+## Further reading
 
-Tensy is a research project. The syntax still changes, and there are no
-prebuilt downloads yet. It's ready for you to play with and argue about, under the
-[MIT license](LICENSE).
+Tensy is an experimental language distributed under the [MIT license](LICENSE).
+The syntax and compiler are still evolving. The examples in this repository
+use the same version of the language as the compiler.
 
-- **[Take the short tour](docs/tour.md)** to go from triangles to attention.
-- **[Read the whole language](docs/grammar.md)**. It fits on a few screens.
-- **Read a model you know**, like [GPT-2](examples/gpt2.tensy),
-  [U-Net](examples/unet.tensy), [mixture of experts](examples/moe.tensy),
-  [diffusion](examples/diffusion.tensy), [a VAE](examples/vae.tensy) or
-  [DQN](examples/dqn.tensy).
-- **Read something newer**, like [Muon](examples/muon.tensy), which trains the spiral
-  network in half of Adam's steps, [DeepSeek's sparse attention](examples/csa.tensy),
-  [linear attention, Mamba and Gated DeltaNet-2](examples/attention.tensy) in one file, or
-  [LeJEPA](examples/lejepa.tensy).
-- **[Tell us what confused you](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md)**,
-  or what you wanted to write and couldn't.
+
+- [Install Tensy](#try-it) and run a distance calculation on three points.
+- [Follow the tour](docs/tour.md) from pairwise distances to attention and gradient descent.
+- Consult the [language reference](docs/grammar.md) and [plan reference](docs/plan.md).
+- Read complete models such as [GPT-2](examples/gpt2.tensy), [U-Net](examples/unet.tensy),
+  [mixture of experts](examples/moe.tensy), [diffusion](examples/diffusion.tensy)
+  and [LeJEPA](examples/lejepa.tensy).
+- [Report a problem or describe a use case](https://github.com/colemanbroad/tensy/issues/new?template=feedback.md).

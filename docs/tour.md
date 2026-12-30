@@ -1,9 +1,12 @@
 # A short tour of Tensy
 
-[Install Tensy](../README.md#try-it), start `tensy repl`, open
-[localhost:8787](http://localhost:8787) and pick **Pairwise Distances**. Each
-row of the input is a point on a 3–4–5 triangle.
-Let's work out where the nine numbers in the output come from.
+A table of distances and a table of attention scores pose the same
+question. Which entries should we compare in pairs, and which should we
+match? Start with the distances between three points.
+
+To run this example, [install Tensy](../README.md#try-it), start
+`tensy repl`, open [localhost:8787](http://localhost:8787) and choose
+**Pairwise Distances**.
 
 ```tensy
 triangle() = [i d: [0, 0], [3, 0], [0, 4]]
@@ -22,50 +25,46 @@ distances(x[i d])
         3
 ```
 
-`triangle` lists the points. The names in front of the colon say what the brackets
-mean. `i` counts the rows, and `d` the numbers in each row.
+The literal `[i d: …]` gives the rows the name `i` and the columns
+the name `d`. Here `x.i` is 3 and `x.d` is 2. The expression `x{i → j}`
+gives the same points a second role, the columns of the distance table.
 
-In `x[i d]`, `i` picks a point and `d` picks a coordinate. **`x{i → j}`** is the
-same tensor with `i` called `j`. Now `i` and `j` vary independently, while the
-shared `d` keeps the coordinates lined up.
+| Expression | Axes | Meaning |
+| --- | --- | --- |
+| `x` | `[i d]` | Coordinates of the first point |
+| `y` | `[j d]` | Coordinates of the second point |
+| `for i j: (x - y)^2` | `[i j d]` | Squared differences for each pair and coordinate |
+| `for i j: sum{d} (x - y)^2` | `[i j]` | Squared Euclidean distances |
 
-Take row B, column C. Subtracting `(0, 4)` from `(3, 0)` gives
-`(3, -4)`. Square those differences, sum over `d`, and take the square
-root to get **5**. `for i j:` does this for every pair.
+At row B, column C, the difference is `(3, 0) - (0, 4) = (3, -4)`.
+The sum of squares is 25, so the distance is 5. The shared axis `d`
+ensures we subtract horizontal coordinates from horizontal coordinates
+and vertical coordinates from vertical coordinates.
 
-## Predict the shape
+## Matching and pairing
 
-In `distances`, **delete `for i j:`** Before you look at the message, make a
-prediction. NumPy would stretch both sides. What will Tensy do?
-
-<details>
-<summary>Check your prediction</summary>
-
-It refuses.
+Remove `for i j:` from `distances`. The subtraction now has an axis
+unique to each operand. Tensy reports the two axes involved.
 
 ```text
 this combines [i] with [j], so neither side has every index. To pair all positions, write `for i j:` in front
 ```
 
-Inside `sum{d}`, `x` still has `i` and `y` still has `j`. When one side has
-every index of the other, the smaller one repeats. When neither does, you have
-to say that you want all pairs.
+For an elementwise operation, one operand must contain all the axes of
+the other. Replacing `y = x{i → j}` with `y = x` satisfies this rule.
+With the `for` still removed, the calculation now pairs each point with
+itself. The result is a vector of three zeros.
 
-Now **change `y = x{i → j}` to `y = x`** as well, and leave `for i j:` out. Both
-sides have `i`, so each point is paired only with itself, and you get three
-zeros.
+Restore the original program and substitute `for i j: sum{d} abs(x - y)`
+for the last line. This changes the distance metric while preserving
+the pairs. The Manhattan distance from B to C is 7, and the other two
+side lengths remain 3 and 4.
 
-For a third experiment, restore the program and change the last line to
-`for i j: sum{d} abs(x - y)`. If you can only walk horizontally and vertically,
-the trip from B to C takes 7 units. The other two sides stay the same.
+## Selecting pairs by position
 
-</details>
-
-## What if you only care about neighbors?
-
-Imagine a million points. Computing a trillion distances is a lot of
-work if you already know which pairs are connected. Let's try a smaller
-version and keep just the two short sides of our triangle.
+A graph specifies which pairs matter. If there are a million points,
+a dense table contains a trillion entries. An edge list lets us compute
+one distance per edge. For the triangle, keep just AB and AC.
 
 ```tensy
 edge_lengths(x[i d], a : [e]&i, b : [e]&i) = sqrt(sum{d} (x[i=a] - x[i=b])^2)
@@ -73,17 +72,14 @@ edge_lengths(x[i d], a : [e]&i, b : [e]&i) = sqrt(sum{d} (x[i=a] - x[i=b])^2)
 sides() = edge_lengths(triangle(), [e: 0, 0], [e: 1, 2])
 ```
 
-Every edge `e` joins two points. Each entry of `a` and `b` has type `&i`, a
-position along `i`. Notice the brackets. The braces in `x{i → j}` renamed an
-index. The square brackets in **`x[i=a]`** look up the coordinates of just the
-listed points.
+Each entry of `a` and `b` has type `&i`, a position along `i`.
+The lookup `x[i=a]` replaces the point axis with the edge axis, giving
+coordinates `[e d]`. The second lookup has the same axes, so subtraction
+pairs the endpoints of each edge. The reduction removes `d`.
 
-Paste both functions into the REPL and choose `sides` as the entry function.
-The edges join A to B and A to C, so the result is `3 4`. No `for` was needed,
-because both sides have the same index `e`.
-
-[Graph networks](../examples/graph.tensy) use the same idea in both directions.
-`x[v=sr]` reads along the edges, and `sum{e} m * (ds == v)` adds up what arrives.
+Choose `sides` as the entry function in the REPL. Its two entries are
+3 and 4. [Graph networks](../examples/graph.tensy) use the same lookup
+to gather features from the source vertex of each edge.
 
 ## From distances to attention
 
@@ -104,9 +100,10 @@ The `...` lets other indices pass through, such as the positions of the queries,
 the batch and the heads. The parentheses in `(s)` let a caller fill in several
 indices at once. `attn{d (h' w') d}` attends over all pixels of an image.
 
-Look for `{pos → pos'}` in [GPT-2](../examples/gpt2.tensy). It's the triangle
-trick again. Each token can compare itself to every token, and the mask
-`pos' ≤ pos` hides the ones in the future.
+In [GPT-2](../examples/gpt2.tensy), the rename `{pos → pos'}` plays the
+same role as `{i → j}` in the triangle. It gives each token a row and a
+column in the attention matrix. The mask `pos' ≤ pos` restricts each row
+to the current and preceding tokens.
 
 ## Gradients
 
@@ -120,32 +117,31 @@ descend(w[d], x[i d], y[i])
     fold step < 100 with w = w: w - 0.1 * grad{w}(fit)(w, x, y)
 ```
 
-`fold step with w = w` carries `w` from one step to the next and returns the last
-one. `w` can also be a record with every weight of a model. `w - 0.1 * g` then
-updates all of them, as in the [GPT-2 example](../examples/gpt2.tensy).
+In `fit`, summing over features leaves one prediction per example.
+The mean over examples gives a scalar. Its gradient with respect to
+`w[d]` has axis `d`, so each update has the same shape as the weights.
 
-## Explore
+`fold` carries the updated weights from one step to the next and returns
+the final weights. Replacing `fold` with `scan` retains all 100 updates
+along a new axis `step`. The [spiral classifier](../examples/spiral.tensy)
+uses that history to show how a decision boundary changes during training.
 
-**See the shapes as you edit.** With the
-[language server](../tree-sitter-tensy/README.md), hover over any name to see
-its type and what its indices mean. Try `z` in `mha` in
-[GPT-2](../examples/gpt2.tensy). The meanings come from the `index` block at the
-top of the file. You can also print the type of every function, along with the
-rules for its lengths.
+## Inspecting a model
+
+The language server displays a tensor’s axes and their descriptions from
+the file’s `index` block. In [GPT-2](../examples/gpt2.tensy), hover over
+`z` in `mha` to see which axes the projection introduced. Setup instructions
+are available for [VS Code](../vscode/README.md) and
+[Helix](../tree-sitter-tensy/README.md). The command line can also show
+the inferred signatures and check every example.
 
 ```sh
 tensy shapes examples/*.tensy
 tensy check examples/*.tensy
 ```
 
-**Make waves in the browser.** Pick **2D Wave Interference** in the REPL. Change
-`18` to `32` in the line defining `k` and run it again to see the waves get
-closer together.
-
-**Read a bigger example.** [U-Net](../examples/unet.tensy) changes its
-resolution and channels at every level. A record hides both, so one function
-serves all the steps down and another all the steps up.
-
-For reference, see [the language](grammar.md) and
-[plans](plan.md), which say what to log, how to run and how to round. [Four models as a language
-test](research/example-review.md) has earlier design sketches.
+In [U-Net](../examples/unet.tensy), compare `x1` and `x2`. Both have
+axes `[b p c]`, but pooling halves the length of `p` and the next block
+changes the channel count. Look for the assertion in `up` that connects
+two resolutions. The [checking guide](../README.md#shape-checking-and-assertions)
+explains how these local requirements become constraints on the input.

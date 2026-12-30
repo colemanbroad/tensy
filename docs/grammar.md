@@ -1,8 +1,9 @@
 # The Tensy language
 
-Tensy describes computations on tensors whose dimensions have names. The names
-decide what lines up with what. `tensy check` runs every program below, so
-this page can't drift from the compiler.
+A tensor has an element type and a set of named axes. Each operation
+specifies which axes to match, which to vary independently and which
+to reduce. In this example each query receives a weighted average of
+nearby observations.
 
 ```tensy
 # Average the values y, giving more weight to points x close to each query.
@@ -12,9 +13,11 @@ smooth(x[n d], y[n], at[m d], width) → [m]
     w *n y
 ```
 
-`x[n d]` has the indices `n` and `d`. The result has one number per
-`m`. Nothing here says which dimension comes first in memory, because no rule
-of the language depends on it.
+The observations `x` and queries `at` share a coordinate axis `d`.
+The squared distance sums over `d`, leaving a table `[m n]`. Softmax
+normalizes the weights over observations `n` for each query `m`. The
+contraction `w *n y` then produces one value per query. These operations
+refer to axes by name regardless of memory layout.
 
 ## Indices and lengths
 
@@ -28,10 +31,11 @@ An index is the name of a dimension. A tensor uses each of its indices once, and
 | `for i < 3:` | goes through the positions 0, 1 and 2 |
 | `x[i<3 d]` | in a signature or a type: `i` always has 3 entries |
 
-Lengths belong to tensors, not to names. So `x` and `y` can both have an index `p`,
-one with 64 entries and the other with 32. The lengths only have to agree where the
-two meet, as in `x + y` or `x *p y`. If a function ties them together in another way,
-its signature [shows it](#checking).
+Each tensor has its own lengths. Two signals `x[p]` and `y[p]` can have
+64 and 32 entries in the same function. An operation that aligns their
+positions, such as `x + y` or `x *p y`, requires `x.p == y.p`. Reducing
+each signal separately, as in `mean{p} x + mean{p} y`, imposes no such
+requirement.
 
 `for i:` finds its length in the tensors that it reads along `i`. If it reads none, write
 the length. It can be any integer known when compiling, such as `x.p // 2` or an
@@ -324,12 +328,15 @@ enlarge(x[p c], skip[p c], w[r c c']) → [p c]
     skip + upconv(x, w){c' → c}
 ```
 
-A caller sees this in the signature, and gets an error about it instead of one from inside
-`enlarge`. The compiler checks what you say about the result too, so `assert out.p == x.p` would
-be an error here.
+The first condition checks the resolution of the skip connection before
+the addition. The second checks the length of the result after the
+compiler has determined its shape. Both checks happen during compilation.
+Writing them in one assertion with `and` has the same effect as writing
+them separately.
 
-You can leave out what follows from the function anyway. An editor shows it after the
-signature, and `tensy shapes` [prints it](#checking).
+Assertions are optional. Use them to state a requirement at a function
+boundary or to restrict the inputs further. See [checking](#checking)
+for the constraints the compiler can infer.
 
 ## Loops
 
@@ -441,14 +448,15 @@ Files say `float` and leave the format to the compiler or a
 
 ## Checking
 
-`tensy check` evaluates every function with several sets of made-up lengths. It
-finds mistakes in names, types and indices, and assertions, lengths and
-positions that are wrong whatever the input. A mistake that depends on real
-lengths, such as `x[i=5]` when `i` has 3 entries, is reported when you compile.
+`tensy check` evaluates functions with several sets of sample lengths.
+It can diagnose a missing axis, for example, without any input data.
+As it evaluates a function, the compiler tracks how lengths arise from
+the inputs and which operations require them to agree.
 
-`tensy shapes` prints what every function returns. After `where`, it says what
-callers cannot see from the indices. An editor shows the same when you hover over a
-function, and next to its signature if you turn on inlay hints.
+`tensy shapes` prints the resulting signatures. The editor shows the
+same information on hover and in optional inlay hints. The following
+examples include a pooling operation, a loss, a reshape and a square
+matrix requirement.
 
 ```text
 maxpool(x[p ...]) → [p ...]float where out.p = x.p // 2
@@ -457,12 +465,15 @@ patchify(x[p c ...], w[r c m]) → [p m ...]float where x.p = out.p * w.r
 cholesky(m[i j ...]) → [i j ...]float where m.i = m.j
 ```
 
-`out` is the result. These are its lengths if they differ from those of the parameters,
-what the assertions say, and lengths that have to match although their names differ. They
-include what the functions inside need. After three requirements, it only counts the rest.
-Look at them when a loss surprises you. `pooled(guess[b p], y[b p]) = mse(maxpool(guess), y)`
-compares a halved image with `y`, so it accepts only a `y` of half the size.
-Positions that could fall outside an index are not mentioned.
+In the first line, `out.p` describes the result. In the second,
+`y.p` describes a requirement on an input. Both follow from pooling.
+A signature can also include explicit assertions and constraints
+inherited from calls. After three conditions the display counts the rest.
+
+The inferred summary can omit requirements. Compilation checks the
+actual lengths for each call, including any explicit assertions. For
+example, a selection `x[i=5]` fails to compile when `x.i` is 3. Positions
+computed from tensor data follow the [selection rules](#selecting-and-rearranging).
 
 ## Paths
 

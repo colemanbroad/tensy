@@ -29,32 +29,33 @@ MENU = {
     "Get started": [
         ("try", "Try it", README, "Try it"),
         ("tour", "A short tour", TOUR, None),
-        ("translate", "From PyTorch and JAX", README, "What you already know, by name"),
+        ("translate", "From PyTorch and JAX", README, "From PyTorch and JAX"),
         ("data", "Your own data", README, "Bring your own data"),
         ("jax", "Call it from JAX", README, "Call it from JAX"),
-        ("editor", "In your editor", EDITOR, None),
+        ("vscode", "VS Code", "vscode/README.md", None),
+        ("editor", "Helix and Tree-sitter", EDITOR, None),
     ],
-    "Watch it run": [
-        ("train", "Train a network", README, "A neural network, trained by one command"),
-        ("flow", "Turn noise into data", README, "Turn noise into data"),
-        ("motion", "Orbits and throws", README, "Write the energy, get the motion"),
-        ("elements", "Finite elements", README, "Finite elements without the assembly"),
-        ("mandelbrot", "Mandelbrot", README, "Write it for one point"),
-        ("sweep", "Eight learning rates", README, "Try eight learning rates at once"),
+    "Worked examples": [
+        ("train", "Train a network", README, "Training a spiral classifier"),
+        ("flow", "Flow matching on two spirals", README, "Flow matching on two spirals"),
+        ("motion", "Orbits and throws", README, "Forces from potential energy"),
+        ("elements", "Finite elements", README, "Elastic forces on a triangular mesh"),
+        ("mandelbrot", "Mandelbrot", README, "The Mandelbrot set"),
+        ("sweep", "Eight learning rates", README, "A sweep over learning rates"),
     ],
-    "Familiar code, shorter": [
-        ("attention", "Attention", README, "Attention without the reshaping"),
-        ("norms", "Four norms", README, "Four norms, one function"),
-        ("per-example", "Per-example gradients", README, "A gradient for every example"),
-        ("graphs", "Graphs", README, "Graphs without a graph library"),
-        ("convolution", "Convolutions", README, "Write the definition, get the fast version"),
-        ("paths", "Shortest paths", README, "Shortest paths, which `einsum` can't do"),
-        ("small", "LoRA, RoPE, CLIP, MAML", README, "Small ideas stay small"),
+    "Tensor operations": [
+        ("attention", "Attention", README, "Attention over time and space"),
+        ("norms", "Four norms", README, "Normalization over groups of axes"),
+        ("per-example", "Per-example gradients", README, "Per-example gradients"),
+        ("graphs", "Graphs", README, "Aggregation along graph edges"),
+        ("convolution", "Convolutions", README, "Convolution as a sum over offsets"),
+        ("paths", "Shortest paths", README, "Shortest paths by repeated squaring"),
+        ("small", "LoRA, RoPE, CLIP, MAML", README, "LoRA, rotary embeddings, CLIP and MAML"),
     ],
     "How it works": [
-        ("concerns", "Four separate concerns", README, "Math, logging, scheduling and quantization are separate concerns"),
-        ("mistakes", "Mistakes", README, "Mistakes show up before you run"),
-        ("speed", "Speed", README, "Is it fast?"),
+        ("concerns", "Execution plans", README, "Logging, memory and precision"),
+        ("mistakes", "Shape checking", README, "Shape checking and assertions"),
+        ("speed", "Benchmarks", README, "CPU and GPU benchmarks"),
     ],
     "Reference": [
         ("language", "The language", GRAMMAR, None),
@@ -63,7 +64,8 @@ MENU = {
         ("examples/index", "All examples", None, None),
     ],
 }
-HOME = ["The bug you've already written", "Where to next"]  # sections of the README on the first page
+HOME = ["Named dimensions", "Matching examples and forming pairs", "Axis names and lengths",
+        "Programs and execution plans", "Further reading"]
 EXAMPLES = {
     "Language and sequences": dict(gpt2="GPT-2", moe="Mixture of experts", attention="Four kinds of attention", csa="Compressed sparse attention", sequences="Padded sequences"),
     "Images and volumes": dict(unet="U-Net", unetr="UNETR", vit3d="3D vision transformer", patches="Sliding windows", components="Connected regions",
@@ -391,28 +393,35 @@ def oneline(text, page, sources):
     return f"<code class=tensy>{re.sub(r'  +', ' ', source.line(row, page)).strip()}</code>".replace(' id="', ' data-id="')
 
 ## A film and all programs in the README's section about it.
-def showcase(address, picture, page, parts, sources, titles, before=""):
+def showcase(address, picture, page, parts, sources, titles):
     section = next(e[3] for group in MENU.values() for e in group if e[0] == address)
     code = "".join(f"<pre class=tensy><code>{sources[README].paint(t.map[0] + 1, t.map[1] - 1, page)}</code></pre>" for t in parts[section] if t.type == "fence" and t.info == "tensy")
     image = f'<a href="{address}.html"><img src="pictures/{picture}.svg" alt="{escape(titles[address])}"></a>'
-    return columns(before, image, code.replace(' id="', ' data-id="'))
+    return columns("", image, code.replace(' id="', ' data-id="'))
 
 def home(page, parts, sources, titles):
     intro = parts[""][3:]  # without the title
     headline = plain(intro[1]).strip()
-    page.title = "Tensy"
-    lede = render(intro[3:], page, sources).replace('To skip ahead and run\nsomething, <a href="try.html">try it</a>.', "")  # there is a button
-    lede += "<p class=go><a class=main href=try.html>Try it</a><a href=tour.html>Take the tour</a></p>"
-    first = showcase("train", "spiral", page, parts, sources, titles, lede)
+    lede = render(intro[3:], page, sources)
+    lede += "<p class=go><a class=main href=try.html>Install and run</a><a href=tour.html>Language tour</a></p>"
+    spiral = ('<a href="train.html"><img src="pictures/spiral.svg" alt="A classifier learns to separate two spirals"></a>'
+              '<p><a href="train.html">Training a spiral classifier</a> · 1,000 optimizer steps</p>')
+    first = columns(lede, spiral)
     films = "".join(f'<h3><a href="{a}.html">{escape(titles[a])}</a></h3>{showcase(a, picture, page, parts, sources, titles)}' for a, picture in GALLERY.items())
     lines = "".join(f'<li><a href="{a}.html">{escape(titles[a])}</a>{oneline(text, page, sources)}</li>' for a, text in LINES.items())
-    bug, after = (render(parts[h], page, sources).replace("<h1", "<h2").replace("</h1", "</h2") for h in HOME)
+
+    def section(title):
+        content = render(parts[title], page, sources).replace("<h1", "<h2").replace("</h1", "</h2")
+        return f"<section class=principle>{content}</section>"
+
+    principles = "".join(section(h) for h in HOME[:-1])
     page.body = (
         f"<section class=hero><h1>{escape(headline)}</h1>{first}</section>"
-        f"<section class=bug>{bug}</section>"
-        f"<section class=films><h2>Watch it run</h2>{films}</section>"
-        f"<section><h2>Familiar code, shorter</h2><p>Hover over any name to see its type. A function's name leads to its definition.</p><ul class=lines>{lines}</ul></section>"
-        f"<section class=after>{after}</section>")
+        f"{principles}"
+        f"<section><h2>Tensor operations</h2><p>Hover over a name to inspect its type. Follow a function name to its definition.</p><ul class=lines>{lines}</ul></section>"
+        f"<section class=films><h2>Worked examples</h2><p>Each program returns a sequence of tensors. The terminal displays successive slices as frames.</p>{films}</section>"
+        f"{section(HOME[-1])}")
+    page.title = "Tensy"
 
 def sidebar(page):
     out = ""
@@ -440,7 +449,7 @@ def write(page, order):
     up, first = page.up, page.address == "index"
     body = page.body if first else f"<aside id=ui-menu><nav aria-label=Pages>{sidebar(page)}</nav></aside><article>{page.body}{around}</article>"
     title = "Tensy, a language for tensor math with named axes" if first else f"{page.title} · Tensy"
-    top = "".join(f'<a href="{up}{a}.html">{n}</a>' for a, n in (("try", "Try it"), ("tour", "Tour"), ("examples/index", "Examples"), ("language", "Language"), ("speed", "Speed")))
+    top = "".join(f'<a href="{up}{a}.html">{n}</a>' for a, n in (("try", "Try it"), ("tour", "Tour"), ("examples/index", "Examples"), ("language", "Language"), ("speed", "Benchmarks")))
     text = (TEMPLATE.replace("{title}", escape(title)).replace("{top}", top).replace("{github}", GITHUB).replace("{site}", SITE).replace("{up}", up)
             .replace("{kind}", "home" if first else "inner").replace("{tips}", json.dumps(page.tips, ensure_ascii=False).replace("</", "<\\/")).replace("{body}", body))
     (OUT / f"{page.address}.html").write_text(text)
@@ -453,9 +462,8 @@ def index():
         prose = re.sub(r"<pre.*?</pre>|<img[^>]*>", " ", p.body, flags=re.S)
         parts = re.split(r'<h[23] id="?([^">]*)"?>(.*?)</h[23]>', prose, flags=re.S)
         clean = lambda text: " ".join(unescape(re.sub(r"<[^>]*>", "", re.sub(r"(?=</(p|li|td|th)>)", " ", text))).split())
-        if p.address != "index":
-            out.append([p.title, "", address, clean(parts[0])])
-            out += [[clean(h), p.title, f"{address}#{s}", clean(t)] for s, h, t in zip(parts[1::3], parts[2::3], parts[3::3])]
+        out.append([p.title, "", address, clean(parts[0])])
+        out += [[clean(h), p.title, f"{address}#{s}", clean(t)] for s, h, t in zip(parts[1::3], parts[2::3], parts[3::3])]
         if p.address.startswith("examples/"):  # documents repeat some of these functions
             out += p.finds
     return out
@@ -469,7 +477,7 @@ def main():
     assert not missing, f"list these examples in EXAMPLES, or remove them: {missing}"
 
     editor = Editor()
-    parsed = {name: markdown.parse((ROOT / name).read_text()) for name in (README, TOUR, GRAMMAR, PLAN, EDITOR)}
+    parsed = {name: markdown.parse((ROOT / name).read_text()) for name in (README, TOUR, GRAMMAR, PLAN, EDITOR, "vscode/README.md")}
     parts = split(parsed[README])
     shown = [e[3] for group in MENU.values() for e in group if e[2] == README]
     assert sorted(shown + HOME) == sorted(k for k in parts if k), f"list these sections of the README in MENU, or remove them: {set(shown + HOME) ^ set(parts)}"
@@ -482,7 +490,7 @@ def main():
         order.append(Page(address, name, source, *(lines[section] if section else ())))
         if section:
             sections[address] = [slug(plain(t)) for i, t in enumerate(parts[section]) if i and parts[section][i - 1].type == "heading_open"]
-    first = Page("index", "Home", README, *lines[HOME[0]])
+    first = Page("index", "Home", README, 0, lines[HOME[-2]][1])
     sections["index"] = [slug(h) for h in HOME]
     pages.extend([first, *order, *(Page(f"examples/{n}", t, f"examples/{n}.tensy") for n, t in TITLES.items() if n != "stdlib")])
     sources = {name: Source(editor, name) for name in dict.fromkeys(p.source for p in pages if p.source)}
