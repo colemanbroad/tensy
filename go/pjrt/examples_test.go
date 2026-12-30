@@ -255,6 +255,8 @@ var examples = []example{
 	{files: "emevals", fn: "main"},
 	{files: "emevals", fn: "traced", grad: "place", dims: "v=8 e=7 k=3 t=3 s=4", given: map[string][]float64{"neuron": {1, 1, 1, 1, 2, 2, 2, 2}, "seg": {1, 1, 1, 2, 3, 3, 0, 3}, "a": {0, 1, 2, 4, 5, 6, 4}},
 		extra: "traced(place[v k], neuron : [v]&t, seg : [v]&s, a : [e]&v) = emevals.erl(emevals.overlap(neuron, seg, for v < neuron.v: 1, 3, 4), neuron, seg, place, a, a + 1, 0).nerl\n"},
+	{files: "stardist emevals muon spiral", fn: "star_loss", grad: "shift",
+		extra: "star_loss(shift)\n    image, label = for b < 2: stardist.nuclei(b, 32)\n    stardist.loss(stardist.start(2, 32) + shift, image, for b: stardist.goal(label))\n"},
 	{files: "patches", fn: "correlate_loss", grad: "kern", dims: "h=5 w=6 u=3 v=3"},
 	{files: "patches", fn: "pooled", grad: "x", dims: "h=5 w=6 kern.u=3 kern.v=2 wide.u=3 wide.v=5",
 		extra: "pooled(x[h w], kern[u v], wide[u v]) = (sum{h w} (patches.local_max2d(x, 3, 3)^2 + patches.bandpass(x, kern, wide)^2)) + sum{h w} patches.strided2d(x, kern, 2)^2\n"},
@@ -375,6 +377,23 @@ func TestSparseAttention(t *testing.T) {
 		}
 		if after := run(t, sparse, later)[0]; !near(got[:4*n], after[:4*n]) || near(got[4*n:], after[4*n:]) {
 			t.Errorf("tokens from %d on change the outputs before them, or not their own", n)
+		}
+	}
+}
+
+// The right distances give back the nuclei that they come from.
+func TestStars(t *testing.T) {
+	files := load(t, "stardist emevals muon spiral", `
+again(seed : int)
+    image, label = stardist.nuclei(seed, 64)
+    goal = stardist.goal(label)
+    found = stardist.objects(stardist.Star(sure = 20 * goal.sure - 10, dist = goal.dist), 1024)
+    stardist.precision(label, found, 1024), mean{h w} ((found > 0) == (label > 0))
+`)
+	p := compiled(t, files, "again", compile.Options{Float: "f32"})
+	for seed := range 5 {
+		if got := run(t, p, map[string][]float64{"seed": {float64(seed)}}); got[0][0] != 1 || got[1][0] < 0.97 {
+			t.Errorf("image %d: precision %v, and %v of the pixels are right", seed, got[0], got[1])
 		}
 	}
 }

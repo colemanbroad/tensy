@@ -48,6 +48,11 @@ meshes:
     {{python}} bench.poisson
     {{python}} bench.elasticity
 
+# Compare StarDist with SciPy, PyTorch and Shapely
+[group('test')]
+stardist:
+    uv run --python 3.12 --with jax --with scipy --with torch --with shapely python -B -m bench.stardist
+
 # ---- Compiler & tools ----
 
 # Put the tensy command in Go's bin folder, and build the library for PyTorch so that both have the same compiler

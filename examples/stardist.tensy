@@ -1,0 +1,215 @@
+# StarDist (Schmidt et al., arXiv 1806.03535) finds cell nuclei as star-shaped polygons, even
+# where they touch. For each pixel, a U-Net tells how central it is in its nucleus and how far
+# away the edge is along 32 rays. The surest pixels become objects and remove others that overlap.
+# `tensy run stardist.tensy` trains it on made-up nuclei and shows what it finds.
+
+index
+    b     : Batch     # image
+    h w   : Position  # row and column
+    c     : Channel   # feature
+    v u   : Offset    # row and column in a kernel
+    ray               # direction in which a pixel looks for the edge
+    t                 # step along a ray
+    i j               # candidate for an object, the surest first
+    k                 # nucleus
+    luck              # property of a nucleus that is left to chance
+    frame             # picture of the film
+    rgb               # red, green and blue
+
+# What the network says about a pixel, and what it should say.
+type Star
+    sure : float       # 1 in the middle of a nucleus, 0 outside
+    dist : [ray]float  # pixels to the edge
+
+# ---- network ----
+
+# Two convolutions.
+type Convs
+    wa : [v u c c']float
+    ba : [c']float
+    wb : [v u c' c"]float
+    bb : [c"]float
+
+type Weights
+    d1 d2 d3 mid u3 u2 u1 : Convs
+    wf                    : [v u c c']float
+    bf                    : [c']float
+    ws                    : [c]float
+    bs                    : float
+    wd                    : [c ray]float
+    bd                    : [ray]float
+
+conv2d(x[h w c ...], k[v u c c']) → [h w c' ...]
+    top  = k.v // 2
+    left = k.u // 2
+    win  = for h < x.h, w < x.w, v < k.v, u < k.u:
+        x[h=h + v - top w=w + u - left] if 0 ≤ h + v - top < x.h and 0 ≤ w + u - left < x.w else 0
+    win *{v u c} k
+
+convs(x[h w c], k : Convs) → [h w c]
+    y = relu(conv2d(x, k.wa) + k.ba)
+    relu(conv2d{h w c' v u c"}(y, k.wb) + k.bb){c" → c}
+
+# Doubles the resolution and adds the details from before the pooling.
+up(x[h w c], skip[h w c], k : Convs) → [h w c]
+    fine = for h < 2 * x.h, w < 2 * x.w: x[h=h // 2 w=w // 2]
+    convs([c: fine, skip], k)
+
+# `sure` still needs a sigmoid.
+net(image[h w], p : Weights) → [h w]Star
+    x1 = convs(for h w: [c: image], p.d1)
+    x2 = convs(maxpool2d(x1), p.d2)
+    x3 = convs(maxpool2d(x2), p.d3)
+    y3 = up(convs(maxpool2d(x3), p.mid), x3, p.u3)
+    y2 = up(y3, x2, p.u2)
+    y1 = up(y2, x1, p.u1)
+    f  = relu(conv2d(y1, p.wf) + p.bf){c' → c}
+    Star(sure = f *c p.ws + p.bs, dist = f *c p.wd + p.bd)
+
+# ---- targets ----
+
+# Distance to the nearest pixel with another label, as a share of the largest one in the nucleus.
+# Searching the columns first and then the rows finds it exactly.
+central(label : [h w]int, most : int) → [h w]
+    far  = label.h^2 + label.w^2
+    down = min{h'} for h w h': (h - h')^2 if label{h → h'} ≠ label else far
+    edge = min{w'} for h w w': (w - w')^2 + (down{w → w'} if label{w → w'} == label else 0)
+    top  = max{h w} for k < most, h w: edge if label == k + 1 else 1
+    sqrt(edge / top[k=label - 1]) if label > 0 else 0
+
+# Direction of each ray, down and to the right.
+rays(n : int)
+    a = for ray < n: 2 * pi * ray / n
+    sin(a), cos(a)
+
+# Walks along each ray, pixel by pixel, until the label changes. Half a pixel puts the edge
+# between the last one inside and the first one outside.
+distances(label : [h w]int, n : int, reach : int) → [h w ray]
+    down, right = rays(n)
+    half        = 0.5 / (abs(down) if abs(down) > abs(right) else abs(right))
+    steps, inside = fold t < reach with steps = 0, inside = for h w, ray < n: label > 0:
+        row  = for h < label.h, ray: round(h + (t + 1) * down)
+        col  = for w < label.w, ray: round(w + (t + 1) * right)
+        same = for h w ray: 0 ≤ row < label.h and 0 ≤ col < label.w and label[h=row w=col] == label
+        next = inside and same
+        steps + next, next
+    for h w ray: steps + half if label > 0 else 0
+
+# Distances count more in the middle of a nucleus. Outside, they should be small.
+loss(p : Weights, image[b h w], goal : [b h w]Star)
+    out   = for b: net(image, p)
+    cross = mean{b h w} (log(1 + exp(out.sure)) - goal.sure * out.sure)
+    miss  = mean{ray} abs(out.dist - goal.dist)
+    miss' = (sum{b h w} goal.sure * miss) / sum{b h w} goal.sure
+    small = mean{b h w} (1 - goal.sure) * mean{ray} abs(out.dist)
+    cross + 0.2 * (miss' + 1e-4 * small)
+
+# ---- objects ----
+
+# Pixels inside the star around row y and column x. The corners of two neighboring rays form a
+# triangle with the middle. A pixel is in it if it lies past the first ray, before the second,
+# and not beyond the edge between the corners. A little more room closes gaps from rounding.
+cover(y[i], x[i], dist[i ray], high : int, wide : int) → [i h w]bool
+    down, right = rays(dist.ray)
+    past        = for i, h < high, w < wide, ray: right * (h - y) - down * (w - x)
+    past'       = [ray: past{ray[1:]}, past{ray[:1]}]
+    dist'       = [ray: dist{ray[1:]}, dist{ray[:1]}]
+    edge        = dist * dist' * sin(2 * pi / dist.ray)
+    any{ray} (past > -0.001 and past' < 0.001 and past * dist - past' * dist' ≤ edge)
+
+# The surest star removes others if they share more than 40% of the smaller one. Then the next
+# one that is left does, and so on. `most` limits how many pixels can propose a star. In the
+# result, each object has a number and the background is 0.
+objects(out : [h w]Star, most : int) → [h w]int
+    sure  = sigmoid(out.sure){(h w) → i}
+    best  = smallest(-sure, most){i' → i}
+    dist  = out.dist{(h w) → i}[i=best]
+    mask  = cover(best // out.w, best % out.w, dist if dist > 1e-3 else 1e-3, out.h, out.w)
+    both  = mask *{h w} mask{i → j}
+    size  = sum{h w} mask
+    small = for i j: size if size < size{i → j} else size{i → j}
+    keep  = fold j < most with keep = sure[i=best] > 0.5:
+        for i: keep and not (keep[i=j] and i > j and both > 0.4 * small)
+    first = min{i} for h w i: i if mask and keep else most
+    first + 1 if first < most else 0
+
+# ---- made-up nuclei ----
+
+# A picture of up to 16 nuclei that often touch, and which one each pixel shows, or 0.
+nuclei(seed : int, size : int)
+    r     = for k < 16, luck < 7: uniform(112 * seed + 7 * k + luck)
+    row   = for k: (k // 4 + 0.2 + 0.6 * r[luck=0]) * size / 4
+    col   = for k: (k % 4 + 0.2 + 0.6 * r[luck=1]) * size / 4
+    a     = pi * r[luck=2]
+    down  = for h < size, k: h - row
+    right = for w < size, k: w - col
+    long  = for h w k: (down * cos(a) + right * sin(a)) / (6 + 4 * r[luck=3])
+    wide  = for h w k: (right * cos(a) - down * sin(a)) / (5 + 3 * r[luck=4])
+    # From 0 in the middle to 1 at the edge. Some nuclei are missing.
+    far   = for h w k: long^2 + wide^2 if r[luck=5] > 0.2 else inf
+    near  = min{k} far
+    who   = argmin{k} far
+    label = who + 1 if near < 1 else 0
+    light = (0.4 + 0.5 * r[luck=6])[k=who] * (1 - 0.6 * near) if near < 1 else 0.05
+    noise = for h < size, w < size: uniform(10^9 + size * (size * seed + h) + w) - 0.5
+    light + 0.3 * noise, label
+
+# What the network should say about up to 16 nuclei that are at most 24 pixels long.
+goal(label : [h w]int) → [h w]Star = Star(sure = central(label, 16), dist = distances(label, 32, 24))
+
+# ---- training ----
+
+# Random weights, small enough to keep the size of the numbers from layer to layer (Glorot).
+glorot(seed : int, a : int, b : int) → [v u c c']
+    for v < 3, u < 3, c < a, c' < b: sqrt(6 / (9 * (a + b))) * (2 * uniform(10^6 * seed + 9 * (a * c' + c) + 3 * v + u) - 1)
+
+begin(seed : int, a : int, b : int, d : int) → Convs
+    Convs(wa = glorot(seed, a, b), ba = for c' < b: 0.0, wb = glorot{→ v u c' c"}(seed + 1, b, d), bb = for c" < d: 0.0)
+
+# Weights to start from. n is the number of features at full resolution, 32 in the paper.
+start(n : int, rays : int) → Weights
+    Weights(
+        d1  = begin(100, 1, n, n),
+        d2  = begin(102, n, 2 * n, 2 * n),
+        d3  = begin(104, 2 * n, 4 * n, 4 * n),
+        mid = begin(106, 4 * n, 8 * n, 4 * n),
+        u3  = begin(108, 8 * n, 4 * n, 2 * n),
+        u2  = begin(110, 4 * n, 2 * n, n),
+        u1  = begin(112, 2 * n, n, n),
+        wf  = glorot(114, n, 4 * n),
+        bf  = for c' < 4 * n: 0.0,
+        ws  = for c < 4 * n: 0.0,
+        bs  = 0.0,
+        wd  = for c < 4 * n, ray < rays: 0.0,
+        bd  = for ray < rays: 0.0
+    )
+
+# The weights after every 20th step. Each step sees new images.
+train(p : Weights) → [frame]Weights
+    trained, m, v = scan frame < 40 with p = p, m = 0, v = 0:
+        fold t < 20 with p = p, m = m, v = v:
+            step         = 20 * frame + t
+            image, label = for b < 4: nuclei(4 * step + b, 64)
+            g            = grad{p}(loss)(p, image, for b: goal(label))
+            a, m', v'    = muon.adam(g, m, v)
+            p - 0.002 * (1 - step / 800) * a, m', v'
+    trained
+
+# The share of matches among all objects, true or found (AP50), from their F-score.
+precision(truth : [h w]int, found : [h w]int, most : int)
+    f = emevals.pq(emevals.overlap(truth, found, for h < truth.h, w < truth.w: 1, 17, most + 1)).rq
+    f / (2 - f)
+
+# The image with a line around each object.
+outlined(image[h w], label : [h w]int) → [h w rgb]
+    edge = for h < label.h, w < label.w: label ≠ label[h=h + 1] or label ≠ label[w=w + 1]
+    for h w rgb: [rgb: 1, 0.6, 0] if edge else image
+
+main()
+    nets         = train(start(16, 32))
+    image, label = for b < 16: nuclei(5000 + b, 64)
+    out          = for b: net(image, nets[frame=39])
+    ap           = mean{b} for b: precision(label, objects(out, 1024), 1024)
+    film         = for frame:
+        outlined(image[b=0], objects(net(image[b=0], nets), 1024))
+    ap, film
