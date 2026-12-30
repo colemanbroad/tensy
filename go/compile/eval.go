@@ -133,8 +133,10 @@ func (s *scope) spread(at syntax.Pos, vs ...*Val) {
 
 // ---- expressions ----
 
-func (s *scope) eval(e syntax.Expr) *Val {
-	v := s.value(e)
+func (s *scope) eval(e syntax.Expr) *Val { return s.note(e, s.value(e)) }
+
+// note keeps the type of an expression for the editor.
+func (s *scope) note(e syntax.Expr, v *Val) *Val {
 	if s.report != nil && len(s.calls) <= 1 {
 		s.report.Exprs[e] = v.in(e.At().File)
 	}
@@ -270,7 +272,10 @@ func (s *scope) without(over []string) *scope {
 // field reads w.k, or the length x.i of an index.
 func (s *scope) field(e *syntax.Field) *Val {
 	over := s.expand([]string{e.Name})
-	v := s.without(over).eval(e.X)
+	v := s.entire(e.X)
+	if v == nil || slices.Contains(v.Keys, e.Name) || !subset(over, v.outer()) || twice(v, over) {
+		v = s.without(over).eval(e.X)
+	}
 	i, long := slices.Index(v.Keys, e.Name), subset(over, v.outer())
 	switch {
 	case v.Node == nil && v.Rec == nil:
@@ -299,21 +304,54 @@ func (s *scope) field(e *syntax.Field) *Val {
 	return s.select_(e.Pos, s.reveal(e.Pos, v.Items[i]))
 }
 
+// entire is a variable or a field of one, with every index that it has, or nil for other expressions. A length is
+// the same at all coordinates, so `for p: x.q` does not read x along p.
+func (s *scope) entire(e syntax.Expr) *Val {
+	switch e := e.(type) {
+	case *syntax.Name:
+		if v := s.vars[e.ID]; v != nil {
+			return s.note(e, s.settled(v))
+		}
+	case *syntax.Field:
+		if v := s.entire(e.X); v != nil {
+			if i := slices.Index(v.Keys, e.Name); i >= 0 {
+				return s.note(e, unveil(v.Items[i]))
+			}
+		}
+	}
+	return nil
+}
+
 // reveal makes the indices of a field visible.
 func (s *scope) reveal(at syntax.Pos, v *Val) *Val {
+	v = unveil(v)
+	for _, a := range v.outer() {
+		if twice(v, []string{a}) {
+			s.fail(at, "this field has its own index '%s' and so does the record around it", plain(a))
+		}
+	}
+	return v
+}
+
+func unveil(v *Val) *Val {
 	return v.each(func(x *Val) *Val {
 		out := *x
 		out.Axes = make([]string, len(x.Axes))
 		for i, a := range x.Axes {
 			out.Axes[i] = strings.TrimPrefix(a, ".")
 		}
-		for i, a := range out.Axes {
-			if slices.Contains(out.Axes[:i], a) {
-				s.fail(at, "this field has its own index '%s' and so does the record around it", plain(a))
-			}
-		}
 		out.Index.name = strings.TrimPrefix(x.Index.name, ".")
 		return &out
+	})
+}
+
+// twice tells whether a tensor has one of these indices two times: from a record and from its field.
+func twice(v *Val, over []string) bool {
+	return slices.ContainsFunc(v.leaves(), func(x *Val) bool {
+		return slices.ContainsFunc(over, func(a string) bool {
+			i := slices.Index(x.Axes, a)
+			return i >= 0 && slices.Contains(x.Axes[i+1:], a)
+		})
 	})
 }
 
