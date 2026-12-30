@@ -18,6 +18,24 @@ func near(a, b []float64) bool {
 	return slices.EqualFunc(a, b, func(x, y float64) bool { return x == y || math.Abs(x-y) <= 1e-12*math.Max(1, math.Abs(y)) })
 }
 
+// Counting pairs of conditions gives integers, though a matrix product of floats does the work.
+func TestPairsOfConditions(t *testing.T) {
+	files := load(t, "", "pairs(a : [i p]bool, b : [j p]bool) = a *p b\n")
+	p := compiled(t, files, "pairs", compile.Options{Float: "f32", Dims: map[string]int64{"i": 2, "j": 2, "p": 3}})
+	if got, want := run(t, p, map[string][]float64{"a": {1, 1, 0, 1, 1, 1}, "b": {0, 1, 1, 1, 1, 1}})[0], []float64{1, 2, 2, 3}; !near(got, want) || p.Outputs[0].DType != "i64" {
+		t.Errorf("gives %v as %s, want %v", got, p.Outputs[0].DType, want)
+	}
+	for n, fast := range map[int64]bool{1 << 24: true, 1<<24 + 1: false} {
+		m, err := compile.Compile(files, "pairs", compile.Options{Float: "f32", Dims: map[string]int64{"i": 2, "j": 2, "p": n}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dot := regexp.MustCompile(`dot_general.*`).FindString(m.MLIR); strings.Contains(dot, "xf32>") != fast {
+			t.Errorf("with %d entries: %s", n, dot)
+		}
+	}
+}
+
 // Expressions over x = [1 2 3 0], with answers worked out by hand.
 func TestExpressions(t *testing.T) {
 	inf := math.Inf(1)

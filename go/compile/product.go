@@ -278,6 +278,15 @@ func (s *scope) dot(at syntax.Pos, a, b *Val, over []string, dt string) *Val {
 			}
 		}
 	}
+	most := int64(1)
+	for _, i := range overA {
+		most *= a.Node.Dims[i]
+	}
+	if a.Node.DT == "i1" && b.Node.DT == "i1" && dt == "i64" && most <= 1<<24 {
+		// XLA is slow at integer matrix products, and f32 counts up to here exactly.
+		n := s.g.Dot(s.g.Convert(a.Node, "f32"), s.g.Convert(b.Node, "f32"), batchA, batchB, overA, overB, "f32", "")
+		return &Val{Node: s.g.Convert(n, dt), Axes: axes}
+	}
 	x, y := s.g.Convert(a.Node, dt), s.g.Convert(b.Node, dt)
 	if dt != "i64" {
 		// StableHLO adds up products of bf16 in f32. Other mixtures widen first.
