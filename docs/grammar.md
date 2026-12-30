@@ -139,6 +139,8 @@ To use the position `i` in it, add a `for`, as in `sum{i} for i: i * x`.
 The indices of a function's result come from its body. A declared result such
 as `→ [m]` must list exactly those, and sets their order for the caller.
 Without one, they follow the order in which the function first names them.
+This order describes the result at the function boundary. It does not
+specify how the tensor is laid out in memory.
 
 ## Listing entries
 
@@ -157,8 +159,9 @@ edge_score(patch[h w]) = patch *{h w} [h w:
 ]
 ```
 
-The number of items is the length. The last example multiplies by a list of 3 rows, so
-it accepts only a `patch` with 3 rows and 3 columns.
+The number of items sets the length of each axis. In `edge_score` the kernel
+has length 3 along both `h` and `w`, so the contraction requires
+`patch.h == 3` and `patch.w == 3`.
 
 An item can be any expression, including a tensor or a record. If it has the index `d`
 already, all its entries along `d` join the list. So brackets stack tensors, put them end to
@@ -183,7 +186,7 @@ To take a tensor apart, select its entries, as in `x, y = p[d=0], p[d=1]`.
 | --- | --- |
 | `x[i=0]` | one entry along `i`, so `i` is gone |
 | `x[i=pick]` | an entry for each value of `pick`, with the indices of `pick` |
-| `x[h=row w=col]` | both at once, one entry per pair of positions |
+| `x[h=a w=b]` | both at once, one entry per pair of positions |
 | `x{i → j}` | the same tensor with `i` called `j` |
 | `x{(h w) → e}` | `h` and `w` joined into one index, with `w` moving fastest |
 | `x{e → (h w<4)}` | the reverse. All but one of the new indices need a length |

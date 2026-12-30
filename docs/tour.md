@@ -25,9 +25,10 @@ distances(x[i d])
         3
 ```
 
-The literal `[i d: …]` gives the rows the name `i` and the columns
-the name `d`. Here `x.i` is 3 and `x.d` is 2. The expression `x{i → j}`
-gives the same points a second role, the columns of the distance table.
+In `[i d: …]`, `i` identifies a point and `d` identifies a coordinate.
+Here `x.i` is 3 and `x.d` is 2. Renaming `i` to `j` in `y = x{i → j}`
+lets us choose the two points independently while matching their
+coordinates along `d`.
 
 | Expression | Axes | Meaning |
 | --- | --- | --- |
@@ -36,7 +37,7 @@ gives the same points a second role, the columns of the distance table.
 | `for i j: (x - y)^2` | `[i j d]` | Squared differences for each pair and coordinate |
 | `for i j: sum{d} (x - y)^2` | `[i j]` | Squared Euclidean distances |
 
-At row B, column C, the difference is `(3, 0) - (0, 4) = (3, -4)`.
+For the pair B and C, the difference is `(3, 0) - (0, 4) = (3, -4)`.
 The sum of squares is 25, so the distance is 5. The shared axis `d`
 ensures we subtract horizontal coordinates from horizontal coordinates
 and vertical coordinates from vertical coordinates.
@@ -101,9 +102,9 @@ the batch and the heads. The parentheses in `(s)` let a caller fill in several
 indices at once. `attn{d (h' w') d}` attends over all pixels of an image.
 
 In [GPT-2](../examples/gpt2.tensy), the rename `{pos → pos'}` plays the
-same role as `{i → j}` in the triangle. It gives each token a row and a
-column in the attention matrix. The mask `pos' ≤ pos` restricts each row
-to the current and preceding tokens.
+same role as `{i → j}` in the triangle. Each token can serve as a
+query at `pos` or a key at `pos'`. The mask `pos' ≤ pos` lets a query
+attend to the current and preceding tokens.
 
 ## Gradients
 

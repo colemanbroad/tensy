@@ -3,7 +3,7 @@
 
 index
     b     : Batch     # example in the batch
-    t h w : Position  # time, row and column
+    t h w : Position  # time and spatial coordinates
     c     : Channel   # channel of an image
     g     : Channel   # group of channels
     k     : Channel   # channel in a group, or pair of features
@@ -13,7 +13,7 @@ index
     d     : Channel   # feature or coordinate
     v     : Node      # node
     e     : Edge      # edge from node src to node dst
-    kh kw : Offset    # row and column of a kernel
+    kh kw : Offset    # spatial offsets in a kernel
     i                 # point or town
     o                 # output
     mid               # town on the way
@@ -71,9 +71,9 @@ distances(x[i d])
 
 # A convolution from its definition. It compiles to a single XLA convolution.
 conv2d(x[h w c], kernel[kh kw c c']) → [h' w' c']
-    rows = x.h - kernel.kh + 1
-    cols = x.w - kernel.kw + 1
-    for h' < rows, w' < cols: sum{kh kw c} for kh kw: x[h=h' + kh, w=w' + kw] * kernel
+    height = x.h - kernel.kh + 1
+    width  = x.w - kernel.kw + 1
+    for h' < height, w' < width: sum{kh kw c} for kh kw: x[h=h' + kh w=w' + kw] * kernel
 
 # Shortest distance between all towns. road is 0 from a town to itself and inf where there is no road.
 shortest(road[i j]) → [i j]

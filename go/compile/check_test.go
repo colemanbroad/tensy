@@ -561,19 +561,24 @@ func TestPlans(t *testing.T) {
 	}
 }
 
-// quoted finds the example that a block of the README shows, or "". They share a whole line that starts a definition.
+// quoted finds the example that shares the most top-level definition lines with a block of the README, or "".
 func quoted(block string, examples map[string]string) string {
-	for _, l := range strings.Split(block, "\n") {
-		if l == "" || l == "index" || strings.ContainsAny(l[:1], " #)") {
-			continue
-		}
-		for _, path := range slices.Sorted(maps.Keys(examples)) {
+	best, bestCount := "", 0
+	for _, path := range slices.Sorted(maps.Keys(examples)) {
+		n := 0
+		for _, l := range strings.Split(block, "\n") {
+			if l == "" || l == "index" || strings.ContainsAny(l[:1], " #)") {
+				continue
+			}
 			if strings.Contains("\n"+examples[path], "\n"+l+"\n") {
-				return path
+				n++
 			}
 		}
+		if n > bestCount {
+			best, bestCount = path, n
+		}
 	}
-	return ""
+	return best
 }
 
 // The README shows whole plans.

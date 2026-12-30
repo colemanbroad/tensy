@@ -31,9 +31,18 @@ MENU = {
         ("tour", "A short tour", TOUR, None),
         ("translate", "From PyTorch and JAX", README, "From PyTorch and JAX"),
         ("data", "Your own data", README, "Bring your own data"),
-        ("jax", "Call it from JAX", README, "Call it from JAX"),
+        ("jax", "JAX and PyTorch", README, "Call it from JAX and PyTorch"),
         ("vscode", "VS Code", "vscode/README.md", None),
         ("editor", "Helix and Tree-sitter", EDITOR, None),
+    ],
+    "Tensor operations": [
+        ("norms", "Four norms", README, "Normalization over groups of axes"),
+        ("attention", "Attention", README, "Attention over time and space"),
+        ("per-example", "Per-example gradients", README, "Per-example gradients"),
+        ("graphs", "Graphs", README, "Aggregation along graph edges"),
+        ("convolution", "Convolutions", README, "Convolution as a sum over offsets"),
+        ("paths", "Shortest paths", README, "Shortest paths by repeated squaring"),
+        ("small", "LoRA, RoPE, CLIP, MAML", README, "LoRA, rotary embeddings, CLIP and MAML"),
     ],
     "Worked examples": [
         ("train", "Train a network", README, "Training a spiral classifier"),
@@ -42,15 +51,6 @@ MENU = {
         ("elements", "Finite elements", README, "Elastic forces on a triangular mesh"),
         ("mandelbrot", "Mandelbrot", README, "The Mandelbrot set"),
         ("sweep", "Eight learning rates", README, "A sweep over learning rates"),
-    ],
-    "Tensor operations": [
-        ("attention", "Attention", README, "Attention over time and space"),
-        ("norms", "Four norms", README, "Normalization over groups of axes"),
-        ("per-example", "Per-example gradients", README, "Per-example gradients"),
-        ("graphs", "Graphs", README, "Aggregation along graph edges"),
-        ("convolution", "Convolutions", README, "Convolution as a sum over offsets"),
-        ("paths", "Shortest paths", README, "Shortest paths by repeated squaring"),
-        ("small", "LoRA, RoPE, CLIP, MAML", README, "LoRA, rotary embeddings, CLIP and MAML"),
     ],
     "How it works": [
         ("concerns", "Execution plans", README, "Logging, memory and precision"),
@@ -64,7 +64,8 @@ MENU = {
         ("examples/index", "All examples", None, None),
     ],
 }
-HOME = ["Named dimensions", "Matching examples and forming pairs", "Axis names and lengths",
+HOME = ["Broadcasting by name", "Matching examples and forming pairs",
+        "Products and gradients", "Axis names and lengths",
         "Programs and execution plans", "Further reading"]
 EXAMPLES = {
     "Language and sequences": dict(gpt2="GPT-2", moe="Mixture of experts", attention="Four kinds of attention", csa="Compressed sparse attention", sequences="Padded sequences"),
@@ -77,14 +78,13 @@ EXAMPLES = {
 }
 TITLES = {name: title for group in EXAMPLES.values() for name, title in group.items()} | {"stdlib": "Standard library"}
 FILMS = dict(spiral="spiral", flow="flow", motion="motion", elasticity="beam", mandel="mandel", attention="attention")  # pictures of whole examples
-GALLERY = dict(flow="flow", motion="motion", elements="beam", mandelbrot="mandel")  # films on the first page, below the spirals
+GALLERY = dict(train="spiral", flow="flow", motion="motion", elements="beam", mandelbrot="mandel")  # films on the first page
 # One line of the README for each page of a group
 LINES = {
     "attention": "a    = softmax{t'}(q *d k / sqrt(q.d) if mask else -inf)",
-    "norms": "layer_norm(x[b c h w])    = znorm{(c h w)}(x, 1e-5)",
     "per-example": "g    = for b: grad{w}(sq_err)(w, x, y)",
     "graphs": "total = for v < x.v: sum{e} x[v=src] * (dst == v)",
-    "convolution": "for h' < rows, w' < cols: sum{kh kw c} for kh kw: x[h=h' + kh, w=w' + kw] * kernel",
+    "convolution": "for h' < height, w' < width: sum{kh kw c} for kh kw: x[h=h' + kh w=w' + kw] * kernel",
     "paths": "min{mid} for i j mid: first + rest",
     "small": "attention(x, qkv + down *rank up, out)",
 }
@@ -251,7 +251,9 @@ def quotes(text):
             home = None
         if row == "```tensy":
             starts = [r for r in rows[i + 1:rows.index("```", i + 1)] if r and r != "index" and r[0] not in " #)"]
-            home = next((stem for r in starts for stem, code in examples.items() if f"\n{r}\n" in code), home)
+            best = max(((sum(f"\n{r}\n" in code for r in starts), stem) for stem, code in examples.items()), key=lambda x: x[0], default=(0, None))
+            if best[0] > 0:
+                home = best[1]
         out.append(home)
     return out
 
@@ -402,12 +404,14 @@ def showcase(address, picture, page, parts, sources, titles):
 def home(page, parts, sources, titles):
     intro = parts[""][3:]  # without the title
     headline = plain(intro[1]).strip()
-    lede = render(intro[3:], page, sources)
-    lede += "<p class=go><a class=main href=try.html>Install and run</a><a href=tour.html>Language tour</a></p>"
-    spiral = ('<a href="train.html"><img src="pictures/spiral.svg" alt="A classifier learns to separate two spirals"></a>'
-              '<p><a href="train.html">Training a spiral classifier</a> · 1,000 optimizer steps</p>')
-    first = columns(lede, spiral)
+    table = next(i for i, token in enumerate(intro) if token.type == "table_open")
+    lede = render(intro[3:table], page, sources)
+    example = render(intro[table:], page, sources)
+    links = "<p class=go><a class=main href=try.html>Install and run</a><a href=tour.html>Language tour</a></p>"
+    first = columns(lede, example, links)
     films = "".join(f'<h3><a href="{a}.html">{escape(titles[a])}</a></h3>{showcase(a, picture, page, parts, sources, titles)}' for a, picture in GALLERY.items())
+    norms = "".join(f"<pre class=tensy><code>{sources[README].paint(t.map[0] + 1, t.map[1] - 1, page)}</code></pre>"
+                    for t in parts["Normalization over groups of axes"] if t.type == "fence" and t.info == "tensy").replace(' id="', ' data-id="')
     lines = "".join(f'<li><a href="{a}.html">{escape(titles[a])}</a>{oneline(text, page, sources)}</li>' for a, text in LINES.items())
 
     def section(title):
@@ -418,7 +422,7 @@ def home(page, parts, sources, titles):
     page.body = (
         f"<section class=hero><h1>{escape(headline)}</h1>{first}</section>"
         f"{principles}"
-        f"<section><h2>Tensor operations</h2><p>Hover over a name to inspect its type. Follow a function name to its definition.</p><ul class=lines>{lines}</ul></section>"
+        f"<section><h2>Tensor operations</h2><p>Functions can be parameterized by the axes they reduce over. Here the <a href=\"norms.html\">four standard normalizations</a> differ only in which axes they pass to <code>znorm</code>. Hover over any name to inspect its type.</p>{norms}<ul class=lines>{lines}</ul></section>"
         f"<section class=films><h2>Worked examples</h2><p>Each program returns a sequence of tensors. The terminal displays successive slices as frames.</p>{films}</section>"
         f"{section(HOME[-1])}")
     page.title = "Tensy"
