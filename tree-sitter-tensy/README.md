@@ -45,6 +45,15 @@ They have no grammar for highlighting yet.
 `just install` puts the `tensy` command in Go's bin folder, which has to be
 on the `PATH`. Otherwise write its full path in `command`.
 
+The server can also show how lengths depend on each other after each signature,
+such as `where out.p = x.p // 2`. Helix hides these hints unless you turn them on
+in `~/.config/helix/config.toml`:
+
+```toml
+[editor.lsp]
+display-inlay-hints = true
+```
+
 ## Trying the language server
 
 `tensy lsp` checks sibling `.tensy` files together. Unsaved edits take
