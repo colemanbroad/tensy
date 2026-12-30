@@ -449,6 +449,32 @@ at `x = 0`, where PyTorch and JAX return NaN.
 Files say `float` and leave the format to the compiler or a
 [plan](plan.md#choosing-formats).
 
+## Random numbers
+
+A random number is an ordinary function of a seed, which can be any integer. The
+same seed always gives the same number, on every machine and in any order.
+
+- `rand(seed)` is a number from 0 up to 1, all equally likely.
+- `normal(seed)` has mean 0 and variance 1.
+- `hash(seed, i, j)` makes a new seed from a seed and any number of integers.
+
+```tensy
+noisy(seed : int, x[h w]) → [h w] = for h w: x + normal(hash(seed, h, w))
+
+each(seed : int, x[b h w]) → [b h w] = for b: noisy(hash(seed, b), x)
+```
+
+Each pixel has a number of its own, and so does each image, since `hash(seed, b)` is
+another seed for each `b`. `hash(seed, b, h)` is the same as `hash(hash(seed, b), h)`,
+so a function can make more seeds from the one it gets.
+
+Pass the same seed again to get the same numbers again, for example to compare two
+learning rates on the same noise. Use `hash` instead of adding to a seed or multiplying it:
+`rand(2 * seed)` and `rand(seed + 1)` are the same number when `seed` is 1.
+
+Functions like these are in the [standard library](../examples/stdlib.tensy). Only `hash`
+is special, because it takes any number of arguments.
+
 ## Checking
 
 `tensy check` evaluates functions with several sets of sample lengths.

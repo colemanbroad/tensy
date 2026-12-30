@@ -38,20 +38,15 @@ spirals() → [c n d]
         a = 3 * pi * r + pi * c
         r * [d: cos(a), sin(a)]
 
-# Repeatable numbers between -1 and 1 that look random.
-noise(seed[...])
-    t = sin(12.9898 * seed + 1) * 437.585
-    2 * (t - floor(t)) - 1
-
-# Weights to start from.
-start() → Net
+# Random weights to start from.
+start(seed : int) → Net
     n = 32
     Net(
-        wa = for d < 2, h < n: 3 * noise(d + 2 * h),
-        ba = for h < n: 2 * noise(h + 100),
-        wb = for h < n, h' < n: noise(h + n * h' + 200) / 4,
-        bb = for h' < n: noise(h' + 2000) / 4,
-        wc = for h' < n: noise(h' + 3000) / 4
+        wa = for d < 2, h < n: 1.7 * normal(hash(seed, 0, d, h)),
+        ba = for h < n: normal(hash(seed, 1, h)),
+        wb = for h < n, h' < n: normal(hash(seed, 2, h, h')) / 7,
+        bb = for h' < n: normal(hash(seed, 3, h')) / 7,
+        wc = for h' < n: normal(hash(seed, 4, h')) / 7
     )
 
 # What each network makes of the plane. A spot is orange or blue where the network
@@ -68,7 +63,7 @@ regions(p : [frame]Net, x[c n d]) → [frame row col rgb]
 
 main()
     x        = spirals()
-    nets     = train(start(), x)
+    nets     = train(start(0), x)
     accuracy = mean{c n} for c: (net(x, nets[step=999]) > 0) == (c == 1)
     # The first steps change the most, so they get more of the film.
     map      = regions(for frame < 100: nets[step=frame * frame // 10], x)

@@ -65,9 +65,9 @@ race(p : spiral.Net, x[c n d], rule, lr) → [step]
 
 main()
     lr     = for r < 6: 10^(r / 2 - 2.5)
-    curves = for rule < 3, r: race(spiral.start(), spiral.spirals(), rule, lr)
+    curves = for rule < 3, r: race(spiral.start(0), spiral.spirals(), rule, lr)
     # Steps with a loss above 0.01 for Adam, Muon and NorMuon, one row per learning rate.
     steps     = for r rule: sum{step} (curves > 0.01)
-    adam_loss = curves[rule=0 r=1]
+    adam_loss = curves[rule=0 r=2]
     muon_loss = curves[rule=1 r=4]
     lr, steps, adam_loss, muon_loss

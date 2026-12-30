@@ -74,7 +74,7 @@ main()
     same  = for m < 3, c < 3: 1.0 if m == c else 0
     plain = Pack(kv=for j < 2: j * same, gate=for j < 2: 0 * same, bias=for j < 2, u < 4, c < 3: 0.0)
     p     = SparseW(pack=plain, find=plain, kv=same, q=for h < 1: same, fq=for g < 1: same, fw=for m < 3, g < 1: 1.0, out=for h < 1: same{m c → c m})
-    topic = for t < n: floor(3 * uniform(t // 8 + 11))
+    topic = for t < n: floor(3 * rand(hash(0, t // 8)))
     x     = for t, m < 3: 1.0 if topic == m else 0
     error = max{t m} abs(csa(x, p, 4, 4) - csa_dense(x, p, 4, 4))
 

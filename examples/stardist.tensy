@@ -137,7 +137,7 @@ objects(out : [h w]Star, most : int) → [h w]int
 
 # A picture of up to 16 nuclei that often touch, and which one each pixel shows, or 0.
 nuclei(seed : int, size : int)
-    r     = for k < 16, luck < 7: uniform(112 * seed + 7 * k + luck)
+    r     = for k < 16, luck < 7: rand(hash(seed, 0, k, luck))
     row   = for k: (k // 4 + 0.2 + 0.6 * r[luck=0]) * size / 4
     col   = for k: (k % 4 + 0.2 + 0.6 * r[luck=1]) * size / 4
     a     = pi * r[luck=2]
@@ -151,7 +151,7 @@ nuclei(seed : int, size : int)
     who   = argmin{k} far
     label = who + 1 if near < 1 else 0
     light = (0.4 + 0.5 * r[luck=6])[k=who] * (1 - 0.6 * near) if near < 1 else 0.05
-    noise = for h < size, w < size: uniform(10^9 + size * (size * seed + h) + w) - 0.5
+    noise = for h < size, w < size: rand(hash(seed, 1, h, w)) - 0.5
     light + 0.3 * noise, label
 
 # What the network should say about up to 16 nuclei that are at most 24 pixels long.
@@ -161,22 +161,22 @@ goal(label : [h w]int) → [h w]Star = Star(sure = central(label, 16), dist = di
 
 # Random weights, small enough to keep the size of the numbers from layer to layer (Glorot).
 glorot(seed : int, a : int, b : int) → [v u c c']
-    for v < 3, u < 3, c < a, c' < b: sqrt(6 / (9 * (a + b))) * (2 * uniform(10^6 * seed + 9 * (a * c' + c) + 3 * v + u) - 1)
+    for v < 3, u < 3, c < a, c' < b: sqrt(6 / (9 * (a + b))) * (2 * rand(hash(seed, v, u, c, c')) - 1)
 
 begin(seed : int, a : int, b : int, d : int) → Convs
-    Convs(wa = glorot(seed, a, b), ba = for c' < b: 0.0, wb = glorot{→ v u c' c"}(seed + 1, b, d), bb = for c" < d: 0.0)
+    Convs(wa = glorot(hash(seed, 0), a, b), ba = for c' < b: 0.0, wb = glorot{→ v u c' c"}(hash(seed, 1), b, d), bb = for c" < d: 0.0)
 
 # Weights to start from. n is the number of features at full resolution, 32 in the paper.
-start(n : int, rays : int) → Weights
+start(seed : int, n : int, rays : int) → Weights
     Weights(
-        d1  = begin(100, 1, n, n),
-        d2  = begin(102, n, 2 * n, 2 * n),
-        d3  = begin(104, 2 * n, 4 * n, 4 * n),
-        mid = begin(106, 4 * n, 8 * n, 4 * n),
-        u3  = begin(108, 8 * n, 4 * n, 2 * n),
-        u2  = begin(110, 4 * n, 2 * n, n),
-        u1  = begin(112, 2 * n, n, n),
-        wf  = glorot(114, n, 4 * n),
+        d1  = begin(hash(seed, 0), 1, n, n),
+        d2  = begin(hash(seed, 1), n, 2 * n, 2 * n),
+        d3  = begin(hash(seed, 2), 2 * n, 4 * n, 4 * n),
+        mid = begin(hash(seed, 3), 4 * n, 8 * n, 4 * n),
+        u3  = begin(hash(seed, 4), 8 * n, 4 * n, 2 * n),
+        u2  = begin(hash(seed, 5), 4 * n, 2 * n, n),
+        u1  = begin(hash(seed, 6), 2 * n, n, n),
+        wf  = glorot(hash(seed, 7), n, 4 * n),
         bf  = for c' < 4 * n: 0.0,
         ws  = for c < 4 * n: 0.0,
         bs  = 0.0,
@@ -185,11 +185,11 @@ start(n : int, rays : int) → Weights
     )
 
 # The weights after every 20th step. Each step sees new images.
-train(p : Weights) → [frame]Weights
+train(p : Weights, seed : int) → [frame]Weights
     trained, m, v = scan frame < 40 with p = p, m = 0, v = 0:
         fold t < 20 with p = p, m = m, v = v:
             step         = 20 * frame + t
-            image, label = for b < 4: nuclei(4 * step + b, 64)
+            image, label = for b < 4: nuclei(hash(seed, step, b), 64)
             g            = grad{p}(loss)(p, image, for b: goal(label))
             a, m', v'    = muon.adam(g, m, v)
             p - 0.002 * (1 - step / 800) * a, m', v'
@@ -206,8 +206,8 @@ outlined(image[h w], label : [h w]int) → [h w rgb]
     for h w rgb: [rgb: 1, 0.6, 0] if edge else image
 
 main()
-    nets         = train(start(16, 32))
-    image, label = for b < 16: nuclei(5000 + b, 64)
+    nets         = train(start(0, 16, 32), 1)
+    image, label = for b < 16: nuclei(hash(2, b), 64)
     out          = for b: net(image, nets[frame=39])
     ap           = mean{b} for b: precision(label, objects(out, 1024), 1024)
     film         = for frame:

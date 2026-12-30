@@ -36,6 +36,60 @@ func TestPairsOfConditions(t *testing.T) {
 	}
 }
 
+// Seeds give the numbers of an independent copy in NumPy, evenly and without repeats.
+func TestRandom(t *testing.T) {
+	files := load(t, "", `
+known(a : int, b : int) = [part: hash(a, b) // 2^32, hash(a, b) % 2^32]
+nested(a : int) = max{i j} abs(for i < 9, j < 9: hash(a, i, j, 5) - hash(hash(hash(a, i), j), 5))
+again() = sum{i j} (for i < 2000, j < 2000: 1 if hash(3, i) == hash(3, j) else 0)
+even() = sum{n} for p < 8, q < 8, n < 100000: 1 if floor(8 * rand(n)) == p and floor(8 * rand(n + 1)) == q else 0
+moments()
+    z    = for n < 200000: normal(hash(5, n))
+    next = for n < 200000: normal(hash(5, n + 1))
+    [part: mean{n} z, mean{n} z^2, mean{n} z^4, mean{n} (z * next)]
+`)
+	o := compile.Options{Float: "f32"}
+	p := compiled(t, files, "known", o)
+	for in, want := range map[[2]float64]int64{{3, 4}: 985938860646527576, {-1, 0}: -3175930389838338261, {1 << 62, 1 << 40}: -6854050750454676095} {
+		if got := run(t, p, map[string][]float64{"a": {in[0]}, "b": {in[1]}})[0]; int64(got[0])<<32+int64(got[1]) != want {
+			t.Errorf("hash%v gives %v, want %d", in, got, want)
+		}
+	}
+	if n := strings.Count(p.MLIR, "optimization_barrier"); n != 1 {
+		t.Errorf("hash has %d barriers against computing it again, want 1", n)
+	}
+	if got := run(t, compiled(t, files, "nested", o), map[string][]float64{"a": {7}})[0][0]; got != 0 {
+		t.Errorf("hash of four numbers is not nested: %v", got)
+	}
+	if got := run(t, compiled(t, files, "again", o), nil)[0][0]; got != 2000 {
+		t.Errorf("%v pairs of 2000 seeds are equal", got)
+	}
+	off := 0.0
+	for _, n := range run(t, compiled(t, files, "even", o), nil)[0] {
+		off += (n - 1562.5) * (n - 1562.5) / 1562.5
+	}
+	if off < 30 || off > 110 { // 63 on average, and 11 of standard deviation
+		t.Errorf("chi-square of pairs is %v", off)
+	}
+	for i, want := range []float64{0, 1, 3, 0} {
+		if got := run(t, compiled(t, files, "moments", o), nil)[0][i]; math.Abs(got-want) > 0.05 {
+			t.Errorf("moment %d of normal is %v, want %v", i, got, want)
+		}
+	}
+	// A plan with 16 bits must not turn a number into infinity.
+	low := compile.Options{Float: "f32", Plan: planned(t, "*: storage bf16; compute bf16")}
+	for _, x := range run(t, compiled(t, files, "moments", low), nil)[0] {
+		if math.IsInf(x, 0) || math.IsNaN(x) {
+			t.Errorf("normal in 16 bits gives %v", x)
+		}
+	}
+	// Other functions of this name keep their own number of arguments.
+	own := load(t, "", "hash(a, b, c) = a + b * c\nf(x) = hash(x, x, x)\n")
+	if got := run(t, compiled(t, own, "f", o), map[string][]float64{"x": {3}})[0][0]; got != 12 {
+		t.Errorf("a function called hash gives %v, want 12", got)
+	}
+}
+
 // Expressions over x = [1 2 3 0], with answers worked out by hand.
 func TestExpressions(t *testing.T) {
 	inf := math.Inf(1)

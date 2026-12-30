@@ -43,6 +43,9 @@ func TestRenameEverything(t *testing.T) {
 	}
 	name := func(s *Symbol) {
 		to := fmt.Sprintf("v%d", len(fresh))
+		if s.fixed() {
+			to = s.Name
+		}
 		for _, x := range tab.same(s) {
 			fresh[x] = to + strings.TrimPrefix(x.Name, s.Name)
 		}
@@ -314,12 +317,13 @@ func TestFieldsAndRename(t *testing.T) {
 // Completion must work while the line is unfinished.
 // A folder without a standard library uses the one in the command, which cannot change.
 func TestLibrary(t *testing.T) {
-	text := "f(x[i]) = softmax{i}(x)\n\ng(x[i]) = znorm(x, 1e-5)\n\nmain() = 1\n"
+	text := "f(x[i]) = softmax{i}(x)\n\ng(x[i]) = znorm(x, 1e-5)\n\nmain() = rand(hash(1, 2, 3))\n"
 	c := start(t, map[string]string{"other.tensy": "main() = 2\n"})
 	if got := c.open("a.tensy", text); got != "[]" {
 		t.Error(got)
 	}
 	for _, x := range [][3]string{{"hover", "soft‸max{", "softmax(x[(i) ...])"}, {"definition", "soft‸max{", "null"}, {"rename", "soft‸max{", "the standard library needs the name 'softmax'"},
+		{"rename", "ha‸sh(", "'hash' is part of the language"}, {"hover", "ha‸sh(", "hash(seed : int, part : int) → int"},
 		{"rename", "f(x[‸i", "newText"}, {"rename", "g(x[‸i", "List the indices of its calls, as in f{n}(x)"}} {
 		if got := c.ask(x[0], "a.tensy", text, x[1], object{"newName": "n"}); !strings.Contains(got, x[2]) {
 			t.Errorf("%s at %s gave %s", x[0], x[1], got)

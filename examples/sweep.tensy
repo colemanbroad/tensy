@@ -15,5 +15,5 @@ sweep(p : spiral.Net, x[c n d], lr[r]) → [r] = for r: spiral.loss(descend(p, x
 
 main()
     lr    = for r < 8: 10^(r / 2 - 3)
-    after = sweep(spiral.start(), spiral.spirals(), lr)
+    after = sweep(spiral.start(0), spiral.spirals(), lr)
     lr, after

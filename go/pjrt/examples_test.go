@@ -256,7 +256,7 @@ var examples = []example{
 	{files: "emevals", fn: "traced", grad: "place", dims: "v=8 e=7 k=3 t=3 s=4", given: map[string][]float64{"neuron": {1, 1, 1, 1, 2, 2, 2, 2}, "seg": {1, 1, 1, 2, 3, 3, 0, 3}, "a": {0, 1, 2, 4, 5, 6, 4}},
 		extra: "traced(place[v k], neuron : [v]&t, seg : [v]&s, a : [e]&v) = emevals.erl(emevals.overlap(neuron, seg, for v < neuron.v: 1, 3, 4), neuron, seg, place, a, a + 1, 0).nerl\n"},
 	{files: "stardist emevals muon spiral", fn: "star_loss", grad: "shift",
-		extra: "star_loss(shift)\n    image, label = for b < 2: stardist.nuclei(b, 32)\n    stardist.loss(stardist.start(2, 32) + shift, image, for b: stardist.goal(label))\n"},
+		extra: "star_loss(shift)\n    image, label = for b < 2: stardist.nuclei(b, 32)\n    stardist.loss(stardist.start(3, 2, 32) + shift, image, for b: stardist.goal(label))\n"},
 	{files: "patches", fn: "correlate_loss", grad: "kern", dims: "h=5 w=6 u=3 v=3"},
 	{files: "patches", fn: "pooled", grad: "x", dims: "h=5 w=6 kern.u=3 kern.v=2 wide.u=3 wide.v=5",
 		extra: "pooled(x[h w], kern[u v], wide[u v]) = (sum{h w} (patches.local_max2d(x, 3, 3)^2 + patches.bandpass(x, kern, wide)^2)) + sum{h w} patches.strided2d(x, kern, 2)^2\n"},

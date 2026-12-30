@@ -13,6 +13,14 @@ import (
 )
 
 func (s *scope) call(e *syntax.Call) *Val {
+	f := s.funcs[s.homes.Key(e.Fn)]
+	hash := f != nil && f.ID == "hash" && syntax.IsLibrary(f.File)
+	if hash && len(e.Args) > 2 && len(e.Fields) == 0 { // hash(a, b, c) is hash(hash(a, b), c)
+		first, last := *e, *e
+		first.Args = e.Args[:len(e.Args)-1]
+		last.Args = []syntax.Expr{&first, e.Args[len(e.Args)-1]}
+		return s.call(&last)
+	}
 	args := make([]*Val, len(e.Args))
 	for i, a := range e.Args {
 		in := s
@@ -25,7 +33,6 @@ func (s *scope) call(e *syntax.Call) *Val {
 	if r := s.records[s.homes.Key(e.Fn)]; r != nil {
 		return s.build(e, r, args)
 	}
-	f := s.funcs[s.homes.Key(e.Fn)]
 	if f == nil && builtins[id] == "" {
 		what := map[bool]string{false: "function", true: "type"}[len(e.Fields) > 0]
 		panic(&syntax.Error{Pos: e.Fn.Pos, Msg: fmt.Sprintf("unknown %s '%s'%s", what, id, s.homes.Hint(e.Fn)), Missing: &e.Fn})
@@ -48,7 +55,11 @@ func (s *scope) call(e *syntax.Call) *Val {
 	if e.Grad != "" {
 		return s.select_(e.Pos, s.grad(e, f, args))
 	}
-	return s.select_(e.Pos, s.apply(e, f, args))
+	out := s.apply(e, f, args)
+	if hash {
+		out = out.each(func(x *Val) *Val { return &Val{Node: s.g.Once(x.Node), Axes: x.Axes} })
+	}
+	return s.select_(e.Pos, out)
 }
 
 func (s *scope) build(e *syntax.Call, r *syntax.Record, args []*Val) *Val {

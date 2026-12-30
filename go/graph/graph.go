@@ -153,6 +153,12 @@ func (g *Graph) Stop(x *Node) *Node {
 	return g.intern(&Node{Op: "stop", In: []*Node{x}, Dims: x.Dims, DT: x.DT})
 }
 
+// Once is x, but XLA computes it only once. It takes integer arithmetic for cheap, and would
+// repeat a few random numbers for every pixel of an image that uses them.
+func (g *Graph) Once(x *Node) *Node {
+	return g.intern(&Node{Op: "optimization_barrier", In: []*Node{x}, Dims: x.Dims, DT: x.DT})
+}
+
 // Value returns the number of a constant, seen through broadcasts.
 func (n *Node) Value() (float64, bool) {
 	for n.Op == "broadcast" {

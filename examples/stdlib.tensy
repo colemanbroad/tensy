@@ -129,13 +129,26 @@ ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
 
 # ---- random numbers ----
 
-# Numbers from 0 up to 1 that look random, one for every integer below 10^10.
-# Squares modulo a prime mix them, and 24 bits fit a float exactly.
-uniform(seed)
-    p = 2^31 - 1
-    a = (48271 * seed + 11) % p
-    b = (a * a + seed) % p
-    (b * b + a) % p // 2^7 / 2^24
+# Any integer is a seed, and the same seed always gives the same number.
+# Make new seeds with hash instead of adding or multiplying, so that they never meet.
+
+# A new seed for each part. It takes any number of them, since hash(seed, a, b) is
+# hash(hash(seed, a), b).
+hash(seed : int, part : int) → int = mix(mix(mix(seed + 7046029254386353 * (part + 1)) + 1) + 1)
+
+# Shuffles the 64 bits of an integer. No two integers give the same result.
+mix(x : int) → int
+    y = x * (2 * x + 1)
+    y % 2^32 * 2^32 + y // 2^32
+
+# A number from 0 up to 1, all equally likely.
+rand(seed : int) = (hash(seed, 0) // 2^32 % 2^24) / 2^24
+
+# A number with mean 0 and variance 1, from a random distance and angle (Box and Muller).
+normal(seed : int)
+    bits = hash(seed, 1)
+    far  = sqrt(-2 * log((bits // 2^32 % 2^24 + 1) / 2^24))
+    far * cos(2 * pi * (bits % 2^24) / 2^24)
 
 # ---- images ----
 

@@ -373,6 +373,9 @@ func (f *folder) rename(s *Symbol, to string, source func(string) string) (any, 
 	if s.Kind == "file" {
 		return nil, fmt.Errorf("rename the file %s itself", filepath.Base(s.Def.File))
 	}
+	if s.fixed() {
+		return nil, fmt.Errorf("'%s' is part of the language", s.Name)
+	}
 	letter := s == f.letters[s.Def.File][s.Name]
 	if !identifier.MatchString(to) || slices.Contains(reserved, to) || letter && to != syntax.Letter(to) {
 		return nil, fmt.Errorf("'%s' cannot be a name", to)

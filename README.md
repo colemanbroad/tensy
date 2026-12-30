@@ -710,7 +710,7 @@ $ tensy run examples/sweep.tensy
 lr [r=8]
 0.001  0.0031623  0.01  0.031623  0.1  0.31623  1  3.1623
 after [r=8]
-0.67754  0.6674  0.65491  0.63881  0.5728  0.41325  0.088655  0.010078
+0.71611  0.68897  0.66751  0.65318  0.6088  0.4424  0.055156  0.0056445
 ```
 
 Every run starts from the same parameters and sees the same points.

@@ -24,6 +24,11 @@ func (s *Symbol) near(file string) bool {
 	return syntax.IsLibrary(s.Def.File) && slices.ContainsFunc(s.Refs, func(p syntax.Pos) bool { return p.File == file })
 }
 
+// fixed tells whether the compiler knows a symbol by its name.
+func (s *Symbol) fixed() bool {
+	return s.Kind == "function" && s.Name == "hash" && syntax.IsLibrary(s.Def.File)
+}
+
 // key is the Key of a function or type.
 func (t *table) key(s *Symbol) string { return t.report.Homes.Key(syntax.Name{Pos: s.Def, ID: s.Name}) }
 

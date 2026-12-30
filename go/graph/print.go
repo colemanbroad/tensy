@@ -416,6 +416,8 @@ func (p *printer) write(n *Node) {
 		put("stablehlo.broadcast_in_dim %s, dims = [%s] : (%s) -> %s", in(0), list(n.Ax), n.In[0].typ(), n.typ())
 	case "transpose":
 		put("stablehlo.transpose %s, dims = [%s] : (%s) -> %s", in(0), list(n.Ax), n.In[0].typ(), n.typ())
+	case "optimization_barrier":
+		put("stablehlo.optimization_barrier %s : %s", in(0), n.typ())
 	case "reverse":
 		put("stablehlo.reverse %s, dims = [%s] : %s", in(0), list(n.Ax), n.typ())
 	case "slice":
