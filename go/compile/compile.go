@@ -457,15 +457,20 @@ func (s *scope) leaf(path string, t *syntax.Type, axes, keys []string, dims []in
 
 // length finds how long an index of a parameter is, or -1 when nothing says so.
 func (s *scope) length(key string, slot syntax.Slot) int64 {
-	switch n, one := s.opts.Dims[key]; {
+	n, given := s.opts.Dims[key]
+	if !given {
+		n, given = s.opts.Dims[slot.Name]
+	}
+	switch {
 	case slot.Size != nil:
-		return s.file(slot.Size.At().File).whole(slot.Size, slot.Name)
+		size := s.file(slot.Size.At().File).whole(slot.Size, slot.Name)
+		if given && n != size {
+			s.fail(slot.Size.At(), "index '%s' of %s has length %d, but its type says %d", slot.Name, strings.TrimSuffix(key, "."+slot.Name), n, size)
+		}
+		return size
 	case s.sample != nil:
 		return s.sample.length(key)
-	case one:
-		return n
-	}
-	if n, ok := s.opts.Dims[slot.Name]; ok {
+	case given:
 		return n
 	}
 	return -1

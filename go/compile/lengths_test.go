@@ -42,3 +42,22 @@ func TestLengthsInLoops(t *testing.T) {
 		t.Errorf("gives %q", got)
 	}
 }
+
+// A length in a type is the only one that an input can have there.
+func TestLengthsOfTypes(t *testing.T) {
+	const text = "type W\n    k : [p j<2]float\nf(x[p j<3], y[j], w : W) = (sum{p j} x) + (sum{j} y) + sum{p j} w.k"
+	for _, c := range []struct {
+		dims map[string]int64
+		want string
+	}{
+		{map[string]int64{"p": 4, "y.j": 5}, ""},
+		{map[string]int64{"p": 4, "x.j": 3, "y.j": 5, "w.k.j": 2}, ""},
+		{map[string]int64{"p": 4, "x.j": 5, "y.j": 5}, "index 'j' of x has length 5, but its type says 3"},
+		{map[string]int64{"p": 4, "j": 5}, "index 'j' of x has length 5, but its type says 3"},
+		{map[string]int64{"p": 4, "x.j": 3, "j": 5}, "index 'j' of w.k has length 5, but its type says 2"},
+	} {
+		if got := with(text, c.dims); got != c.want {
+			t.Errorf("%v gives %q, want %q", c.dims, got, c.want)
+		}
+	}
+}
