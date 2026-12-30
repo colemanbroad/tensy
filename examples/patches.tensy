@@ -28,15 +28,13 @@ local_max2d(x[h w ...], high : int, wide : int) → [h w ...]
 # Starts at zero and keeps only complete windows. With a 5×5 window,
 # step 2 overlaps by 3 pixels per axis and step 5 gives disjoint tiles.
 strided2d(x[h w ...], kern[u v], step : int) → [h w ...]
-    high = (x.h - kern.u) // step + 1
-    wide = (x.w - kern.v) // step + 1
-    assert out.h == high and out.w == wide
+    high  = (x.h - kern.u) // step + 1
+    wide  = (x.w - kern.v) // step + 1
     tiles = for h < high, w < wide, u < kern.u, v < kern.v: x[h=h * step + u w=w * step + v]
     tiles *{u v} kern
 
 # Subtracts two blurs of the same image, e.g. a 3×3 and a 5×9 Gaussian.
-bandpass(x[h w], narrow[u v], wide[u' v']) → [h w]
-    correlate2d(x, narrow) - correlate2d{h w u' v'}(x, wide)
+bandpass(x[h w], narrow[u v], wide[u v]) → [h w] = correlate2d(x, narrow) - correlate2d(x, wide)
 
 # Fits a kernel to a filtered image.
 correlate_loss(kern[u v], x[h w], y[h w]) = mean{h w} (correlate2d(x, kern) - y)^2

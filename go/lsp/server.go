@@ -276,9 +276,9 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 			"textDocumentSync":   object{"openClose": true, "change": 1, "save": true},
 			"hoverProvider":      true,
 			"definitionProvider": true, "referencesProvider": true, "documentHighlightProvider": true, "documentSymbolProvider": true,
-			"documentFormattingProvider": true,
-			"renameProvider":             object{"prepareProvider": true},
-			"completionProvider":         object{"triggerCharacters": []string{".", "{", "[", ":", "*", "/"}},
+			"documentFormattingProvider": true, "inlayHintProvider": true,
+			"renameProvider":     object{"prepareProvider": true},
+			"completionProvider": object{"triggerCharacters": []string{".", "{", "[", ":", "*", "/"}},
 		}}, nil
 	}
 	f, line, col := s.folders[dir], m.Params.Position.Line, m.Params.Position.Character
@@ -306,6 +306,8 @@ func (s *server) answer(m message, path, dir string) (any, error) {
 	switch m.Method {
 	case "textDocument/documentSymbol":
 		return f.outline(path), nil
+	case "textDocument/inlayHint":
+		return f.hints(path), nil
 	case "textDocument/formatting":
 		return reformat(s.texts[path]), nil
 	}

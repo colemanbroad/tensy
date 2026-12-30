@@ -126,7 +126,7 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 	}
 	laws, own := rules(files, f, first, second)
 	r.Shown[r.Homes.Key(f.Name)] += where(laws, own)
-	if err := cmp.Or(untrue(f, laws, first, second), unsaid(f, laws, first, second)); err != nil {
+	if err := untrue(f, laws, first, second); err != nil {
 		return err
 	}
 	if len(second.misses) == 0 {
@@ -139,12 +139,40 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 	return nil
 }
 
+// untrue finds a claim about the result that made-up lengths do not fulfil.
+func untrue(f *syntax.Func, laws []*formula, rounds ...*sampler) *syntax.Error {
+	for _, c := range f.Claims {
+		if slices.ContainsFunc(rounds, func(t *sampler) bool { return !t.broken[c.At()] }) {
+			continue
+		}
+		for _, l := range laws {
+			if l.op == "=" && strings.HasPrefix(l.parts[0].name, "out.") && slices.Contains(chains(c), l.parts[0].name) {
+				return &syntax.Error{Pos: c.At(), Msg: fmt.Sprintf("this is wrong: %s is %s", l.parts[0], l.parts[1])}
+			}
+		}
+		return &syntax.Error{Pos: c.At(), Msg: "this does not follow from the function"}
+	}
+	return nil
+}
+
+// chains lists the names and lengths that an expression reads, such as k and x.p.
+func chains(e syntax.Expr) (out []string) {
+	switch e.(type) {
+	case *syntax.Name, *syntax.Field:
+		return []string{syntax.Source(e)}
+	}
+	for _, x := range syntax.Parts(e) {
+		out = append(out, chains(x)...)
+	}
+	return out
+}
+
 // fitted repeats the evaluation until the made-up lengths fit all requirements.
 func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *syntax.Error {
 	for range 100 {
 		c := newCompiler(files)
 		c.sample, c.report = t, r
-		t.changed, t.integers, t.certain = false, 0, false
+		t.changed, t.integers, t.certain, t.doubt = false, 0, false, nil
 		clear(t.same)
 		clear(t.misses)
 		clear(t.broken)
@@ -161,6 +189,9 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 					at := f.ID + " " + path + " " + strings.Join(names(x.Axes), " ") // results of different functions have the same paths
 					r.Places[at] = Place{[]string{path}, "result", f.Pos, false, names(x.Axes)}
 				})
+			}
+			if err == nil && t.tracer == nil {
+				return t.doubt
 			}
 			return err
 		}
@@ -268,7 +299,7 @@ type sampler struct {
 	given    map[string]int64    // the integers passed to the function
 	result   map[string]int64    // the length of each index in what it returns
 	order    []string            // those indices
-	several  bool                // it returns more than one tensor
+	doubt    *syntax.Error       // it isn't clear what a position belongs to
 	broken   map[syntax.Pos]bool // assertions about the result that are false
 	*tracer
 }
@@ -293,7 +324,6 @@ func (t *sampler) missed(what string) bool {
 
 // measure notes the lengths of what a function returns.
 func (t *sampler) measure(v *Val) {
-	t.several = v.Node == nil
 	for _, x := range v.leaves() {
 		for i, a := range x.Axes {
 			if b1 := hidden(a) || bound(a) || strings.HasPrefix(a, "…"); !b1 && !slices.Contains(t.order, plain(a)) {

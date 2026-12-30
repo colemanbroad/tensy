@@ -379,7 +379,7 @@ func TestSlices(t *testing.T) {
 }
 
 // Assertions about the result and positions along an array mention indices like everything else.
-func TestSaid(t *testing.T) {
+func TestClaims(t *testing.T) {
 	text := "f(x[p], y[p], at : [e]&y.p) → [p]\n    assert out.p == x.p // 2 and y.p == out.p\n    (for p < x.p // 2: x[p=2 * p]) + sum{e} y[p=at]\n"
 	c := start(t, nil)
 	if got := c.open("a.tensy", text); got != "[]" {
@@ -392,6 +392,19 @@ func TestSaid(t *testing.T) {
 	}
 	if got := c.ask("hover", "a.tensy", text, "‸f(x"); !strings.Contains(got, "where y.p = x.p // 2") {
 		t.Error(got)
+	}
+}
+
+// The end of a signature shows what the lengths have to do with each other.
+func TestHints(t *testing.T) {
+	text := "half(x[p ...]) → [p ...] = for p < x.p // 2: x[p=2 * p]\nplain(x[p]) = 2 * x\nmiss(x[p],\n     y[p])  # a loss\n    mean{p} (half(x) - y)^2\n"
+	c := start(t, nil)
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Error(got)
+	}
+	want := `[{"label":"where out.p = x.p // 2","paddingLeft":true,"position":{"character":24,"line":0}},{"label":"where y.p = x.p // 2","paddingLeft":true,"position":{"character":10,"line":3}}]`
+	if got := c.ask("inlayHint", "a.tensy", text, "‸half"); got != want {
+		t.Errorf("gives %s\nwant  %s", got, want)
 	}
 }
 

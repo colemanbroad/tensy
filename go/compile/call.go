@@ -168,18 +168,17 @@ func (s *scope) along(t *syntax.Type, index string, f *syntax.Func, vs []*Val) (
 		}
 		if d := v.dim(index); first == "" {
 			first, n = f.Params[i].ID, d
-		} else if d != n && s.sample != nil {
-			return 0 // Perhaps they agree in the end. The checker looks at that.
 		} else if d != n {
-			s.fail(t.Pos, "%s", unclear(t, first, f.Params[i].ID))
+			err := &syntax.Error{Pos: t.Pos, Msg: fmt.Sprintf("&%[1]s could be a position along %[2]s.%[1]s or %[3]s.%[1]s, which can differ. Write &%[2]s.%[1]s, or assert %[2]s.%[1]s == %[3]s.%[1]s", t.Elem[1:], first, f.Params[i].ID)}
+			if s.sample == nil {
+				panic(err)
+			} else if s.fn == f && len(s.calls) == 1 {
+				s.sample.doubt = err // unless they agree in the end
+			}
+			return 0
 		}
 	}
 	return n
-}
-
-// unclear says that &i can belong to two parameters.
-func unclear(t *syntax.Type, a, b string) string {
-	return fmt.Sprintf("&%[1]s could be a position along %[2]s.%[1]s or %[3]s.%[1]s, which can differ. Write &%[2]s.%[1]s, or assert %[2]s.%[1]s == %[3]s.%[1]s", t.Elem[1:], a, b)
 }
 
 // fixed checks the lengths that a type gives, as in [j<3 d]. parts are the names that v has for its indices.
@@ -428,10 +427,8 @@ func (s *scope) finish() *Val {
 	if len(s.fn.Claims) > 0 {
 		in := s.child()
 		in.vars["out"] = v
-		for _, a := range s.fn.Claims {
-			for _, c := range conditions(a.Cond) {
-				in.claim(c)
-			}
+		for _, c := range s.fn.Claims {
+			in.claim(c)
 		}
 	}
 	return v

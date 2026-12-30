@@ -117,8 +117,8 @@ func newTable(files []*syntax.File) *table {
 				w.mention(typ.Of.Pos, w.vars[typ.Of.ID])
 			}
 			w.block(fn.Body)
-			for _, a := range fn.Claims {
-				w.expr(a.Cond)
+			for _, c := range fn.Claims {
+				w.expr(c)
 			}
 		}
 		t.indices(f)

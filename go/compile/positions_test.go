@@ -32,7 +32,7 @@ type Found
 		"f(x[p], text : [t]&p) = sum{t} x[p=text{t[1:]}]":                              "",
 		"f(x[p q]) = x{(p q) → e}[e=argmax{e} x{(p q) → e}]":                           "",
 		"f(x[p], y[p], at : [e]&p) = x[p=at] + sum{p} y":                               "&p could be a position along x.p or y.p, which can differ. Write &x.p, or assert x.p == y.p",
-		"f(x[p], y[p], at : [e]&p)\n    assert x.p == 2 * y.p\n    x[p=at] + sum{p} y": "&p could be a position along x.p or y.p, which can differ. Write &x.p",
+		"f(x[p], y[p], at : [e]&p)\n    assert x.p == 2 * y.p\n    x[p=at] + sum{p} y": "&p could be a position along x.p or y.p, which can differ. Write &x.p, or assert x.p == y.p",
 		"f(x[p], y[p], at : [e]&p) = x[p=at] + sum{p} x * y":                           "",
 		"f(x[p], y[p], at : [e]&p)\n    assert x.p == y.p\n    x[p=at] + sum{p} y":     "",
 		"f(x[p], y[p], at : [e]&x.p) = x[p=at] + sum{p} y":                             "",

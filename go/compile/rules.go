@@ -17,7 +17,11 @@ type formula struct {
 	parts []*formula
 	name  string
 	n     int64
+	size  int // how many parts it has, and they have
 }
+
+// Nobody reads a longer formula, and a + a for a = b + b and so on would be endless.
+const longest = 60
 
 func number(n int64) *formula     { return &formula{n: n} }
 func named(name string) *formula  { return &formula{name: name} }
@@ -150,12 +154,18 @@ func (f *formula) value(at map[string]int64) (int64, bool) {
 	return 0, false
 }
 
-// build joins formulas and simplifies the result. It gives nil if a part is unknown.
+// build joins formulas and simplifies the result. It gives nil if a part is unknown or the result is too long.
 func build(op string, parts ...*formula) *formula {
 	if slices.Contains(parts, nil) {
 		return nil
 	}
-	f := &formula{op: op, parts: parts}
+	f := &formula{op: op, parts: parts, size: 1}
+	for _, p := range parts {
+		f.size += max(p.size, 1)
+	}
+	if f.size > longest {
+		return nil
+	}
 	if !slices.ContainsFunc(parts, func(p *formula) bool { return !p.isNumber() }) {
 		if n, ok := f.value(nil); ok {
 			return number(n)

@@ -276,20 +276,29 @@ func (p *parser) function() *Func {
 	return fn
 }
 
-// claims moves assertions about the result out of the body, unless `out` is a parameter or another name there.
+// claims moves what assertions say about the result out of the body, unless `out` is a parameter or another name there.
 func (f *Func) claims() {
 	own := slices.ContainsFunc(f.Params, func(p Param) bool { return p.ID == "out" })
 	for _, st := range f.Body.Stmts {
 		a, ok := st.(*Assign)
 		own = own || ok && slices.ContainsFunc(a.Targets, func(n Name) bool { return n.ID == "out" })
 	}
-	f.Body.Stmts = slices.DeleteFunc(f.Body.Stmts, func(st Stmt) bool {
+	var rest []Stmt
+	for _, st := range f.Body.Stmts {
 		a, ok := st.(*Assert)
-		if ok = ok && !own && Mentions(a.Cond, "out"); ok {
-			f.Claims = append(f.Claims, a)
+		if !ok || own || !Mentions(a.Cond, "out") {
+			rest = append(rest, st)
+			continue
 		}
-		return ok
-	})
+		for _, c := range Conditions(a.Cond) {
+			if Mentions(c, "out") {
+				f.Claims = append(f.Claims, c)
+			} else {
+				rest = append(rest, &Assert{a.Pos, c})
+			}
+		}
+	}
+	f.Body.Stmts = rest
 }
 
 // ---- statements ----

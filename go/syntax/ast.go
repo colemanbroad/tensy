@@ -264,6 +264,14 @@ func Mentions(e Expr, name string) bool {
 	return ok && n.ID == name || slices.ContainsFunc(Parts(e), func(x Expr) bool { return Mentions(x, name) })
 }
 
+// Conditions splits a condition at `and`.
+func Conditions(e Expr) []Expr {
+	if b, ok := e.(*Binary); ok && b.Op == "and" {
+		return append(Conditions(b.L), Conditions(b.R)...)
+	}
+	return []Expr{e}
+}
+
 // Cells are the items of all rows in order.
 func (a *Array) Cells() (out []Expr) {
 	for _, x := range a.Items {
@@ -286,7 +294,7 @@ type Func struct {
 	Params []Param
 	Result *Type
 	Body   *Block
-	Claims []*Assert // assertions about the result, which they call out
+	Claims []Expr // what assertions say about the result, which they call out
 	Doc    string
 	Last   int // last line of the body
 }

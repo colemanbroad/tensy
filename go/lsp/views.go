@@ -17,6 +17,33 @@ import (
 	"tensy/syntax"
 )
 
+// ---- hints ----
+
+// hints show after each signature how its lengths depend on each other, as in `where out.p = x.p // 2`.
+func (f *folder) hints(path string) []object {
+	out := []object{}
+	for _, file := range f.files {
+		for _, fn := range file.Funcs {
+			_, rules, ok := strings.Cut(f.report.Shown[f.report.Homes.Key(fn.Name)], " where ")
+			if file.Path != path || !ok {
+				continue
+			}
+			depth, end := 0, fn.Pos
+			for _, t := range file.Tokens[slices.IndexFunc(file.Tokens, func(t syntax.Token) bool { return t.Pos == fn.Pos }):] {
+				if depth == 0 && (t.Text == "=" || t.Kind == "line") {
+					break
+				} else if end = t.Pos; t.Kind == "op" && strings.Contains("([{", t.Text) {
+					depth++
+				} else if t.Kind == "op" && strings.Contains(")]}", t.Text) {
+					depth--
+				}
+			}
+			out = append(out, object{"position": object{"line": end.Line - 1, "character": end.End}, "label": "where " + rules, "paddingLeft": true})
+		}
+	}
+	return out
+}
+
 // ---- hover ----
 
 var (

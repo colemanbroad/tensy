@@ -100,9 +100,7 @@ resp(x[p c], k : ResPW) → [p c]float
 
 project(x[tok dim], wt[r dim c]) → [p c]float = upconv{→ p c}(x, wt)
 
-step(x[p c], w : StepW) → [p c]float
-    assert out.p == 2 * x.p
-    res(upconv(x, w.wt), w.k){c' → c}
+step(x[p c], w : StepW) → [p c]float = res(upconv(x, w.wt), w.k){c' → c}
 
 up(x[p c], skip[p c], w : UpW) → [p c]float
     assert skip.p == 2 * x.p

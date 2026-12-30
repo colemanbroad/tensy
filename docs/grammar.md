@@ -31,7 +31,7 @@ An index is the name of a dimension. A tensor uses each of its indices once, and
 Lengths belong to tensors, not to names. So `x` and `y` can both have an index `p`,
 one with 64 entries and the other with 32. The lengths only have to agree where the
 two meet, as in `x + y` or `x *p y`. If a function ties them together in another way,
-it [says so](#saying-how-lengths-differ).
+its signature [shows it](#checking).
 
 `for i:` finds its length in the tensors that it reads along `i`. If it reads none, write
 the length. It can be any integer known when compiling, such as `x.p // 2` or an
@@ -312,42 +312,24 @@ from outside the loop, as in `fold i with w = w`.
 Functions cannot call themselves. When you compile a function, its untyped
 parameters are `float` inputs.
 
-### Saying how lengths differ
+### Saying what lengths have to be
 
 `assert` checks a fact about lengths when compiling, and rejects a condition
 that depends on data. `out` is the result, unless something else in the function has that
 name.
 
 ```tensy
-halved(x[p ...]) → [p ...]
-    assert out.p == x.p // 2
-    max{r} for p < x.p // 2, r < 2: x[p=2 * p + r]
+enlarge(x[p c], skip[p c], w[r c c']) → [p c]
+    assert skip.p == x.p * w.r and out.p == skip.p
+    skip + upconv(x, w){c' → c}
 ```
 
-If two tensors in a signature share an index, a reader expects them to be equally long.
-So the result of `halved` would be a surprise, and without the assertion this function is an
-error:
+A caller sees this in the signature, and gets an error about it instead of one from inside
+`enlarge`. The compiler checks what you say about the result too, so `assert out.p == x.p` would
+be an error here.
 
-```text
-'p' has two lengths here: out.p is x.p // 2. If you mean that, write: assert out.p == x.p // 2
-```
-
-This catches a loss that compares a full image with a halved one:
-
-```text
-pooled(guess[b p], y[b p]) = mse(maxpool(guess), y)
-
-'p' has two lengths here: y.p is guess.p // 2. If you mean that, write: assert y.p == guess.p // 2
-```
-
-You don't need an assertion if the lengths are equal, if they have nothing to do with each
-other, or if the names differ, as in `half(x[p ...]) → [q ...]`. An assertion can also use
-a name for a length, such as `n` after `n = x.p // 2`. The compiler checks what you say.
-`assert out.p == x.p // 3` above would be an error too.
-
-The rule covers the indices that the signature shows, but not those in the fields of a
-record. It doesn't know what positions mean. If you compute them, as in `x[p=2 * q]`, nothing
-tells it that `x` should have twice as many entries.
+You can leave out what follows from the function anyway. An editor shows it after the
+signature, and `tensy shapes` [prints it](#checking).
 
 ## Loops
 
@@ -461,15 +443,16 @@ Files say `float` and leave the format to the compiler or a
 
 `tensy check` evaluates every function with several sets of made-up lengths. It
 finds mistakes in names, types and indices, and assertions, lengths and
-positions that are wrong whatever the input. It also asks you to
-[say](#saying-how-lengths-differ) how two lengths with the same name differ. A mistake that depends on real
+positions that are wrong whatever the input. A mistake that depends on real
 lengths, such as `x[i=5]` when `i` has 3 entries, is reported when you compile.
 
 `tensy shapes` prints what every function returns. After `where`, it says what
-callers cannot see from the indices.
+callers cannot see from the indices. An editor shows the same when you hover over a
+function, and next to its signature if you turn on inlay hints.
 
 ```text
 maxpool(x[p ...]) → [p ...]float where out.p = x.p // 2
+pooled(guess[b p], y[b p]) → float where y.p = guess.p // 2
 patchify(x[p c ...], w[r c m]) → [p m ...]float where x.p = out.p * w.r
 cholesky(m[i j ...]) → [i j ...]float where m.i = m.j
 ```
@@ -477,6 +460,8 @@ cholesky(m[i j ...]) → [i j ...]float where m.i = m.j
 `out` is the result. These are its lengths if they differ from those of the parameters,
 what the assertions say, and lengths that have to match although their names differ. They
 include what the functions inside need. After three requirements, it only counts the rest.
+Look at them when a loss surprises you. `pooled(guess[b p], y[b p]) = mse(maxpool(guess), y)`
+compares a halved image with `y`, so it accepts only a `y` of half the size.
 Positions that could fall outside an index are not mentioned.
 
 ## Paths
