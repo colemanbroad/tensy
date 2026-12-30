@@ -30,6 +30,7 @@ type Compiler struct {
 	found     []*found          // for the probes
 	first     map[string]*found // under each name
 	loops     []looped
+	enclosing []string      // active fold/scan loop axes when checking
 	unlogged  *syntax.Error // the first value that cannot be logged as asked
 	sample    *sampler      // set when checking
 	report    *Report
@@ -55,7 +56,9 @@ type Leaf struct {
 	Axes  []string
 	Dims  []int64
 	DType string
-	Index string `json:",omitempty"` // i for positions of type &i
+	Index string              `json:",omitempty"` // i for positions of type &i
+	View  map[string]string   `json:",omitempty"` // visual role -> original index name, from plan plot
+	Ticks map[string][2]int64 `json:",omitempty"` // axis -> [start, step] when sliced by a plan pick
 }
 
 type Module struct {
@@ -180,6 +183,14 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		outs = append(outs, x.Node)
 		m.Outputs = append(m.Outputs, leaf)
 	}
+	var plotErr *syntax.Error
+	attachView := func(leaf *Leaf, rule plan.Rule, label string) {
+		if err := validateView(rule, label, leaf.Axes, leaf.Dims); err != nil && plotErr == nil {
+			plotErr = err
+			return
+		}
+		leaf.View = maps.Clone(rule.View)
+	}
 	var usual []string
 	if opts.Grad == "" {
 		usual = c.declared(f)
@@ -195,10 +206,25 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 			want, dims = append(want, x.Axes[i]), append(dims, x.Node.Dims[i])
 		}
 		output(path, c.order(x, want, dims))
+		if rule, ok := c.plan.Plot(path); ok {
+			attachView(&m.Outputs[len(m.Outputs)-1], rule, path)
+		}
 	})
 	m.Results = len(outs)
 	for _, f := range c.found {
+		start := len(m.Outputs)
 		f.v.paths(f.name, output)
+		for i := start; i < len(m.Outputs); i++ {
+			if len(f.ticks) > 0 {
+				m.Outputs[i].Ticks = maps.Clone(f.ticks)
+			}
+			if f.viewRule.View != nil {
+				attachView(&m.Outputs[i], f.viewRule, strings.TrimPrefix(m.Outputs[i].Path, "probe:"))
+			}
+		}
+	}
+	if plotErr != nil {
+		return nil, plotErr
 	}
 	if unused := c.plan.Unused(c.homes.PathHint); len(unused) > 0 {
 		return nil, unused[0]
@@ -527,16 +553,66 @@ func measure(files []*syntax.File, rule plan.Rule) (*syntax.Func, *syntax.Error)
 	return f, nil
 }
 
+// validateView checks that every role in a plot rule refers to an existing axis, fixed-size roles match,
+// and no axis of the tensor is left unmapped.
+func validateView(rule plan.Rule, label string, axes []string, dims []int64) *syntax.Error {
+	mapped := map[string]bool{}
+	for _, role := range plan.PlotRoles {
+		axis, ok := rule.View[role]
+		if !ok {
+			continue
+		}
+		i := slices.Index(axes, axis)
+		if i < 0 {
+			if len(axes) == 0 {
+				return rule.Fail("'%s' is a scalar and has no index '%s' to plot", label, axis)
+			}
+			return rule.Fail("'%s' has no index '%s' to plot (it has %s)", label, axis, strings.Join(axes, ", "))
+		}
+		mapped[axis] = true
+		if dims != nil {
+			if role == "rgb" && dims[i] != 3 {
+				return rule.Fail("plot role 'rgb' needs length 3, but '%s' has %d", axis, dims[i])
+			}
+			if role == "band" && dims[i] != 3 {
+				return rule.Fail("plot role 'band' needs length 3 (low, middle, high), but '%s' has %d", axis, dims[i])
+			}
+			if role == "xy" && dims[i] != 2 {
+				return rule.Fail("plot role 'xy' needs length 2, but '%s' has %d", axis, dims[i])
+			}
+		}
+	}
+	for _, axis := range axes {
+		if !mapped[axis] {
+			return rule.Fail("index '%s' of '%s' has no role in plot. Map it or pick one entry with [%s=0]", axis, label, axis)
+		}
+	}
+	return nil
+}
+
 // found is a value that a probe returns.
 type found struct {
 	*probe
-	name  string
-	whole *Val
-	v     *Val                 // what is left after picking entries and measuring
-	rest  map[string]plan.Pick // for the loops around the value
-	steps plan.Pick            // for the innermost of them
-	pos   syntax.Pos
-	calls []syntax.Name // that led to it
+	name     string
+	whole    *Val
+	v        *Val                 // what is left after picking entries and measuring
+	rest     map[string]plan.Pick // for the loops around the value
+	steps    plan.Pick            // for the innermost of them
+	pos      syntax.Pos
+	calls    []syntax.Name       // that led to it
+	viewRule plan.Rule           // optional plot rule attached to this logged value
+	ticks    map[string][2]int64 // axis -> [start, step] for non-trivial picks
+}
+
+// noteTick records non-default start/step for a sliced probe axis.
+func (f *found) noteTick(axis string, p plan.Pick) {
+	if p.One || (p.From == 0 && p.By == 1) {
+		return
+	}
+	if f.ticks == nil {
+		f.ticks = map[string][2]int64{}
+	}
+	f.ticks[axis] = [2]int64{p.From, p.By}
 }
 
 // entries finds the ones that a probe asks for along an index of this length.
@@ -557,34 +633,41 @@ func (s *scope) refuse(err *syntax.Error) {
 	}
 }
 
+func pickKey(pick map[string]plan.Pick) string {
+	axes := slices.Sorted(maps.Keys(pick))
+	parts := make([]string, len(axes))
+	for i, axis := range axes {
+		parts[i] = axis + "=" + pick[axis].Text
+	}
+	return strings.Join(parts, ",")
+}
+
 // probe keeps a value that the plan logs. The loops around it add their steps later.
 func (s *scope) probe(path []string, at syntax.Pos, v *Val) {
 	if len(s.calls) == 0 || s.probes == nil {
 		return // in a constant, or in a function that measures another value
 	}
+	var logged []*found
 	for _, i := range s.plan.Logs(path) {
 		p := s.probes[i]
 		name := "probe:" + strings.Join(path, "/")
 		if p.by != nil {
 			name += "/" + p.by.ID
 		}
-		var picks []string
-		axes := slices.Sorted(maps.Keys(p.Pick))
-		for _, axis := range axes {
-			picks = append(picks, axis+"="+p.Pick[axis].Text)
+		if pk := pickKey(p.Pick); pk != "" {
+			name += "[" + pk + "]"
 		}
-		if len(picks) > 0 {
-			name += "[" + strings.Join(picks, ",") + "]"
-		}
-		f := &found{p, name, v, v, maps.Clone(p.Pick), plan.Pick{}, at, s.calls}
+		f := &found{probe: p, name: name, whole: v, v: v, rest: maps.Clone(p.Pick), pos: at, calls: s.calls}
 		if old := s.first[name]; old != nil {
 			if !slices.Equal(old.whole.nodes(), v.nodes()) {
 				s.refuse(f.twice(old, strings.Join(path, "/")))
+			} else {
+				logged = append(logged, old)
 			}
 			continue
 		}
 		s.first[name] = f
-		for _, axis := range axes {
+		for _, axis := range slices.Sorted(maps.Keys(p.Pick)) {
 			f.v = f.v.each(func(x *Val) *Val {
 				i := slices.IndexFunc(x.Axes, func(a string) bool { return plain(a) == axis })
 				if i < 0 {
@@ -594,6 +677,7 @@ func (s *scope) probe(path []string, at syntax.Pos, v *Val) {
 				if at.One {
 					return &Val{Node: s.g.At(x.Node, i, s.g.Int(at.From)), Axes: slices.Delete(slices.Clone(x.Axes), i, i+1)}
 				}
+				f.noteTick(axis, at)
 				from, to, by := make([]int64, len(x.Axes)), slices.Clone(x.Node.Dims), slices.Repeat([]int64{1}, len(x.Axes))
 				from[i], to[i], by[i] = at.From, at.From+at.Count*at.By-at.By+1, at.By
 				return &Val{Node: s.g.Slice(x.Node, from, to, by), Axes: x.Axes, Index: x.Index}
@@ -603,6 +687,19 @@ func (s *scope) probe(path []string, at syntax.Pos, v *Val) {
 			f.v = s.measured(f, path)
 		}
 		s.found = append(s.found, f)
+		logged = append(logged, f)
+	}
+	if len(logged) == 0 {
+		return
+	}
+	for _, i := range s.plan.Plots(path) {
+		rule := s.opts.Plan[i]
+		pk := pickKey(rule.Pick)
+		for _, f := range logged {
+			if pk == "" || pickKey(f.Pick) == pk {
+				f.viewRule = s.plan.Use(i)
+			}
+		}
 	}
 }
 

@@ -18,7 +18,7 @@ func TestParse(t *testing.T) {
 	p, errs := Parse("a.plan", "# comment\nα/x:  bf16 ; tile 8; log  # more\n\nx\n  y[s=::2]: log; f32\ny[s=1: log\ny[s=::0]: log\nz: log a b;\nz: f32 log\nz:\na b: log\n*: storage tf32\n*: compute f16\nout: layout\r\n")
 	want := `a.plan:2:14: there is no setting 'tile'
 a.plan:4:1: a line needs a path and a setting
-a.plan:5:18: only log can pick entries of an index, not f32
+a.plan:5:18: only log and plot can pick entries of an index, not f32
 a.plan:6:1: a line needs a path and a setting
 a.plan:7:1: write a position as i=0 or a slice as i=::10, not "s=::0"
 a.plan:8:4: log takes at most one function
@@ -94,6 +94,32 @@ func TestMode(t *testing.T) {
 	} {
 		if got := r.Mode(strings.Split(path, "/"), outer); got != want {
 			t.Errorf("%s has %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestPlotRules(t *testing.T) {
+	p := parse(t, "out: plot col=h y=q x=k\nmha/a[b=0]: log; plot col=h y=q x=k\ng/loss[step=::10]: log; plot x=step")
+	if len(p) != 5 || p[0].View["col"] != "h" || p[0].View["y"] != "q" || p[0].View["x"] != "k" {
+		t.Fatalf("unexpected parsed plot rules: %+v", p)
+	}
+	if !p[0].IsResult() || p[2].IsResult() {
+		t.Fatalf("IsResult wrong: p[0]=%v p[2]=%v", p[0].IsResult(), p[2].IsResult())
+	}
+	for line, want := range map[string]string{
+		"out: plot":                "plot needs role=index pairs",
+		"out: plot x":              "write plot roles as role=index",
+		"out: plot panel=h x=t":    "unknown plot role 'panel'",
+		"out: plot x=a x=b":        "plot role 'x' is given twice",
+		"out: plot x=a y=a":        "index 'a' cannot be both 'x' and 'y'",
+		"out: plot hue=c":          "plot needs either x=... or xy=...",
+		"out: plot xy=d x=t":       "plot cannot combine xy with x or y",
+		"out: plot rgb=c x=t":      "plot role 'rgb' needs both x and y",
+		"out: plot x=t y=q band=s": "plot role 'band' is for 1D curves",
+	} {
+		_, errs := Parse("a.plan", line)
+		if len(errs) == 0 || !strings.Contains(errs[0].Msg, want) {
+			t.Errorf("%q gives %v, want %q", line, errs, want)
 		}
 	}
 }

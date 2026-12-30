@@ -409,7 +409,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		}
 		return &out
 	})
-	in.visit(in.path, "function", f.Pos)
+	in.visitVal(in.path, "function", f.Pos, v)
 	if len(in.path) > 1 {
 		in.probe(in.path, e.Pos, v)
 	}
@@ -530,6 +530,8 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []plan.Mode) (o
 		shown = len(s.opts.Inspection.Bindings)
 	}
 	done := s.g.Loop(max(n, 1), init, func(i *graph.Node, now []*graph.Node) []*graph.Node {
+		s.enclosing = append(s.enclosing, e.Over)
+		defer func() { s.enclosing = s.enclosing[:len(s.enclosing)-1] }()
 		in := s.child()
 		in.coords[e.Over] = &coord{at: i, n: n}
 		delete(in.vars, e.Over)
@@ -575,6 +577,7 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []plan.Mode) (o
 			p.steps = plan.Pick{By: 1, Count: n}
 			if _, ok := p.rest[e.Over]; ok {
 				p.steps = s.entries(p, e.Over, n)
+				p.noteTick(e.Over, p.steps)
 			}
 			for _, x := range p.v.nodes() {
 				s.g.Keep(x, p.steps.From, p.steps.By, max(p.steps.Count, 1))

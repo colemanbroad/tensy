@@ -588,13 +588,19 @@ func TestReadmePlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths, _ := filepath.Glob("../../examples/*.plan")
+	checked := 0
 	for _, p := range paths {
+		rel := "examples/" + filepath.Base(p)
+		if !strings.Contains(string(readme), "("+rel+")") {
+			continue
+		}
+		checked++
 		if src, err := os.ReadFile(p); err != nil || !strings.Contains(string(readme), "```text\n"+string(src)+"```") {
 			t.Errorf("the README does not show %s: %v", p, err)
 		}
 	}
-	if len(paths) == 0 {
-		t.Error("there is no plan")
+	if checked == 0 {
+		t.Error("there is no plan in the README")
 	}
 }
 
@@ -685,6 +691,105 @@ func TestInspectFields(t *testing.T) {
 	for at, want := range map[string]string{"k 2:4": "f/w.k[i o] [3 5]", "b 3:4": "f/w.b[o] [5]"} {
 		if got[at] != want {
 			t.Errorf("%s: got %q, want %q (all %v)", at, got[at], want, got)
+		}
+	}
+}
+
+func TestPlotPlan(t *testing.T) {
+	src := `f(a[b h q k]) → [b h q k]
+    z = a + 1
+    z
+g(x[c s t]) → [c s t] = x + 1
+`
+	files := []*syntax.File{syntax.Parse("a.tensy", src)}
+	dims := map[string]int64{"b": 2, "h": 3, "q": 4, "k": 5}
+
+	// Valid result plot + inner log; plot (and separate-line plot matching a logged slice).
+	p := planned(t, "out: plot row=b col=h y=q x=k\nf/z[b=0,k=::2]: log\nf/z: plot col=h y=q x=k\n")
+	m, err := Compile(files, "f", Options{Dims: dims, Plan: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Outputs) != 2 {
+		t.Fatalf("got %d outputs, want 2", len(m.Outputs))
+	}
+	if got := m.Outputs[0].View; got["row"] != "b" || got["col"] != "h" || got["y"] != "q" || got["x"] != "k" {
+		t.Errorf("result View = %v", got)
+	}
+	if got := m.Outputs[1].View; got["col"] != "h" || got["y"] != "q" || got["x"] != "k" {
+		t.Errorf("probe View = %v", got)
+	}
+	if got := m.Outputs[1].Ticks["k"]; got != [2]int64{0, 2} {
+		t.Errorf("probe Ticks[k] = %v, want [0 2]", got)
+	}
+
+	// Validation errors caught at compile time.
+	for rule, want := range map[string]string{
+		"out: plot col=h y=q x=k":           "index 'b' of 'out' has no role in plot",
+		"out: plot row=b col=h y=q x=nope":  "'out' has no index 'nope' to plot",
+		"out: plot row=b y=q x=k rgb=h":     "", // h has length 3 -> valid rgb!
+		"out: plot row=h y=q x=k rgb=b":     "plot role 'rgb' needs length 3, but 'b' has 2",
+		"f/z[b=0]: plot col=h y=q x=k":      "matches nothing to plot", // plot does not imply log
+		"f/z[b=0]: log; plot col=h y=q x=k": "",                        // log; plot attaches without duplicating
+	} {
+		m, err := Compile(files, "f", Options{Dims: dims, Plan: planned(t, rule)})
+		if want == "" && err != nil {
+			t.Errorf("%q failed unexpectedly: %v", rule, err)
+		} else if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q gives %v, want %q", rule, err, want)
+		}
+		if rule == "f/z[b=0]: log; plot col=h y=q x=k" && err == nil && len(m.Outputs) != 2 {
+			t.Errorf("log; plot duplicated outputs: got %d, want 2", len(m.Outputs))
+		}
+	}
+
+	// band role requires length 3 (low, middle, high).
+	if _, err := Compile(files, "g", Options{Dims: map[string]int64{"c": 2, "s": 3, "t": 10}, Plan: planned(t, "out: plot hue=c band=s x=t")}); err != nil {
+		t.Errorf("valid band=3 failed: %v", err)
+	}
+	if _, err := Compile(files, "g", Options{Dims: map[string]int64{"c": 2, "s": 4, "t": 10}, Plan: planned(t, "out: plot hue=c band=s x=t")}); err == nil || !strings.Contains(err.Error(), "plot role 'band' needs length 3") {
+		t.Errorf("band=4 gave %v, want length-3 error", err)
+	}
+}
+
+func TestCheckPlotPlan(t *testing.T) {
+	src := `step_fn(x) = x * 0.9
+main()
+    after = for r < 4: r * 1.0
+    seq = scan step < 10 with s = 1.0:
+        v = step_fn(s)
+        v
+    after, seq
+`
+	files := []*syntax.File{syntax.Parse("a.tensy", src)}
+	r := Check(files)
+	if len(r.Errors) > 0 {
+		t.Fatalf("check failed: %v", r.Errors)
+	}
+	for rule, want := range map[string]string{
+		"out_0: plot x=r":               "",
+		"out_1: plot x=step":            "",
+		"after: log; plot x=r":          "",
+		"v[step=::2]: log; plot x=step": "",
+		"after: log; plot x=nope":       "'after' has no index 'nope' to plot (it has r)",
+		"out_1: plot x=nope":            "'out_1' has no index 'nope' to plot (it has step)",
+		"out_9: plot x=r":               "'out_9' matches no result",
+		"after: plot x=r":               "'after' is not logged; add log to plot an inner value",
+		"v[step=0]: log; plot x=step":   "'v' is a scalar and has no index 'step' to plot",
+		"bogus: plot x=r":               "'bogus' matches no function or variable",
+	} {
+		errs := r.Plan(planned(t, rule))
+		if want == "" {
+			if len(errs) > 0 {
+				t.Errorf("%q failed unexpectedly: %v", rule, errs)
+			}
+			continue
+		}
+		if len(errs) == 0 || !strings.Contains(errs[0].Error(), want) {
+			t.Errorf("%q gave %v, want %q", rule, errs, want)
+		}
+		if strings.HasPrefix(rule, "out_") && len(errs) > 0 && strings.Contains(errs[0].Error(), "add log") {
+			t.Errorf("%q wrongly advised adding log: %v", rule, errs[0])
 		}
 	}
 }

@@ -147,10 +147,10 @@ with respect to a whole record of weights and update every field with one
 expression. A host program can also call individual functions from
 [JAX and PyTorch](#call-it-from-jax-and-pytorch).
 
-An optional [`.plan` file](#logging-memory-and-precision) selects values to log,
-intermediates to recompute, memory layouts and floating-point formats.
-For example, you can measure the loss every ten steps or compare two
-precision settings while keeping the same model source.
+An optional [`.plan` file](#logging-memory-and-precision) selects values to log
+or plot, intermediates to recompute, memory layouts and floating-point formats.
+For example, you can measure the loss every ten steps, render a tensor as a
+chart or compare two precision settings while keeping the same model source.
 
 The compiler specializes a function to its input shapes, generates its
 derivatives where requested and emits [StableHLO](https://openxla.org/stablehlo).
@@ -720,13 +720,15 @@ file [spiral.tensy](examples/spiral.tensy).
 
 ## Logging, memory and precision
 
-A loss often appears inside a gradient calculation several calls deep in
-a training loop. Returning it for inspection would change the signatures
-of the intervening functions. A plan can refer to that loss by its path
-in the program.
+A `.plan` file is a list of rules of the form `<path>: <settings>`. Each
+path points to a value in the program and attaches logging, plotting,
+scheduling or precision rules to it without changing the `.tensy` source.
 
-[`spiral.plan`](examples/spiral.plan) records the loss and gradient statistics
-at different intervals and sets the precision of the [spiral classifier](#training-a-spiral-classifier).
+For example, a loss often appears inside a gradient calculation several
+calls deep in a training loop. Returning it for inspection would change
+the signatures of the intervening functions. [`spiral.plan`](examples/spiral.plan)
+refers to it by path, records gradient statistics and sets the precision
+of the [spiral classifier](#training-a-spiral-classifier).
 
 ```text
 g/loss[step=::10]:  log
@@ -738,20 +740,50 @@ Run it with `tensy run examples/spiral.tensy examples/spiral.plan`.
 
 | Concern | You decide | Settings | Changes the result? |
 |---|---|---|---|
-| **Logging** | which values to look at | `log` | no |
+| **Logging** | which values to record | `log`, `log f` | no |
+| **Plotting** | how axes map to a chart or image | `plot role=axis ...` | no |
 | **Scheduling** | what to store and what to compute again | `recompute`, `save`, `layout` | no |
 | **Precision** | how many bits each value gets | `storage`, `compute`, `accumulate` | yes, by rounding |
 
-The full path to the loss is `main/nets/train/trained/g/loss`. A suffix
-such as `g/loss` matches every path with that ending. The slice
-`[step=::10]` selects every tenth step. For a single run you can also
-pass `--probe 'g/loss[step=::10]'` on the command line.
+**Paths** list the chain of function calls and variable bindings from
+`main` down to a value. In [`spiral.tensy`](examples/spiral.tensy),
+`main` binds `nets = train(...)`, `train` binds `trained, m, v = scan ...`,
+and inside the scan `g = grad{p}(loss)(p, x)` calls `loss`. The full path
+to that loss is `main/nets/train/trained/g/loss`. Any trailing suffix is
+enough to match it: `g/loss` means the `loss` computed inside `g = ...`,
+and `g` means the gradient record itself. The slice `[step=::10]` selects
+every tenth step of the enclosing loop. For a single run you can also pass
+`--probe 'g/loss[step=::10]'` on the command line.
 
 ![The loss of 100 steps as a falling curve in a terminal](docs/pictures/loss.svg)
 
 `log rms` applies the standard library’s root mean square function to
 each field of the gradient record. It returns one number per field.
 A user-defined function works here too.
+
+**Return values and plotting.** A program’s top-level return value is not
+always bound to a variable, so plans refer to it as `out` (or `out_0`,
+`out_1`, … for multiple returns, and `out.field` for a record field).
+Because a return value is already produced, plotting it needs only `plot`,
+not `log`. [`band.plan`](examples/band.plan) plots the `[lr step spread]`
+tensor returned by [`band.tensy`](examples/band.tensy) with one colored
+curve per `lr` and a shaded `[low, mid, high]` band along `spread`:
+
+```text
+out: plot x=step hue=lr band=spread
+```
+
+Run it in the terminal or write a self-contained HTML page with `-o`:
+
+```sh
+tensy run examples/band.tensy examples/band.plan
+tensy run -o band.html examples/band.tensy examples/band.plan
+```
+
+Without a `plot` rule, `tensy run` falls back to printing numbers (or its
+default rendering for 1D arrays and `[frame row col rgb]` films). To plot
+an intermediate value instead of a return value, combine `log` and `plot`,
+for example `g/loss[step=::10]: log; plot x=step`.
 
 The rule for `net` uses BF16 for storage and computation and FP32 for
 accumulation. Rounding changes the final loss in this example from

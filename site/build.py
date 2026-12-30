@@ -73,7 +73,7 @@ EXAMPLES = {
                                lsd="Local shape descriptors", emevals="Scores for segmentations", radiance="Splats and radiance fields"),
     "Generating and representing": dict(flow="Flow matching", diffusion="Diffusion", vae="Variational autoencoder", mae="Masked autoencoder", lejepa="LeJEPA",
                                         jem="JEM", jem2="JEM, sharing encoder streams", jem_train="A JEM training step"),
-    "Training and fitting": dict(spiral="Two spirals", sweep="Eight learning rates", muon="Muon and NorMuon", dqn="Deep Q-learning", gmm="Gaussian mixtures"),
+    "Training and fitting": dict(spiral="Two spirals", sweep="Eight learning rates", band="Learning-curve bands", muon="Muon and NorMuon", dqn="Deep Q-learning", gmm="Gaussian mixtures"),
     "Graphs, meshes and physics": dict(graph="Graph networks", poisson="Poisson's equation", elasticity="A rubber beam", motion="Orbits and throws", mandel="Mandelbrot"),
 }
 TITLES = {name: title for group in EXAMPLES.values() for name, title in group.items()} | {"stdlib": "Standard library"}

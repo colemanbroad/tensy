@@ -891,7 +891,7 @@ func (s *scope) set(n syntax.Name, v *Val, storage bool) {
 	s.vars[n.ID] = v
 	s.record(n, v, storage)
 	path := append(slices.Clone(s.path), n.ID)
-	s.visit(path, "variable", n.Pos)
+	s.visitVal(path, "variable", n.Pos, v)
 	s.probe(path, n.Pos, v)
 }
 

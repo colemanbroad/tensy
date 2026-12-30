@@ -1,7 +1,7 @@
 # Plans
 
 A program defines a computation. A plan refers to values in that program
-by name and specifies what to record, which intermediates to retain for
+by name and specifies what to record or plot, which intermediates to retain for
 the backward pass, how to arrange axes in memory and which numeric formats
 to use. The same program can run with several plans.
 
@@ -35,15 +35,23 @@ and widening it later can't recover the discarded bits.
 ## Lines
 
 A line is a path, a colon, and settings separated by `;`. A `#` starts a comment.
-[Paths](grammar.md#paths) list the functions and variables that lead to a value, and
-the end of a path is enough. So `mlp` matches every call to that function or binding of
-that name, and `mha/z` or `r/mha` narrow the match. `*` matches one name, `**` any
-number and `(a|b)` either name.
+There are two kinds of paths:
+
+- **Inner paths** ([Paths](grammar.md#paths)) list the chain of function calls and
+  variable bindings from the entry function down to a value, separated by `/`.
+  The end of a path is enough to match it: `mlp` matches every call to `mlp` or
+  binding of that name, while `g/loss` means the `loss` computed inside `g = ...`
+  (the tail of `main/nets/train/trained/g/loss`). `*` matches one name, `**` any
+  number and `(a|b)` either name.
+- **Return paths** refer to what the entry function returns, even when the last
+  line is an unnamed expression: `out` for a single return value, `out_0`, `out_1`,
+  … for multiple return values, and `out.field` (or `out_0.field`) for a record field.
 
 | Setting | What it does | Changes the result? |
 | --- | --- | --- |
 | `log` | Also returns the value | no |
 | `log f` | Returns `f` of the value | no |
+| `plot role=axis ...` | Maps tensor axes to visual roles for rendering | no |
 | `recompute`, `save` | Computes loop steps again in the backward pass, or stores them | no |
 | `layout i j` | Orders the indices of a result in memory | no |
 | `storage`, `compute`, `accumulate` | [Rounds](#choosing-formats) to a format | yes |
@@ -82,6 +90,47 @@ same. To keep whole arrays, pass a function that saves them.
 An entry has no step number of its own, and with JAX the order of the entries isn't
 guaranteed. If a training step counts its steps, as in `t = s.t + 1`, then `step/t: log`
 puts the number in each entry.
+
+## Plotting
+
+`plot` maps a tensor's named axes to visual roles while keeping the original
+axis names for labels, legends and sliders. It only describes how to draw a
+value and never changes the computation.
+
+- **On a return value (`out`, `out_0`, `out_1`, …):** write `plot` on its own.
+  The value is already returned, so `log` is not needed. Without a `plot` rule,
+  `tensy run` falls back to printing numbers (or its default terminal view for
+  1D arrays and `[frame row col rgb]` films).
+- **On an intermediate value (`g/loss[step=::10]`):** combine `log` and `plot`.
+  `plot` never implies `log`, so an inner `plot` requires a matching `log` rule.
+
+```text
+out:               plot x=step hue=lr band=spread
+out_1:             plot frame=frame y=row x=col rgb=rgb
+g/loss[step=::10]: log; plot x=step
+```
+
+| Role | Meaning |
+| --- | --- |
+| `x` | Horizontal axis (curve when alone, image/heatmap with `y`) |
+| `y` | Vertical axis of a 2D heatmap or image |
+| `rgb` | Color channels of an image (must have length 3) |
+| `hue` | Separate colored curves or scatter groups |
+| `band` | Shaded envelope around a curve (must have length 3: low, middle, high) |
+| `xy`, `point` | 2D scatter coordinates (`xy` must have length 2) along `point` |
+| `row`, `col` | Small-multiple facet grid (`col` wraps automatically when `row` is omitted) |
+| `frame` | Animation axis (terminal playback or HTML play/scrubber controls) |
+
+Plots perform no math: just as `rgb` expects a length-3 axis built in Tensy,
+`band` expects a length-3 `[low, mid, high]` axis computed in your program
+(for example `[spread: m - s, m, m + s]` in `examples/band.tensy`). Every axis
+of a plotted tensor must be assigned a role or reduced to one entry with a slice
+such as `[batch=0]`; unmapped axes and wrong lengths (`rgb`, `band`, `xy`) are
+compile-time errors.
+
+`tensy run` renders plots in the terminal, and `tensy run -o report.html` writes
+a self-contained interactive HTML page with hover readouts, log-Y toggles and
+frame controls.
 
 ## Profiling
 

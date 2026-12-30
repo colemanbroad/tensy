@@ -23,10 +23,11 @@ import (
 type Rule struct {
 	At   syntax.Pos // of the path. One from a flag has no line
 	Path []string
-	Pick map[string]Pick // entries of indices, for log
+	Pick map[string]Pick // entries of indices, for log or plot
 	Key  string
 	Args []string
-	mode Mode // for formats
+	View map[string]string // visual role -> index name, for plot
+	mode Mode              // for formats
 }
 
 // Plan holds the rules of one or more files. Later rules win.
@@ -35,8 +36,11 @@ type Plan []Rule
 // Setting explains a word that can follow a path, for the editor.
 type Setting struct{ Key, Args, Text string }
 
+var PlotRoles = []string{"x", "y", "xy", "point", "rgb", "hue", "band", "row", "col", "frame"}
+
 var Settings = []Setting{
 	{"log", "[FUNCTION]", "Also return this value, or what a function of one argument makes of it. It does not change the results."},
+	{"plot", "ROLES", "Draw a result or logged value by mapping visual roles (`x`, `y`, `xy`, `point`, `rgb`, `hue`, `band`, `row`, `col`, `frame`) to indices, as in `plot x=step hue=lr`. Does not imply log."},
 	{"recompute", "", "Repeat the steps of the loops at or below this path in the backward pass, instead of storing their values. It does not change the results."},
 	{"save", "", "Store what the backward pass needs from the loops at or below this path, which is the default. It does not change the results."},
 	{"layout", "INDICES", "Order of the indices of a result in memory, such as `out: layout b i`. It does not change the results."},
@@ -168,6 +172,15 @@ func target(text string, at syntax.Pos) (Rule, *syntax.Error) {
 	return r, nil
 }
 
+// IsResult tells whether a rule targets a function result such as out, out_0 or out.w.
+func (r Rule) IsResult() bool {
+	if len(r.Path) != 1 {
+		return false
+	}
+	p := r.Path[0]
+	return p == "out" || strings.HasPrefix(p, "out_") || strings.HasPrefix(p, "out.")
+}
+
 // wrong says what is wrong with a setting, and works out its format.
 func (r *Rule) wrong() string {
 	formats := Formats
@@ -177,8 +190,8 @@ func (r *Rule) wrong() string {
 		}
 		return ""
 	}
-	if r.mode = (Mode{}); len(r.Pick) > 0 && r.Key != "log" {
-		return fmt.Sprintf("only log can pick entries of an index, not %s", r.Key)
+	if r.mode, r.View = (Mode{}), nil; len(r.Pick) > 0 && r.Key != "log" && r.Key != "plot" {
+		return fmt.Sprintf("only log and plot can pick entries of an index, not %s", r.Key)
 	}
 	switch r.Key {
 	case "bf16", "f32", "f64", "recompute", "save":
@@ -214,6 +227,45 @@ func (r *Rule) wrong() string {
 		if len(r.Args) > 1 {
 			return "log takes at most one function, as in log rms"
 		}
+	case "plot":
+		if len(r.Args) == 0 {
+			return "plot needs role=index pairs, as in plot x=step hue=lr"
+		}
+		view, seenAxes := map[string]string{}, map[string]string{}
+		for _, arg := range r.Args {
+			role, axis, ok := strings.Cut(arg, "=")
+			if !ok || role == "" || axis == "" {
+				return fmt.Sprintf("write plot roles as role=index (such as x=step), not %q", arg)
+			}
+			if !slices.Contains(PlotRoles, role) {
+				return fmt.Sprintf("unknown plot role '%s'. Use one of %s", role, strings.Join(PlotRoles, ", "))
+			}
+			if _, dup := view[role]; dup {
+				return fmt.Sprintf("plot role '%s' is given twice", role)
+			}
+			if prev, dup := seenAxes[axis]; dup {
+				return fmt.Sprintf("index '%s' cannot be both '%s' and '%s'", axis, prev, role)
+			}
+			view[role], seenAxes[axis] = axis, role
+		}
+		_, hasX := view["x"]
+		_, hasY := view["y"]
+		_, hasXY := view["xy"]
+		_, hasRGB := view["rgb"]
+		_, hasBand := view["band"]
+		switch {
+		case !hasX && !hasXY:
+			return "plot needs either x=... or xy=..."
+		case hasXY && (hasX || hasY):
+			return "plot cannot combine xy with x or y"
+		case hasY && !hasX:
+			return "plot with y also needs x"
+		case hasRGB && (!hasX || !hasY):
+			return "plot role 'rgb' needs both x and y"
+		case hasBand && (!hasX || hasY):
+			return "plot role 'band' is for 1D curves (x without y)"
+		}
+		r.View = view
 	default:
 		var known []string
 		for _, s := range Settings {
@@ -378,6 +430,55 @@ func (r *Resolver) Logs(path []string) (found []int) {
 	return found
 }
 
+// Plots lists the inner plot rules whose path matches path, without marking them used yet.
+func (r *Resolver) Plots(path []string) (found []int) {
+	for i, rule := range r.rules {
+		if rule.Key == "plot" && !rule.IsResult() && Match(rule.Path, path) {
+			found = append(found, i)
+		}
+	}
+	return found
+}
+
+// Use marks rule i as used and returns it.
+func (r *Resolver) Use(i int) Rule {
+	r.used[i] = true
+	return r.rules[i]
+}
+
+// Used reports whether rule i has already matched.
+func (r *Resolver) Used(i int) bool {
+	return r.used[i]
+}
+
+// Plot returns the last matching plot rule for a result such as out or out_0.
+func (r *Resolver) Plot(result string) (rule Rule, ok bool) {
+	for i, x := range r.rules {
+		if x.Key == "plot" && x.IsResult() && Match(x.Path, []string{result}) {
+			rule, ok, r.used[i] = x, true, true
+		}
+	}
+	return rule, ok
+}
+
+// PlotMatch marks any result plot rule whose mapped axes match indices.
+func (r *Resolver) PlotMatch(result string, indices []string) {
+	have := slices.Sorted(slices.Values(indices))
+	for i, x := range r.rules {
+		if x.Key != "plot" || !x.IsResult() || !Match(x.Path, []string{result}) {
+			continue
+		}
+		var want []string
+		for _, axis := range x.View {
+			want = append(want, axis)
+		}
+		slices.Sort(want)
+		if slices.Equal(want, have) {
+			r.used[i] = true
+		}
+	}
+}
+
 // Unused reports the rules that fit nothing, so that a new name in the program cannot silently switch one off.
 // hint explains a path that matches nothing.
 func (r *Resolver) Unused(hint func(path string) string) (errs []*syntax.Error) {
@@ -393,6 +494,12 @@ func (r *Resolver) Unused(hint func(path string) string) (errs []*syntax.Error) 
 			what = "no result with the indices " + strings.Join(rule.Args, " ")
 		case "log":
 			what = "nothing to log"
+		case "plot":
+			if rule.IsResult() {
+				what = "no result"
+			} else {
+				what = "nothing to plot (add log for an inner value)"
+			}
 		}
 		path := strings.Join(rule.Path, "/")
 		errs = append(errs, rule.Fail("'%s' matches %s%s", path, what, hint(path)))

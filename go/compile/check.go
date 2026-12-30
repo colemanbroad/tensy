@@ -26,11 +26,12 @@ type Report struct {
 
 // Place is what a path such as gpt2/x leads to.
 type Place struct {
-	Path []string
-	Kind string // function, variable, parameter or result
-	Def  syntax.Pos
-	Loop bool     // it has a loop
-	Axes []string // of a result
+	Path   []string
+	Kind   string // function, variable, parameter or result
+	Def    syntax.Pos
+	Loop   bool       // it has a loop
+	Axes   []string   // of a result
+	Leaves [][]string // axis names of each leaf tensor, including enclosing loops
 }
 
 func newReport(files []*syntax.File) *Report {
@@ -187,7 +188,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 				r.Shown[r.Homes.Key(f.Name)] = signature(f, v)
 				v.paths("out", func(path string, x *Val) {
 					at := f.ID + " " + path + " " + strings.Join(names(x.Axes), " ") // results of different functions have the same paths
-					r.Places[at] = Place{[]string{path}, "result", f.Pos, false, names(x.Axes)}
+					r.Places[at] = Place{Path: []string{path}, Kind: "result", Def: f.Pos, Axes: names(x.Axes)}
 				})
 			}
 			if err == nil && t.tracer == nil {
@@ -214,8 +215,31 @@ func (c *Compiler) attempt(f *syntax.Func) (v *Val, err *syntax.Error) {
 
 // visit remembers where a path leads, for the editor and for checking plans.
 func (s *scope) visit(path []string, kind string, def syntax.Pos) {
+	s.visitVal(path, kind, def, nil)
+}
+
+func (s *scope) visitVal(path []string, kind string, def syntax.Pos, v *Val) {
 	if s.report == nil || len(path) == 0 {
 		return
+	}
+	var leaves [][]string
+	if v != nil {
+		v.paths("", func(_ string, x *Val) {
+			axes := slices.Clone(s.enclosing)
+			for _, a := range x.Axes {
+				if strings.HasPrefix(a, "…") {
+					if !slices.Contains(axes, "...") {
+						axes = append(axes, "...")
+					}
+					continue
+				}
+				p := plain(a)
+				if !slices.Contains(axes, p) {
+					axes = append(axes, p)
+				}
+			}
+			leaves = append(leaves, axes)
+		})
 	}
 	key := strings.Join(path, "/")
 	switch old, seen := s.report.Places[key]; {
@@ -225,27 +249,129 @@ func (s *scope) visit(path []string, kind string, def syntax.Pos) {
 	case kind == "loop":
 		s.report.Places[key] = Place{Path: slices.Clone(path), Def: def, Loop: true}
 	default:
-		s.report.Places[key] = Place{slices.Clone(path), kind, def, old.Loop, nil}
+		if len(leaves) == 0 {
+			leaves = old.Leaves
+		}
+		s.report.Places[key] = Place{Path: slices.Clone(path), Kind: kind, Def: def, Loop: old.Loop, Leaves: leaves}
 	}
 }
 
 // Plan reports the lines of a plan that fit nothing, whichever function runs.
 func (r *Report) Plan(p plan.Plan) (errs []*syntax.Error) {
 	fit := p.Resolver()
+	matchedPath := make([]bool, len(p))
+	matchedLogged := make([]bool, len(p))
+	mismatch := make([]*syntax.Error, len(p))
+	mismatchCount := make([]int, len(p))
+
+	checkView := func(rule plan.Rule, label string, axes []string) *syntax.Error {
+		if slices.Contains(axes, "...") {
+			return nil
+		}
+		return validateView(rule, label, axes, nil)
+	}
+
 	for _, x := range r.Places {
 		if x.Kind == "result" {
 			fit.Layout(x.Path[0], x.Axes)
+			for i, rule := range p {
+				if rule.Key != "plot" || !rule.IsResult() || !plan.Match(rule.Path, x.Path) {
+					continue
+				}
+				matchedPath[i] = true
+				if err := checkView(rule, x.Path[0], x.Axes); err == nil {
+					fit.Use(i)
+				} else {
+					if mismatch[i] == nil {
+						mismatch[i] = err
+					}
+					mismatchCount[i]++
+				}
+			}
 			continue
 		}
 		fit.Mode(x.Path, plan.Mode{})
 		if x.Kind != "parameter" && len(x.Path) > 1 {
-			fit.Logs(x.Path)
+			logIdx := fit.Logs(x.Path)
+			for _, i := range fit.Plots(x.Path) {
+				matchedPath[i] = true
+				if len(logIdx) == 0 {
+					continue
+				}
+				matchedLogged[i] = true
+				rule := p[i]
+				pk := pickKey(rule.Pick)
+				var firstErr *syntax.Error
+				ok := false
+				for _, li := range logIdx {
+					lr := p[li]
+					if pk != "" && pickKey(lr.Pick) != pk {
+						continue
+					}
+					if len(lr.Args) > 0 || len(x.Leaves) == 0 {
+						ok = true
+						break
+					}
+					leafOK := true
+					for _, leaf := range x.Leaves {
+						var have []string
+						for _, a := range leaf {
+							if pick, picked := lr.Pick[a]; picked && pick.One {
+								continue
+							}
+							have = append(have, a)
+						}
+						if err := checkView(rule, strings.Join(rule.Path, "/"), have); err != nil {
+							leafOK = false
+							if firstErr == nil {
+								firstErr = err
+							}
+							break
+						}
+					}
+					if leafOK {
+						ok = true
+						break
+					}
+				}
+				if ok {
+					fit.Use(i)
+				} else if firstErr != nil {
+					if mismatch[i] == nil {
+						mismatch[i] = firstErr
+					}
+					mismatchCount[i]++
+				}
+			}
 		}
 		if x.Loop {
 			fit.Loop(x.Path)
 		}
 	}
-	errs = fit.Unused(r.Homes.PathHint)
+	for i, rule := range p {
+		if rule.Key != "plot" || fit.Used(i) {
+			continue
+		}
+		path := strings.Join(rule.Path, "/")
+		switch {
+		case mismatch[i] != nil:
+			fit.Use(i)
+			if mismatchCount[i] == 1 {
+				errs = append(errs, mismatch[i])
+			} else if rule.IsResult() {
+				errs = append(errs, rule.Fail("'%s' matches no result with those plotted indices", path))
+			} else {
+				errs = append(errs, rule.Fail("'%s' matches no logged value with those plotted indices", path))
+			}
+		case !rule.IsResult() && matchedPath[i] && !matchedLogged[i]:
+			fit.Use(i)
+			errs = append(errs, rule.Fail("'%s' is not logged; add log to plot an inner value", path))
+		case !rule.IsResult() && !matchedPath[i]:
+			fit.Use(i)
+			errs = append(errs, rule.Fail("'%s' matches no function or variable%s", path, r.Homes.PathHint(path)))
+		}
+	}
+	errs = append(errs, fit.Unused(r.Homes.PathHint)...)
 	for _, rule := range p {
 		// An editor has all programs of a folder here, so the same name in several of them is no error.
 		known := rule.Key != "log" || slices.ContainsFunc(r.files, func(f *syntax.File) bool {

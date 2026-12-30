@@ -1,0 +1,9 @@
+# Synthetic learning curves with mean +/- standard deviation bands across seeds.
+# Run with `tensy run examples/band.tensy examples/band.plan`
+# or `tensy run -o band.html examples/band.tensy examples/band.plan`.
+
+main()
+    raw = for lr < 3, seed < 8, step < 30: exp(-0.08 * (lr + 1) * step) + 0.05 * normal(hash(seed, lr, step))
+    m   = mean{seed} raw
+    s   = sqrt(var{seed}(raw))
+    [spread: m - s, m, m + s]
