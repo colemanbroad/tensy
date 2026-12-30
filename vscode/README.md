@@ -14,4 +14,5 @@ code --install-extension tensy-lsp-*.vsix
 ```
 
 If `tensy` is not on the PATH, set `tensy.path` in VS Code's settings.
-To see compiled lengths in hovers, run `just inspect` (see the justfile).
+To see compiled lengths in hovers, save the output of `tensy hlo --inspect`
+as described in [docs/plan.md](../docs/plan.md#in-the-editor).

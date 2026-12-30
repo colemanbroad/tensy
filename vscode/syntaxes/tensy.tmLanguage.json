@@ -26,8 +26,10 @@
           "endCaptures": { "0": { "name": "punctuation.bracket.tensy" } },
           "patterns": [
             { "include": "#comment" },
-            { "match": "[=:]", "name": "keyword.operator.tensy" },
-            { "begin": "(?<=[=:])", "end": "(?=[\\]\\s,])", "patterns": [{ "include": "#expr" }] },
+            { "match": "[=:<]", "name": "keyword.operator.tensy" },
+            { "begin": "(?<=:)", "end": "(?=\\])", "patterns": [{ "include": "#row" }, { "include": "#expr" }] },
+            { "begin": "(?<==)", "end": "(?=[\\],]|\\s[A-Za-z_][\\w']*=(?!=))", "patterns": [{ "include": "#expr" }] },
+            { "begin": "(?<=<)", "end": "(?=[\\]\\s,])", "patterns": [{ "include": "#expr" }] },
             { "include": "#axes" },
             { "match": "\\.\\.\\.", "name": "keyword.operator.tensy" },
             { "include": "#number" },
@@ -39,23 +41,37 @@
           "beginCaptures": { "0": { "name": "punctuation.bracket.tensy" } },
           "endCaptures": { "0": { "name": "punctuation.bracket.tensy" } },
           "patterns": [
-            { "match": "→|->", "name": "keyword.operator.tensy" },
+            { "include": "#comment" },
+            { "match": "→|->|<", "name": "keyword.operator.tensy" },
+            { "begin": "(?<=<)", "end": "(?=[\\s\\)\\}])", "patterns": [{ "include": "#expr" }] },
+            { "include": "#axes" },
             { "match": "[A-Za-z_][\\w']*", "name": "variable.parameter.index.tensy" }
           ]
         },
         {
-          "match": "\\|([A-Za-z_][\\w']*)\\|",
-          "captures": { "1": { "name": "variable.parameter.index.tensy" } }
-        },
-        {
-          "match": "\\b(for)\\s+((?:[A-Za-z_][\\w']*\\s*)+)(?=\\.)",
-          "captures": { "1": { "name": "keyword.control.tensy" }, "2": { "name": "variable.parameter.index.tensy" } }
+          "begin": "\\b(for)\\b",
+          "end": ":|$",
+          "beginCaptures": { "1": { "name": "keyword.control.tensy" } },
+          "endCaptures": { "0": { "name": "keyword.operator.tensy" } },
+          "patterns": [
+            { "include": "#comment" },
+            { "match": "<", "name": "keyword.operator.tensy" },
+            { "begin": "(?<=<)", "end": "(?=[:,]|$)", "patterns": [{ "include": "#expr" }] },
+            { "match": ",", "name": "punctuation.separator.tensy" },
+            { "match": "[A-Za-z_][\\w']*", "name": "variable.parameter.index.tensy" }
+          ]
         },
         {
           "match": "\\b(scan|fold)\\s+([A-Za-z_][\\w']*)",
           "captures": { "1": { "name": "keyword.control.tensy" }, "2": { "name": "variable.parameter.index.tensy" } }
         }
       ]
+    },
+    "row": {
+      "begin": "(?<![A-Za-z0-9_'\\)\\]}])\\[(?!\\s*[A-Za-z_][\\w'\\s]*:)", "end": "\\]",
+      "beginCaptures": { "0": { "name": "punctuation.bracket.tensy" } },
+      "endCaptures": { "0": { "name": "punctuation.bracket.tensy" } },
+      "patterns": [{ "include": "#row" }, { "include": "#expr" }]
     },
     "number": { "match": "\\b\\d+(\\.\\d+)?([eE][-+]?\\d+)?\\b", "name": "constant.numeric.tensy" },
     "expr": {
@@ -68,7 +84,7 @@
         { "match": "\\b(type|index)\\b", "name": "keyword.other.tensy" },
         { "match": "\\b(float|int|bool)\\b", "name": "support.type.tensy" },
         { "match": "\\b(inf|pi|true|false)\\b", "name": "constant.language.tensy" },
-        { "match": "\\b(sum|mean|max|min|prod|exp|log|sqrt|sin|cos|tan|tanh|abs|erf|floor|ceil|round|sign|stopgrad)\\b(?=\\s*[({])", "name": "support.function.builtin.tensy" },
+        { "match": "\\b(sum|mean|max|min|prod|any|all|argmax|argmin|argsort|grad|value_and_grad|exp|log|sqrt|sin|cos|tan|tanh|abs|erf|floor|ceil|round|sign|stopgrad)\\b(?=\\s*[({])", "name": "support.function.builtin.tensy" },
         { "match": "\\b[A-Z][\\w']*", "name": "entity.name.type.tensy" },
         { "match": "\\b[A-Za-z_][\\w']*(?=\\()", "name": "entity.name.function.call.tensy" },
         { "match": "(?<=\\.)[A-Za-z_][\\w']*", "name": "variable.other.member.tensy" },
