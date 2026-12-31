@@ -72,17 +72,22 @@ type printer struct {
 
 // Module writes a function @main that returns outs.
 func (g *Graph) Module(args, outs []*Node) string {
-	return g.ModuleWithCasts(args, outs, nil)
+	return g.ModuleFromHalves(args, outs, nil)
 }
 
 func (g *Graph) printer() *printer {
 	return &printer{names: map[*Node]string{}, isArg: map[*Node]bool{}, pad: "    ", users: map[*Node][]*Node{}, picks: map[*Node][]*Node{}, isFixed: map[*Node]bool{}, locs: map[string]int{}, gpu: g.GPU, top: g.top, funcs: map[string]func() string{}}
 }
 
-// ModuleWithCasts writes @main, declaring any argument in cast with cast[a] and converting it to a.DT at entry.
-func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) string {
+// Halves turns integers of 64 bits into twice as many of 32, along a new last axis.
+func (g *Graph) Halves(x *Node) *Node {
+	return g.intern(&Node{Op: "bitcast_convert", In: []*Node{x}, Dims: append(slices.Clone(x.Dims), 2), DT: "i32"})
+}
+
+// ModuleFromHalves writes @main, where some of the arguments arrive as Halves makes them.
+func (g *Graph) ModuleFromHalves(args, outs []*Node, halves map[*Node]bool) string {
 	p := g.printer()
-	text := p.function("@main", args, outs, cast)
+	text := p.function("@main", args, outs, halves)
 	for _, name := range slices.Sorted(maps.Keys(p.funcs)) {
 		text += p.funcs[name]()
 	}
@@ -94,15 +99,16 @@ func (g *Graph) ModuleWithCasts(args, outs []*Node, cast map[*Node]string) strin
 }
 
 // function writes a function that returns outs.
-func (p *printer) function(name string, args, outs []*Node, cast map[*Node]string) string {
+func (p *printer) function(name string, args, outs []*Node, halves map[*Node]bool) string {
 	var decls, types, names []string
 	for i, a := range args {
 		argName := fmt.Sprintf("%%arg%d", i)
 		p.isArg[a] = true
-		if dt := cast[a]; dt != "" && dt != a.DT {
-			decls = append(decls, argName+": "+Type(a.Dims, dt))
+		if halves[a] {
+			two := Type(append(slices.Clone(a.Dims), 2), "i32")
+			decls = append(decls, argName+": "+two)
 			wide := p.fresh()
-			p.line("%s = stablehlo.convert %s : (%s) -> %s", wide, argName, Type(a.Dims, dt), a.typ())
+			p.line("%s = stablehlo.bitcast_convert %s : (%s) -> %s", wide, argName, two, a.typ())
 			p.names[a] = wide
 		} else {
 			decls = append(decls, argName+": "+a.typ())
@@ -397,7 +403,7 @@ func (p *printer) write(n *Node) {
 		put("stablehlo.constant dense<%s> : %s", text, n.typ())
 	case "iota":
 		put("stablehlo.iota dim = 0 : %s", n.typ())
-	case "convert", "reshape":
+	case "convert", "reshape", "bitcast_convert":
 		put("stablehlo.%s %s : (%s) -> %s", n.Op, in(0), n.In[0].typ(), n.typ())
 	case "erf":
 		put("chlo.erf %s : %s -> %s", in(0), n.typ(), n.typ())

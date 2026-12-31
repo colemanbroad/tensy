@@ -303,6 +303,22 @@ func pullback(t *testing.T, files []*syntax.File, fn string, o compile.Options, 
 	return forward.Module, all
 }
 
+// A backward pass that repeats steps draws the numbers of the forward pass, though JAX has no integers of 64 bits to hand it the seed.
+func TestSeedsSurvive(t *testing.T) {
+	src := "noisy(x[i], seed : int)\n    key = hash(seed, 7)\n    y = fold s < 3 with y = x:\n        noise = for i < x.i: normal(hash(key, s, i))\n        tanh(y * noise)\n    sum{i} y\n"
+	files := load(t, "", src)
+	in := map[string][]float64{"x": {0.3, -0.5, 0.8, 1.1}, "seed": {5}, "ct.out": {1}}
+	o := compile.Options{Dims: map[string]int64{"i": 4}, Float: "f64", Grad: "x"}
+	want := run(t, compiled(t, files, "noisy", o), in)[1]
+	o.Grad, o.Short = "", true
+	for _, text := range []string{"noisy/y: save", "noisy/y: recompute"} {
+		o.Plan = planned(t, text)
+		if _, got := pullback(t, files, "noisy", o, in); !near(got["grad.x"], want) {
+			t.Errorf("with %s, the gradient is %v, want %v", text, got["grad.x"], want)
+		}
+	}
+}
+
 // A pullback takes a gradient for each floating result and returns one for each floating parameter.
 func TestPullback(t *testing.T) {
 	files := load(t, "", "type P\n    w b : [k]float\nf(p : P, x[n k], at : [n]&k) = (x * p.w)[k=at], at + 1, P(w=2 * p.w, b=x[n=0])\ncount(at : [n]int) = sum{n} at\n")

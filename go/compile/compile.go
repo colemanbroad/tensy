@@ -401,7 +401,7 @@ func (c *Compiler) splitPull(m *Module, fwdOuts []*graph.Node) []*graph.Node {
 		}
 	}
 	var bwdArgs []*graph.Node
-	cast := map[*graph.Node]string{}
+	halves := map[*graph.Node]bool{}
 	for _, a := range usedOrig {
 		bwdArgs = append(bwdArgs, a)
 		bwd.Inputs = append(bwd.Inputs, origByNode[a])
@@ -414,8 +414,7 @@ func (c *Compiler) splitPull(m *Module, fwdOuts []*graph.Node) []*graph.Node {
 		path := fmt.Sprintf("res.%d", i)
 		outNode := r
 		if c.opts.Short && r.DT == "i64" {
-			outNode = c.g.Convert(r, "i32")
-			cast[r] = "i32"
+			outNode, halves[r] = c.g.Halves(r), true // a seed needs all of its bits
 		}
 		leaf := Leaf{Path: path, Dims: outNode.Dims, DType: outNode.DT}
 		fwdOuts = append(fwdOuts, outNode)
@@ -429,7 +428,7 @@ func (c *Compiler) splitPull(m *Module, fwdOuts []*graph.Node) []*graph.Node {
 	}
 	m.Backward = bwd
 	bwdOuts = c.watch(bwd, bwdArgs, bwdOuts)
-	bwd.MLIR = c.g.ModuleWithCasts(bwdArgs, bwdOuts, cast)
+	bwd.MLIR = c.g.ModuleFromHalves(bwdArgs, bwdOuts, halves)
 	return fwdOuts
 }
 
