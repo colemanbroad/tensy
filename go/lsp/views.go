@@ -145,7 +145,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		code, comment = "# "+s.Name+".tensy", introduction(source(s.Def.File))
 	case "constant":
 		if typ != "" {
-			note = "`" + s.Name + " : " + typ + "`"
+			note = "`" + syntax.Typed(s.Name, typ) + "`"
 			code += f.legend(typ, source, at.File)
 		}
 	case "tag":
@@ -171,7 +171,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		if fn := f.function(s.Owner); fn != nil {
 			for _, p := range fn.Params {
 				if p.Type != nil && slices.ContainsFunc(p.Type.Slots, func(x syntax.Slot) bool { return x.Name == s.Name }) {
-					note = "Index of `" + p.ID + " : " + p.Type.String() + "`."
+					note = "Index of `" + syntax.Typed(p.ID, p.Type.String()) + "`."
 					break
 				}
 			}
@@ -180,7 +180,10 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 			}
 		}
 	default:
-		code, note = s.Name+" : "+typ+f.legend(typ, source, at.File, s.Def.File), fmt.Sprintf("%s of `%s`", s.Kind, s.Owner[strings.LastIndex(s.Owner, " ")+1:])
+		if code = syntax.Typed(s.Name, typ); s.Kind == "field" {
+			code = s.Name + " : " + typ // as in its type
+		}
+		code, note = code+f.legend(typ, source, at.File, s.Def.File), fmt.Sprintf("%s of `%s`", s.Kind, s.Owner[strings.LastIndex(s.Owner, " ")+1:])
 	}
 	parts := []string{"```tensy\n" + code + "\n```", meaning, note, comment, f.usage(s), f.compiled(s, at, source)}
 	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "\n\n")

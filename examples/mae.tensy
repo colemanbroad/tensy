@@ -31,7 +31,7 @@ normalize(patch[v ...])
     centered = patch - mean{v} patch
     centered / sqrt((sum{v} centered^2) / (patch.v - 1) + 1e-6)
 
-mae(w : Weights, clean[b ch vz vy vx], view[b ch vz vy vx], visible : [b seen]&tok, hidden : [b masked]&tok)
+mae(w : Weights, clean[b ch vz vy vx], view[b ch vz vy vx], visible[b seen]&tok, hidden[b masked]&tok)
     # Only visible tokens enter the encoder.
     patches = vit3d.patchembed(view, w.enc.wp, w.enc.bp)
     tokens  = (patches + vit3d.positions(patches, patches.dim)){(gz gy gx) → tok}

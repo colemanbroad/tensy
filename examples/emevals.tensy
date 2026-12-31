@@ -25,7 +25,7 @@ ratio(x, y) = x / y if y > 0 else 0
 
 # Adds up x where object t meets segment s, for ids below nt and ns. With x = 1 this counts
 # their shared voxels, and x = 0 leaves out a voxel. Compiles to one scatter over p.
-overlap(truth : [(p)]&t, pred : [(p)]&s, x[(p)], nt : int, ns : int) → [t s]
+overlap(truth[(p)]&t, pred[(p)]&s, x[(p)], nt : int, ns : int) → [t s]
     pair = truth * ns + pred
     (for q < nt * ns: sum{p} x * (pair == q)){q → (t s<ns)}
 
@@ -36,7 +36,7 @@ type Errors
 
 # An object in 3 segments has 2 false splits, and a segment with 3 objects has 2 false
 # merges. Overlaps of up to `spare` voxels don't count, and neither does background.
-errors(n : [t s]int, spare) → Errors
+errors(n[t s]int, spare) → Errors
     meet   = for t s: t > 0 and s > 0 and n > spare
     pieces = sum{s} meet
     inside = sum{t} meet
@@ -47,7 +47,7 @@ errors(n : [t s]int, spare) → Errors
 
 # Variation of information in bits. `split` says how uncertain the segment of a
 # voxel is once you know its object, so false splits raise it. False merges raise `merge`.
-voi(n : [t s]int)
+voi(n[t s]int)
     m     = n{t[1:]}
     split = sum{t s} (m * log((sum{s} m) / m) if m > 0 else 0)
     merge = sum{t s} (m * log((sum{t} m) / m) if m > 0 else 0)
@@ -55,7 +55,7 @@ voi(n : [t s]int)
     ratio(split, bits), ratio(merge, bits)
 
 # Adapted Rand error (SNEMI3D): 1 - F-score for finding the pairs of voxels in one object.
-rand_error(n : [t s]int)
+rand_error(n[t s]int)
     m = n{t[1:]}
     1 - ratio(2 * sum{t s} m^2, (sum{t} (sum{s} m)^2) + sum{s} (sum{t} m)^2)
 
@@ -64,7 +64,7 @@ type Matches
 
 # Panoptic quality (Kirillov et al.) is sq * rq. A segment matches an object if
 # their IoU is above 0.5. sq is the mean IoU of the matches, and rq their F-score.
-pq(n : [t s]int) → Matches
+pq(n[t s]int) → Matches
     real  = sum{s} n
     found = sum{t} n
     iou   = for t s: ratio(n, real + found - n)
@@ -81,7 +81,7 @@ type Classes
     iou dice accuracy : float
 
 # Mean IoU and Dice of the classes that occur, and the share of correct voxels.
-semantic(n : [t s]int) → Classes
+semantic(n[t s]int) → Classes
     assert n.t == n.s
     real  = sum{s} n
     found = sum{t} n
@@ -102,7 +102,7 @@ type Tracing
 # average, before an error. An edge counts if both of its nodes are in one segment that
 # belongs to no other neuron. Neurons with up to `spare` nodes in a segment don't merge it.
 # n = overlap(neuron, seg, for v < seg.v: 1, nt, ns) counts nodes. voi(n) and errors(n, spare) score those too.
-erl(n : [t s]int, neuron : [v]&t, seg : [v]&s, place[v k], a : [e]&v, b : [e]&v, spare) → Tracing
+erl(n[t s]int, neuron[v]&t, seg[v]&s, place[v k], a[e]&v, b[e]&v, spare) → Tracing
     assert neuron.v == seg.v == place.v
     inside  = n > spare
     shared  = (sum{t} inside) > 1

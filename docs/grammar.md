@@ -214,7 +214,7 @@ Leave out an end of a slice to start at the first entry or stop after the last o
 count from the back with `z.t`:
 
 ```tensy
-next_token(z[t word], text : [t]&word) = mean{t} xent(z{t[:z.t - 1]}, text{t[1:]})
+next_token(z[t word], text[t]&word) = mean{t} xent(z{t[:z.t - 1]}, text{t[1:]})
 ```
 
 Both slices need the same number of entries, which the compiler checks. The ends are
@@ -238,7 +238,7 @@ select along any index. So is the result of arithmetic on a position, but
 `if` and `max` of positions still give a position.
 
 ```tensy
-lookup(table[word dim], text : [t]&word) = table[word=text]
+lookup(table[word dim], text[t]&word) = table[word=text]
 ```
 
 A position only fits an array that is as long along `i` as the one that it was found in.
@@ -257,9 +257,9 @@ caller's positions belong to. Below, the result of `votes` has the index `class`
 don't say how many there could be, so that number is a parameter.
 
 ```tensy
-count(x : [n]&i, most : int) → [i] = for i < most: sum{n} (x == i)
+count(x[n]&i, most : int) → [i] = for i < most: sum{n} (x == i)
 
-votes(label : [n]&class, classes : int) → [class] = count(label, classes) / label.n
+votes(label[n]&class, classes : int) → [class] = count(label, classes) / label.n
 ```
 
 ## Functions
@@ -309,7 +309,8 @@ needs a `Position`. A list can match any index.
 | `x[i]` | has index `i` and no other |
 | `x[i ...]` | may have more. They pass through to the result |
 | `x[(i)]` | `i` may also stand for several indices, as in `softmax{(h w)}(x)`. If the function joins them, their order matters and the call has to list them |
-| `x : [i]int` | an element type: `float`, `int`, `bool`, `&j` or a record. Without one, any type goes |
+| `x[i]int` | an element type: `float`, `int`, `bool`, `&j` or a record. Without one, any type goes. `x : [i]int` means the same, and `tensy fmt` writes the short form |
+| `n : int` | an element type without indices, after a colon |
 | `lr` | any value. Its indices pass through, as with `...` |
 
 The names after `→` in a call rename the result. They follow the order of the
@@ -390,7 +391,7 @@ type Layer
 
 dense(x[i ...], w : Layer) = x *i w.k + w.b
 
-average(ws : [m]Layer) = mean{m} ws
+average(ws[m]Layer) = mean{m} ws
 
 blend(a, p : Layer, q : Layer) = Layer(k=a * p.k + (1 - a) * q.k, b=a * p.b + (1 - a) * q.b)
 ```
@@ -646,7 +647,7 @@ record    = "type" NAME NEWLINE INDENT (NAME+ ":" type NEWLINE)+ DEDENT
 indices   = "index" NEWLINE INDENT (NAME+ [":" NAME] NEWLINE)+ DEDENT
 function  = NAME "(" [param ("," param)*] ")" ["→" type] ("=" values NEWLINE | body)
 constant  = assign
-param     = NAME [shape | ":" type]
+param     = NAME [shape [elem] | ":" type]     # y[i j]int, or y : [i j]int
 type      = shape [elem] | elem
 shape     = "[" (NAME ["<" size] | "(" NAME ")" | "...")* "]"
 size      = NUMBER | NAME ("." NAME)*          # 3, n or w.k.r

@@ -34,7 +34,7 @@ eps(x[d ...], tv[...], w : DenW) → [d ...]
     silu(x *d w.w1 + temb(tv, w.om) *{j f} w.wt + w.c1) *k w.w2 + w.c2
 
 # Adds noise ep to x0 up to step tt, then scores the prediction of ep.
-loss(w : DenW, x0[b d], ep[b d], tt : [b]&t, ab[t])
+loss(w : DenW, x0[b d], ep[b d], tt[b]&t, ab[t])
     at = ab[t=tt]
     mse(eps(sqrt(at) * x0 + sqrt(1 - at) * ep, tt, w), ep)
 

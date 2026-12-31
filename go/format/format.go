@@ -1,5 +1,5 @@
 // Package format lays out Tensy source and checks its style.
-// It only changes spelling and spacing, so the tokens stay the same, except that Shorten drops limits.
+// It only changes spelling and spacing, except that it writes f(x[i]int) for f(x : [i]int), and that Shorten drops limits.
 package format
 
 import (
@@ -33,6 +33,13 @@ func Source(src string, ascii bool) string {
 	tokens, comments, err := syntax.Lex("", strings.Join(lines, "\n"))
 	if err != nil {
 		return src
+	}
+	if found := colons(tokens); len(found) > 0 {
+		for _, t := range slices.Backward(found) {
+			line := []rune(lines[t.Line-1])
+			lines[t.Line-1] = strings.TrimRight(string(line[:t.Col]), " ") + strings.TrimLeft(string(line[t.End:]), " ")
+		}
+		return Source(strings.Join(lines, "\n"), ascii)
 	}
 	byLine := map[int][]syntax.Token{}
 	for _, t := range append(tokens, comments...) {
@@ -143,6 +150,31 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool, sizes m
 		r.split = -1
 	}
 	return r
+}
+
+// colons finds each : in a signature that the indices of a parameter can do without, as in f(x : [i j]int).
+func colons(tokens []syntax.Token) (out []syntax.Token) {
+	depth, inside := 0, false // whether the open parentheses belong to a signature
+	for i, t := range tokens[:max(0, len(tokens)-1)] {
+		next := tokens[i+1].Text
+		if depth == 0 && t.Col == 0 {
+			inside = t.Kind == "name" && next == "("
+		}
+		if inside && depth == 1 && t.Text == ":" && next == "[" {
+			end := i + 1 + slices.IndexFunc(tokens[i+1:], func(t syntax.Token) bool { return t.Text == "]" })
+			if end > i && end+1 < len(tokens) && (tokens[end+1].Kind == "name" || tokens[end+1].Text == "&") {
+				out = append(out, t)
+			}
+		}
+		switch {
+		case t.Kind != "op":
+		case strings.Contains("([{", t.Text):
+			depth++
+		case strings.Contains(")]}", t.Text):
+			depth--
+		}
+	}
+	return out
 }
 
 // sizes finds the < of lengths as in [j<3 d] and x{e → (h<4 w)}, which have no spaces around them.

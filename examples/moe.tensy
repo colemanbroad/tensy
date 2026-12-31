@@ -20,7 +20,7 @@ type Weights
 topk(z[e ...], k : int) → [r ...]&e = smallest{e → r}(-z, k)
 
 # Balances the load: large when popular experts also get high probability.
-aux_loss(z[n e], picks : [n r]&e)
+aux_loss(z[n e], picks[n r]&e)
     share = for e: mean{n r} (picks == e)
     z.e * (share *e mean{n} softmax{e}(z))
 

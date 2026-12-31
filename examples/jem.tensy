@@ -145,7 +145,7 @@ tokens(x[gz gy gx ...]) → [tok ...] = x{(gz gy gx) → tok}
 
 # Compares pairwise similarities of student s and teacher t at sm random tokens.
 # Padding when fewer than sm overlap contributes to neither sum in wmean.
-structure(s[b gz gy gx dim], t[b gz gy gx dim], noise[b gz gy gx], overlap : [b gz gy gx]bool, sh : SHeadW)
+structure(s[b gz gy gx dim], t[b gz gy gx dim], noise[b gz gy gx], overlap[b gz gy gx]bool, sh : SHeadW)
     pick  = smallest{tok → tok'}(tokens(noise if overlap else inf), sm)
     pairs = pairmask{tok' → tok' tok"}(tokens(overlap)[tok=pick])
     u     = l2norm{sdim}(shead(tokens(s)[tok=pick], sh), 1e-6)

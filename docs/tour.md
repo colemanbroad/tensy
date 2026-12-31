@@ -68,7 +68,7 @@ a dense table contains a trillion entries. An edge list lets us compute
 one distance per edge. For the triangle, keep just AB and AC.
 
 ```tensy
-edge_lengths(x[i d], a : [e]&i, b : [e]&i) = sqrt(sum{d} (x[i=a] - x[i=b])^2)
+edge_lengths(x[i d], a[e]&i, b[e]&i) = sqrt(sum{d} (x[i=a] - x[i=b])^2)
 
 sides() = edge_lengths(triangle(), [e: 0, 0], [e: 1, 2])
 ```

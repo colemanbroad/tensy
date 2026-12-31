@@ -146,7 +146,7 @@ func (s *Server) check(r checkRequest) any {
 	for _, f := range files[1].Funcs {
 		info := funcInfo{Name: f.ID, Line: f.Line, Locals: map[string]string{}, Return: report.Types[f.Pos]}
 		for _, p := range f.Params {
-			info.Params = append(info.Params, p.ID+" : "+report.Types[p.Pos])
+			info.Params = append(info.Params, syntax.Typed(p.ID, report.Types[p.Pos]))
 		}
 		for _, slot := range f.Slots() {
 			out.Indices = append(out.Indices, slot.Name)

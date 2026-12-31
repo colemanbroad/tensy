@@ -422,12 +422,13 @@ activations(x[i]) → Curves
     if (encFn) {
       // Check locals
       if (encFn.locals && encFn.locals[word]) {
-        head = `${word} : ${encFn.locals[word]}`;
+        const type = encFn.locals[word];
+        head = type.startsWith('[') ? word + type : `${word} : ${type}`;
         sub = `local in ${encFn.name}`;
       } else {
         // Check params
         for (const p of encFn.params || []) {
-          const [pname, pshape] = p.split(' : ');
+          const pname = p.split(/[[ ]/)[0];
           if (pname === word) {
             head = p;
             sub = `param of ${encFn.name}`;
@@ -545,7 +546,7 @@ activations(x[i]) → Curves
     elGrad.innerHTML = '<option value="">off</option>';
     if (curFn) {
       for (const p of curFn.params || []) {
-        const pname = p.split(' : ')[0].trim();
+        const pname = p.split(/[[ ]/)[0];
         if (!pname) continue;
         const opt = document.createElement('option');
         opt.value = pname;

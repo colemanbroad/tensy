@@ -98,7 +98,7 @@ tril_solve(l[i j ...], b[i ...]) → [i ...]
 # Scaled dot-product attention. q keeps its other indices, such as its positions.
 attn(q[d ...], k[(s) d ...], v[(s) e ...]) = softmax{s}(q *d k / sqrt(q.d)) *s v
 
-attn_masked(q[d ...], k[(s) d ...], v[(s) e ...], mk : [(s) ...]bool)
+attn_masked(q[d ...], k[(s) d ...], v[(s) e ...], mk[(s) ...]bool)
     z = q *d k / sqrt(q.d)
     softmax{s}(z if mk else -inf) *s v
 
@@ -110,7 +110,7 @@ pairmask(a[i ...]) → [i j ...] = for i j: a * a{i → j} * (i ≠ j)
 # ---- losses ----
 
 # Cross-entropy of logits z against the correct position y.
-xent(z[i ...], y : [...]&i) = lse{i}(z) - z[i=y]
+xent(z[i ...], y[...]&i) = lse{i}(z) - z[i=y]
 
 mse(a[(i)], b[(i)]) = mean{i} (a - b)^2
 

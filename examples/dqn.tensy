@@ -21,13 +21,13 @@ type Move
     r dn : float
 
 # w scores each action a. wt is the target network.
-tdloss(w[f a], wt[f a], batch : [m]Move)
+tdloss(w[f a], wt[f a], batch[m]Move)
     best = max{a} batch.o2 *f wt
     goal = batch.r + gm * (1 - batch.dn) * best
     mean{m} ((batch.o *f w)[a=batch.a] - goal)^2
 
 # ix[s m] are the buffer slots that step s learns from.
-dqn(w[f a], moves : [s]Move, ix : [s m]&c, slots : int) → [f a]
+dqn(w[f a], moves[s]Move, ix[s m]&c, slots : int) → [f a]
     buffer, trained, wt = fold s with buffer = (for c < slots: 0 * moves[s=0]), w = w, wt = w:
         buffer' = for c: moves if c == s % slots else buffer
         wt'     = w if s % ku == 0 else wt

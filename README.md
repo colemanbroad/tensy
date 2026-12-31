@@ -277,7 +277,7 @@ equal length. Entry `e` gives the source and destination of a directed
 edge. Each node receives the mean of its incoming feature vectors.
 
 ```tensy
-neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
+neighbor_mean(x[v d], src[e]&v, dst[e]&v) → [v d]
     total = for v: sum{e} x[v=src] * (dst == v)
     count = for v: sum{e} (dst == v)
     total / (count if count > 0 else 1)
@@ -631,16 +631,16 @@ a force contribution from each one. Differentiating the sum assembles
 these contributions at the vertices.
 
 ```tensy
-neo_hookean(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], mu, lam) → [e]
+neo_hookean(y[v d'<2], node[e a<3]&v, basis_grad[e a<3 d<2], mu, lam) → [e]
     f     = y[v=node] *a basis_grad
     det   = f[d'=0 d=0] * f[d'=1 d=1] - f[d'=0 d=1] * f[d'=1 d=0]
     norm2 = sum{d' d} f^2
     mu / 2 * (norm2 - 2) - mu * log(det) + lam / 2 * log(det)^2
 
-stored(y[v d'<2], node : [e a<3]&v, basis_grad[e a<3 d<2], area[e], mu, lam)
+stored(y[v d'<2], node[e a<3]&v, basis_grad[e a<3 d<2], area[e], mu, lam)
     area *e neo_hookean(y, node, basis_grad, mu, lam)
 
-elasticity(x[v d<2], y[v d'<2], node : [e a<3]&v, mu, lam)
+elasticity(x[v d<2], y[v d'<2], node[e a<3]&v, mu, lam)
     assert x.v == y.v
     area, basis_grad = poisson.triangle_geometry(x, node)
     energy, g        = value_and_grad{y}(stored)(y, node, basis_grad, area, mu, lam)

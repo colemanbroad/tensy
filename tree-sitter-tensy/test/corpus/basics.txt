@@ -266,7 +266,7 @@ f(x[p r], n) = x{p[n:x.p - 1] r[:2] → q s}{s[1:]}[q=0]
 Assertions and positions
 ==================
 
-f(x[p], y[p], at : [e]&y.p) → [p]
+f(x[p], y[p]float, at : [e]&y.p, to[e]&y.p) → [p]
     assert out.p == x.p // 2 and y.p == out.p
     x
 
@@ -276,7 +276,8 @@ f(x[p], y[p], at : [e]&y.p) → [p]
   (function_definition (identifier)
     (parameter_list
       (parameter (identifier) (type (shape (index))))
-      (parameter (identifier) (type (shape (index))))
+      (parameter (identifier) (type (shape (index)) (identifier)))
+      (parameter (identifier) (type (shape (index)) (position_type (identifier) (identifier))))
       (parameter (identifier) (type (shape (index)) (position_type (identifier) (identifier)))))
     (type (shape (index)))
     (block

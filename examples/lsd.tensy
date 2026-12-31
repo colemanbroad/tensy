@@ -37,7 +37,7 @@ correlation(m[...], mu1[...], mu2[...], v1[...], v2[...])
     clamp((m - mu1 * mu2) / (norm if norm > 1e-6 else 1e-6), -1, 1)
 
 # Local statistics of the object `id`.
-describe(seg : [z y x]int, coords[d<3 z y x], id : int, gz[kz], gy[ky], gx[kx], sigma[d<3]) → [z y x]Descriptor
+describe(seg[z y x]int, coords[d<3 z y x], id : int, gz[kz], gy[ky], gx[kx], sigma[d<3]) → [z y x]Descriptor
     m    = 1.0 if seg == id else 0.0
     mc   = coords * m
     cnt0 = blur3(m, gz, gy, gx)
@@ -59,7 +59,7 @@ describe(seg : [z y x]int, coords[d<3 z y x], id : int, gz[kz], gy[ky], gx[kx], 
 
 # Descriptors of every object in lbs. Labels below 1 are padding. The filters
 # span nz × ny × nx voxels, with standard deviations sv in voxels of size vs.
-lsd(seg : [z y x]int, lbs : [lb]int, sv[d<3], vs[d<3], nz : int, ny : int, nx : int) → [z y x]Descriptor
+lsd(seg[z y x]int, lbs[lb]int, sv[d<3], vs[d<3], nz : int, ny : int, nx : int) → [z y x]Descriptor
     sigma  = sv * vs
     gz     = gaussian{→ kz}(nz, sv[d=0])
     gy     = gaussian{→ ky}(ny, sv[d=1])

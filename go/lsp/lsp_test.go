@@ -208,14 +208,14 @@ type Layer
     b : [o]float
 
 # Apply one layer.
-dense(x : [i ...]float, w : Layer) = x *i w.k + w.b
+dense(x[i ...]float, w : Layer) = x *i w.k + w.b
 square(x[i]) = sum{i} x^2
 `
 
 const app = `gap = 3
 eps = 0.5
 
-loss(x : [n i]float, w : lib.Layer, t : [n]&o)
+loss(x[n i]float, w : lib.Layer, t[n]&o)
     y = lib.dense(x, w)
     v = y + eps
     z = for n: v[o=t]
@@ -235,7 +235,7 @@ func TestEditor(t *testing.T) {
 		method, mark string
 		want         []string
 	}{
-		{"hover", "de‸nse(x, w)", []string{"dense(x : [i ...]float, w : Layer) → [o ...]float", "# here: [", "Apply one layer."}},
+		{"hover", "de‸nse(x, w)", []string{"dense(x[i ...]float, w : Layer) → [o ...]float", "# here: [", "Apply one layer."}},
 		{"hover", "sq‸uare(w.b)", []string{"# here: square{o} → float"}},
 		{"hover", "w : lib.La‸yer", []string{"type Layer", "k : [i o]float", "Weights of one layer."}},
 		{"hover", "li‸b.dense", []string{"# lib.tensy", "Weights of one layer."}},
@@ -243,9 +243,9 @@ func TestEditor(t *testing.T) {
 		{"definition", "li‸b.dense", []string{"lib.tensy", `"line":0`}},
 		{"definition", "w : lib.La‸yer", []string{"lib.tensy", `"line":1`}},
 		{"rename", "li‸b.dense", []string{"rename the file lib.tensy itself"}},
-		{"hover", "‸v[o=t]", []string{"v : [o]float", "local of `loss`"}},
+		{"hover", "‸v[o=t]", []string{"v[o]float", "local of `loss`"}},
 		{"hover", "v[‸o=t]", []string{"index o", "First used on line 4."}},
-		{"hover", "sum{‸n} z", []string{"Index of `x : [n i]float`"}},
+		{"hover", "sum{‸n} z", []string{"Index of `x[n i]float`"}},
 		{"hover", "sum{‸j}", []string{"index j\nj < gap"}},
 		{"hover", "+ e‸ps", []string{"eps = 0.5", "eps : float"}},
 		{"definition", "de‸nse(x, w)", []string{"lib.tensy", `"line":6`}},
@@ -419,7 +419,7 @@ func TestMains(t *testing.T) {
 	if got := c.open("a.tensy", text); got != "[]" {
 		t.Fatal(got)
 	}
-	for _, x := range [][2]string{{"‸main", "main(x[i k]) → [i]float"}, {"‸y = ", "y : [i]float"}, {"‸y = ", "local of `main`"}, {"main(‸x", "x : [i k]float"}} {
+	for _, x := range [][2]string{{"‸main", "main(x[i k]) → [i]float"}, {"‸y = ", "y[i]float"}, {"‸y = ", "local of `main`"}, {"main(‸x", "x[i k]float"}} {
 		if got := c.ask("hover", "a.tensy", text, x[0]); !strings.Contains(got, x[1]) {
 			t.Errorf("hover at %s gave %s without %s", x[0], got, x[1])
 		}
@@ -455,14 +455,14 @@ func TestIndices(t *testing.T) {
 		want             []string
 	}{
 		{"hover", "for ‸p' < n", "", []string{"index p' : Position\np' < n\n", "\n\nplace"}},
-		{"hover", "[b p ‸c], w", "", []string{"index c : Channel", "\n\nfeature", "Index of `x : [b p c]`"}},
+		{"hover", "[b p ‸c], w", "", []string{"index c : Channel", "\n\nfeature", "Index of `x[b p c]`"}},
 		{"hover", "w[c ‸k]", "", []string{"index k\n", "\n\nclass"}},
 		{"hover", "‸c m :", "", []string{"index c : Channel", "\n\nfeature"}},
 		{"hover", ": Chan‸nel", "", []string{"tag Channel", "Tag of `c`, `m`."}},
 		{"hover", "at‸tn(", "", []string{"# here: attn{c p' c} →"}},
 		{"hover", "at‸tn(", "", []string{"s : Position  # entry that attention reads", "[b p c]float\nindex\n    c : Channel   # feature\n    p : Position  # place\n    b : Batch     # example\n```"}},
 		{"hover", "‸pool(x", "", []string{"→ [b p' c]float\n    where out.p' = x.p // 2\nindex\n    b : Batch     # example\n    p : Position  # place\n    c : Channel   # feature\n```"}},
-		{"hover", ", ‸w[c", "", []string{"w : [c k]float\nindex\n    c : Channel  # feature\n    k            # class\n```"}},
+		{"hover", ", ‸w[c", "", []string{"w[c k]float\nindex\n    c : Channel  # feature\n    k            # class\n```"}},
 		{"hover", "pool(x[‸b", "", []string{"Only passed along. Every `b` is computed on its own, in the same way."}},
 		{"hover", "pool(x[b ‸p", "", []string{"Used by\n- `x.p`, `[p=…]`"}},
 		{"hover", "self(x[b ‸p", "", []string{"Renamed to `p'`."}},
@@ -560,8 +560,8 @@ func TestPlanFiles(t *testing.T) {
 		method, mark string
 		want         []string
 	}{
-		{"hover", "loss/‸y:         bf16", []string{"y : [n o]float", "local of `loss`", "Leads to", "loss/y"}},
-		{"hover", "‸loss/acc", []string{"loss(x : [n i]float", "Leads to"}},
+		{"hover", "loss/‸y:         bf16", []string{"y[n o]float", "local of `loss`", "Leads to", "loss/y"}},
+		{"hover", "‸loss/acc", []string{"loss(x[n i]float", "Leads to"}},
 		{"hover", "y/den‸se", []string{"Apply one layer.", "loss/y/dense"}},
 		{"hover", "recom‸pute", []string{"Repeat the steps"}},
 		{"hover", "log squ‸are", []string{"square(x[i]) → float"}},

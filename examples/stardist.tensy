@@ -71,7 +71,7 @@ net(image[h w], p : Weights) → [h w]Star
 
 # Distance to the nearest pixel with another label, as a share of the largest
 # one in the nucleus. Searching columns and then rows finds it exactly.
-central(label : [h w]int, most : int) → [h w]
+central(label[h w]int, most : int) → [h w]
     far  = label.h^2 + label.w^2
     down = min{h'} for h w h': (h - h')^2 if label{h → h'} ≠ label else far
     near = for h w w': down{w → w'} if label{w → w'} == label else 0
@@ -86,7 +86,7 @@ rays(n : int)
 
 # Walks along each ray, pixel by pixel, until the label changes. Half a pixel
 # puts the edge between the last one inside and the first one outside.
-distances(label : [h w]int, n : int, reach : int) → [h w ray]
+distances(label[h w]int, n : int, reach : int) → [h w ray]
     down, right = rays(n)
     half        = 0.5 / (abs(down) if abs(down) > abs(right) else abs(right))
     start       = for h w ray: label > 0
@@ -101,7 +101,7 @@ distances(label : [h w]int, n : int, reach : int) → [h w ray]
     for h w ray: steps + half if label > 0 else 0
 
 # Distances count more in the middle of a nucleus, and should be small outside.
-loss(p : Weights, image[b h w], goal : [b h w]Star)
+loss(p : Weights, image[b h w], goal[b h w]Star)
     out   = for b: net(image, p)
     cross = mean{b h w} (log(1 + exp(out.sure)) - goal.sure * out.sure)
     miss  = mean{ray} abs(out.dist - goal.dist)
@@ -134,7 +134,7 @@ cover(y[i], x[i], dist[i ray], high : int, wide : int) → [i h w]bool
 # The surest star removes others if they share more than 40% of the smaller one.
 # Then the next one that is left does, and so on. `most` limits how many pixels
 # can propose a star. The result has a number for each object and 0 elsewhere.
-objects(out : [h w]Star, most : int) → [h w]int
+objects(out[h w]Star, most : int) → [h w]int
     sure  = sigmoid(out.sure){(h w) → i}
     best  = smallest(-sure, most){i' → i}
     dist  = out.dist{(h w) → i}[i=best]
@@ -171,7 +171,7 @@ nuclei(seed : int, size : int)
     light + 0.3 * noise, label
 
 # What the network should say about up to 16 nuclei, at most 24 pixels long.
-goal(label : [h w]int) → [h w]Star
+goal(label[h w]int) → [h w]Star
     Star(sure = central(label, 16), dist = distances(label, 32, 24))
 
 # ---- training ----
@@ -221,13 +221,13 @@ train(p : Weights, seed : int) → [frame]Weights
     trained
 
 # AP50, the share of matches among all true and found objects, from the F-score.
-precision(truth : [h w]int, found : [h w]int, most : int)
+precision(truth[h w]int, found[h w]int, most : int)
     one = for h < truth.h, w < truth.w: 1
     f   = emevals.pq(emevals.overlap(truth, found, one, 17, most + 1)).rq
     f / (2 - f)
 
 # The image with a line around each object.
-outlined(image[h w], label : [h w]int) → [h w rgb]
+outlined(image[h w], label[h w]int) → [h w rgb]
     edge = for h w: label ≠ label[h=h + 1] or label ≠ label[w=w + 1]
     for h w rgb: [rgb: 1, 0.6, 0] if edge else image
 

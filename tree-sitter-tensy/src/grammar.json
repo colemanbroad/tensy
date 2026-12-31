@@ -375,7 +375,7 @@
                     "type": "ALIAS",
                     "content": {
                       "type": "SYMBOL",
-                      "name": "shape_only"
+                      "name": "shaped"
                     },
                     "named": true,
                     "value": "type"
@@ -407,9 +407,26 @@
         }
       ]
     },
-    "shape_only": {
-      "type": "SYMBOL",
-      "name": "shape"
+    "shaped": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "shape"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_element"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        }
+      ]
     },
     "type": {
       "type": "CHOICE",

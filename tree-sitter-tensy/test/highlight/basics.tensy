@@ -31,10 +31,12 @@ eps = 3
 #   ^ operator
 #     ^ number
 
-look(w : GptW, tk : [t]&vo)
+look(w : GptW, tk : [t]&vo, n[t]GptW)
 #        ^ type
 #                      ^ type.builtin
 #                       ^ variable.parameter
+#                             ^ variable.parameter
+#                               ^ type
     z = w.we[vo=tk]
 #         ^ variable.other.member
 #            ^ variable.parameter

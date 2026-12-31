@@ -63,16 +63,16 @@ block(x[pos dim ...], p : BlockW)
     r = x + mha(layernorm(x, p.n1.g, p.n1.sh, 1e-5), p.at)
     r + mlp(layernorm(r, p.n2.g, p.n2.sh, 1e-5), p.ff)
 
-gpt2(tk : [pos ...]&vo, p : Weights)
+gpt2(tk[pos ...]&vo, p : Weights)
     x = fold l with x = p.we[vo=tk] + p.wp: block(x, p.bl[l=l])
     layernorm(x, p.nf.g, p.nf.sh, 1e-5) *dim p.we
 
 # ---- loss and training ----
 
-loss(p : Weights, tk : [b pos]&vo, y : [b pos]&vo) = mean{b pos} xent(gpt2(tk, p), y)
+loss(p : Weights, tk[b pos]&vo, y[b pos]&vo) = mean{b pos} xent(gpt2(tk, p), y)
 
 # AdamW: weight decay multiplies p directly, outside Adam's moments.
-train(p : Weights, tk : [s b pos]&vo, y : [s b pos]&vo) → Weights
+train(p : Weights, tk[s b pos]&vo, y[s b pos]&vo) → Weights
     trained, m, v = fold s with p = p, m = 0, v = 0:
         g  = grad{p}(loss)(p, tk, y)
         m' = d1 * m + (1 - d1) * g

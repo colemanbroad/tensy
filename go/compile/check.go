@@ -406,13 +406,10 @@ func signature(f *syntax.Func, v *Val) string {
 		if i > 0 {
 			out += ", "
 		}
-		out += p.ID
-		switch t := p.Type; {
-		case t == nil:
-		case t.Elem == "":
-			out += t.String()
-		default:
-			out += " : " + t.String()
+		if p.Type == nil {
+			out += p.ID
+		} else {
+			out += syntax.Typed(p.ID, p.Type.String())
 		}
 	}
 	return out + ") → " + v.in(f.File)

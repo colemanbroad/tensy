@@ -377,7 +377,7 @@ func TestExamplesCheck(t *testing.T) {
 	for name, want := range map[string]string{
 		"softmax":  "softmax(x[(i) ...]) → [i ...]float",
 		"smallest": "smallest(x[i ...], k : int) → [i' ...]&i where out.i' = min(k, x.i)",
-		"gpt2":     "gpt2(tk : [pos ...]&vo, p : Weights) → [pos vo ...]float",
+		"gpt2":     "gpt2(tk[pos ...]&vo, p : Weights) → [pos vo ...]float",
 	} {
 		if r.Shown[name] != want {
 			t.Errorf("%s, want %s", r.Shown[name], want)

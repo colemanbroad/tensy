@@ -24,7 +24,7 @@ type W
     bias : [j]float   # one per output
 
 
-f(x[i], p : W) -> [j <3]
+f(x[i], p : W, at : [j]int) -> [j <3]
     y = x *i p.k   # apply
     long = y + p.bias # shift
     # why
@@ -55,7 +55,7 @@ type W
     k    : [i j]float  # weight
     bias : [j]float    # one per output
 
-f(x[i], p : W) → [j<3]
+f(x[i], p : W, at[j]int) → [j<3]
     y    = x *i p.k    # apply
     long = y + p.bias  # shift
     # why
@@ -140,6 +140,28 @@ func TestShorten(t *testing.T) {
 		}
 		if n := len(Lint(file, spare)); n != len(c[1]) {
 			t.Errorf("%s has %d warnings", c[0], n)
+		}
+	}
+}
+
+// The indices of a parameter go right after its name. Other colons stay.
+func TestParameters(t *testing.T) {
+	for in, want := range map[string]string{
+		"f(x : [i]int, y  :  [i j]&k, k : a.W, n : int) = x":          "f(x[i]int, y[i j]&k, k : a.W, n : int) = x",
+		"f(ws : [l<n]a.W, u : [(i) ...]float) → [l]a.W = ws":          "f(ws[l<n]a.W, u[(i) ...]float) → [l]a.W = ws",
+		"f(x[i],\n  y : [i]int,  # the class\n  z :\n    [i]int) = x": "f(x[i],\n  y[i]int,  # the class\n  z\n    [i]int) = x",
+		"type W\n    k : [i]float":                                    "type W\n    k : [i]float",
+		"f(x) = for i: [d: x, i]":                                     "f(x) = for i: [d: x, i]",
+		"a = g(for i: [d: 1, i])":                                     "a = g(for i: [d: 1, i])",
+		"f(x : [i]) = x":                                              "f(x : [i]) = x", // an error, which it leaves alone
+		"f(x : [i":                                                    "f(x : [i",
+		"f(x :":                                                       "f(x :",
+	} {
+		if got := Source(in, false); got != want+"\n" {
+			t.Errorf("%s\n  gives %s", in, got)
+		}
+		if file := syntax.Parse("a", want+"\n"); strings.Contains(in, "]) = x") == (len(file.Errors) == 0) && strings.Contains(want, "=") {
+			t.Errorf("%s has errors: %v", want, file.Errors)
 		}
 	}
 }

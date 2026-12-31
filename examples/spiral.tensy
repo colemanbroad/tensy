@@ -51,7 +51,7 @@ start(seed : int) → Net
 
 # What each network makes of the plane. A spot is orange or blue where the network
 # is sure, and brighter at the points that it learns from.
-regions(p : [frame]Net, x[c n d]) → [frame row col rgb]
+regions(p[frame]Net, x[c n d]) → [frame row col rgb]
     size     = 72
     grid     = for row < size, col < size: [d: 2 * col / size - 1, 1 - 2 * row / size]
     second   = 1 / (1 + exp(-for frame row col: net(grid, p)))

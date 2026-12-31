@@ -206,6 +206,14 @@ func (t *Type) String() string {
 	return out + t.Elem
 }
 
+// Typed writes a name with its type as signatures do: x[i]float, but n : int.
+func Typed(name, typ string) string {
+	if strings.HasPrefix(typ, "[") {
+		return name + typ
+	}
+	return name + " : " + typ
+}
+
 // Source writes a number, a name or a field as in w.d1.wa. Other expressions become "…".
 func Source(e Expr) string {
 	switch e := e.(type) {

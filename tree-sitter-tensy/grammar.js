@@ -45,10 +45,11 @@ module.exports = grammar({
 
     parameter: $ => seq(
       field('name', $.identifier),
-      optional(choice(field('type', alias($.shape_only, $.type)), seq(':', field('type', $.type)))),
+      optional(choice(field('type', alias($.shaped, $.type)), seq(':', field('type', $.type)))),
     ),
 
-    shape_only: $ => $.shape,
+    // y[i j]int, for which y : [i j]int is another way to write it
+    shaped: $ => seq($.shape, optional($._element)),
 
     // [b j<3 (h w) ...]&vo, or &x.vo where several arrays have a vo
     type: $ => choice(seq($.shape, optional($._element)), $._element),

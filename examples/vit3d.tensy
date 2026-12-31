@@ -58,7 +58,7 @@ patchembed(x[ch vz vy vx ...], wp[ch pz py px dim], bp[dim]) → [gz gy gx dim .
     x{vz vy vx → (gz pz<wp.pz) (gy py<wp.py) (gx px<wp.px)} *{ch pz py px} wp + bp
 
 # Entry u of a sine and cosine embedding with d entries.
-band(co[...], u : [...]int, d : int)
+band(co[...], u[...]int, d : int)
     i = u if u < d / 2 else u - d / 2
     w = 10000 ^ (-2 * i / d)
     sin(co * w) if u < d / 2 else cos(co * w)

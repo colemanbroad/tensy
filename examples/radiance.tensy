@@ -45,7 +45,7 @@ decode_light(feature[p t f], net : Field)
 
 # Interpolate eight corners a. Empty corners reference vertex zero.
 # Scale optical depth by coverage and by the step length in grid cells.
-nerf(code[v f], corner : [p t a]&v, frac[p t d], bits : [a d]int, net : Field, delta, sky[p c]) → [p c]
+nerf(code[v f], corner[p t a]&v, frac[p t d], bits[a d]int, net : Field, delta, sky[p c]) → [p c]
     tri       = for a: prod{d} (frac if bits == 1 else 1 - frac)
     weight    = tri if corner ≠ 0 else 0
     coverage  = sum{a} weight

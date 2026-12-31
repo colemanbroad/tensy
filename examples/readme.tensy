@@ -59,7 +59,7 @@ clipped_grad(w[d], x[b d], y[b]) → [d]
     mean{b} g / (size if size > 1 else 1)
 
 # Every edge e carries a message from node src[e] to node dst[e].
-neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
+neighbor_mean(x[v d], src[e]&v, dst[e]&v) → [v d]
     total = for v: sum{e} x[v=src] * (dst == v)
     count = for v: sum{e} (dst == v)
     total / (count if count > 0 else 1)

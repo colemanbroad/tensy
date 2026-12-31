@@ -11,7 +11,7 @@ index
     tgt      : Layer     # layer with a global loss
     str      : Layer     # layer with a struct loss
 
-target_logits(stream[l b gz gy gx dim], layers : [tgt]int, heads : [tgt]jem.HeadW)
+target_logits(stream[l b gz gy gx dim], layers[tgt]int, heads[tgt]jem.HeadW)
     for tgt: jem.head(jem.layerat(layers, stream), heads)
 
 jem2(w : jem.Weights, tw : jem.TeachW, d : jem.Inputs, st : int)
