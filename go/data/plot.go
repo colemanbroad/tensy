@@ -84,43 +84,30 @@ func permute(a Array, axes, want []string) Array {
 	return Array{Dims: newDims, Data: out, DType: a.DType}
 }
 
-// DefaultView infers a visual-role mapping when no explicit plan plot rule is given.
-func DefaultView(axes []string, dims []int64) map[string]string {
+// colored tells whether the last axis holds red, green and blue. It has to say so, since any axis can have length 3.
+func colored(axes []string, dims []int64) bool {
 	n := len(axes)
-	if n == 0 {
+	return n > 2 && axes[n-1] == "rgb" && dims[n-1] == 3
+}
+
+// DefaultView gives each axis a role if no plan does, or returns nil if there are more axes than roles.
+func DefaultView(axes []string, dims []int64) map[string]string {
+	n, v := len(axes), map[string]string{}
+	if colored(axes, dims) {
+		n--
+		v["rgb"] = axes[n]
+	}
+	roles := map[int][]string{1: {"x"}, 2: {"y", "x"}, 3: {"col", "y", "x"}, 4: {"frame", "col", "y", "x"}, 5: {"frame", "row", "col", "y", "x"}}[n]
+	if roles == nil {
 		return nil
 	}
-	v := map[string]string{}
-	if n == 1 {
-		v["x"] = axes[0]
-		return v
+	for i, role := range roles {
+		v[role] = axes[i]
 	}
-	end := n
-	if n >= 3 && dims[n-1] == 3 {
-		v["rgb"] = axes[n-1]
-		end--
+	if n == 3 && dims[0] > 10 {
+		delete(v, "col")
+		v["frame"] = axes[0]
 	}
-	if end >= 2 {
-		v["y"] = axes[end-2]
-		v["x"] = axes[end-1]
-		rest := axes[:end-2]
-		if len(rest) == 1 {
-			if dims[0] > 10 {
-				v["frame"] = rest[0]
-			} else {
-				v["col"] = rest[0]
-			}
-		} else if len(rest) == 2 {
-			v["frame"] = rest[0]
-			v["col"] = rest[1]
-		} else if len(rest) >= 3 {
-			v["frame"] = rest[0]
-			v["row"] = rest[1]
-			v["col"] = rest[2]
-		}
-		return v
-	}
-	v["x"] = axes[0]
 	return v
 }
 
@@ -294,7 +281,6 @@ func (p Plot) frames() (n int64, frame func(i int64) Plot) {
 
 // Film returns the pictures of a plot with more than 10 frames, if the terminal can show one after the other.
 func (p Plot) Film(screen Screen) (n int64, picture func(i int64) string) {
-	p = p.sorted()
 	axis, ok := p.View["frame"]
 	if !ok || screen.Height == 0 || screen.Colors == 0 {
 		return 0, nil
@@ -312,7 +298,6 @@ func (p Plot) Film(screen Screen) (n int64, picture func(i int64) string) {
 // String draws a plot, with up to 6 of its frames below each other. Without colors, it prints the numbers.
 func (p Plot) String(screen Screen) string {
 	screen.Height = 0
-	p = p.sorted()
 	x, y := p.limits()
 	axis, ok := p.View["frame"]
 	if !ok {
@@ -397,6 +382,7 @@ func (p Plot) image(facets []string, screen Screen, y span) string {
 }
 
 func (p Plot) curves(facets []string, screen Screen, y span) string {
+	p = p.sorted()
 	xAx := p.View["x"]
 	hueAx, hasHue := p.View["hue"]
 	bandAx, hasBand := p.View["band"]
@@ -855,8 +841,9 @@ function renderPlot(plot) {
 
   if (!plot.view || dims.length === 0) {
     const sc = document.createElement('div');
-    sc.className = 'scalar';
-    sc.textContent = idx.data.length ? fmt(idx.data[0]) : 'empty';
+    sc.className = dims.length ? 'meta' : 'scalar';
+    sc.textContent = dims.length ? 'Too many indices to draw at once. Pick entries of a value in a plan, as in f/x[b=0]: log; plot y=h x=w'
+      : idx.data.length ? fmt(idx.data[0]) : 'empty';
     card.appendChild(sc);
     return card;
   }

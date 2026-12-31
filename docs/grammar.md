@@ -581,8 +581,8 @@ saves every result under its name, for NumPy or for the next run.
 
 A terminal shows a result as a picture if each of its last two indices has 16
 positions or more. The colors run from dark blue for the smallest number to
-yellow for the largest, and infinite numbers stay empty. If a third index of
-length 3 follows, it is red, green and blue, from 0 to 1. Conditions become dots.
+yellow for the largest, and infinite numbers stay empty. If an index
+called `rgb` of length 3 follows, it is red, green and blue, from 0 to 1. Conditions become dots.
 More than ten pictures play as a film of five seconds, along the indices before
 the picture, and shrink to fit the screen. Ctrl-C jumps to the last one, which stays.
 A list of more than ten numbers gets a curve, with a logarithmic scale if they are

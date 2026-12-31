@@ -193,6 +193,11 @@ func TestPlotCoordinates(t *testing.T) {
 		t.Error("sorting changed the plot itself")
 	}
 
+	// Printed as numbers, the entries stay where they are, like those of the result that says where they lie.
+	if got, want := p.String(Screen{Width: 80}), p.Array.String(p.Axes, Screen{Width: 80}); got != want {
+		t.Errorf("printed for a file, the curves are\n%s\nnot\n%s", got, want)
+	}
+
 	// Points in time are large and close to each other. A page keeps them apart, and so do the labels.
 	p.Ticks, p.Coord["r"] = nil, Coord{"time", []float64{1700000000, 1700000001, 1700000003}}
 	if out := p.String(scr); !strings.Contains(out, "x=time (1700000000..1700000003)") {
@@ -206,5 +211,30 @@ func TestPlotCoordinates(t *testing.T) {
 	want := fmt.Sprintf(`"r":{"name":"time","data_b64":"%s"`, encodeB64(p.Coord["r"].At))
 	if err != nil || !strings.Contains(string(raw), want) || !strings.Contains(string(raw), `"coord":{"k":{"name":"decay"`) {
 		t.Errorf("the page lacks the values (%v)", err)
+	}
+}
+
+// Without a plan, names and not lengths say what an axis is, and no axis gets lost.
+func TestDefaultView(t *testing.T) {
+	for _, c := range []struct {
+		axes string
+		dims []int64
+		want string
+	}{
+		{"t", []int64{5}, "x=t"},
+		{"h w", []int64{5, 6}, "x=w y=h"},
+		{"h w rgb", []int64{5, 6, 3}, "rgb=rgb x=w y=h"},
+		{"batch head t", []int64{2, 4, 3}, "col=batch x=t y=head"},
+		{"s h w", []int64{11, 6, 7}, "frame=s x=w y=h"},
+		{"s a b h w rgb", []int64{2, 2, 2, 6, 7, 3}, "col=b frame=s rgb=rgb row=a x=w y=h"},
+		{"s a b c h w", []int64{2, 2, 2, 2, 6, 7}, ""},
+	} {
+		var got []string
+		for role, axis := range DefaultView(strings.Fields(c.axes), c.dims) {
+			got = append(got, role+"="+axis)
+		}
+		if slices.Sort(got); strings.Join(got, " ") != c.want {
+			t.Errorf("[%s] is drawn with %v, want %s", c.axes, got, c.want)
+		}
 	}
 }

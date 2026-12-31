@@ -134,7 +134,7 @@ of an image this way, and `x=time` can take a number that every step of a loop c
 - If two values fit, write more of the path, as in `x=main/rate`. An index and a value
   with the same name are an error too, so that a new name can't change a plot unnoticed.
 - A curve has its points where the numbers say, from left to right in any case, on a
-  logarithmic axis if they are spaced like 1, 10, 100. An image keeps its rows and columns where they are, evenly spread.
+  logarithmic axis if they are spaced like 1, 10, 100. Numbers in a file keep their order. An image keeps its rows and columns where they are, evenly spread.
 
 Plots perform no math: just as `rgb` expects a length-3 axis built in Tensy,
 `band` expects a length-3 `[low, mid, high]` axis computed in your program

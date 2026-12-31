@@ -290,7 +290,7 @@ func (a Array) Film(axes []string, screen Screen) (n int64, picture func(i int64
 
 // pages splits an array into n matrices along the axes before the last two, and writes any of them.
 // Where both have at least 16 entries, conditions are drawn, and with colors so are numbers.
-// A last axis of length 3 is then red, green and blue. Otherwise a long axis shows its ends.
+// A last axis rgb of length 3 is then red, green and blue. Otherwise a long axis shows its ends.
 func (a Array) pages(axes []string, screen Screen) (n int64, drawn bool, page func(i int64) string) {
 	most, gap := int64(10), "  "
 	condition := a.DType == "i1"
@@ -309,7 +309,7 @@ func (a Array) pages(axes []string, screen Screen) (n int64, drawn bool, page fu
 		return strconv.FormatFloat(x, 'g', 5, 64)
 	}
 	parts, inner := int64(1), a.Dims
-	if n := len(inner); n > 2 && inner[n-1] == 3 && inner[n-2] >= 16 && inner[n-3] >= 16 && screen.Colors > 0 && !condition {
+	if n := len(inner); colored(axes, inner) && inner[n-2] >= 16 && inner[n-3] >= 16 && screen.Colors > 0 && !condition {
 		parts, inner = 3, inner[:n-1]
 	}
 	dims := slices.Concat([]int64{1, 1}, inner)
