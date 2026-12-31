@@ -180,10 +180,51 @@ long with it, so leave it out once all is well.
 
 ## Profiling
 
-Every emitted StableHLO operation carries an MLIR source location (`loc("f/h")` for
-forward operations, `loc("grad/f/h")` for backward operations) built from the same Tensy
-paths used in plans. XLA, JAX and GPU profilers (XProf, Perfetto, Nsight) attribute kernel
-time and memory directly to those paths with no runtime overhead.
+`tensy profile` runs a function with random inputs and says which paths take its time and
+memory. It is a command and not a setting, since it doesn't change the program. It takes the
+options of `tensy hlo` and any plans:
+
+```sh
+tensy profile --fn loss --grad p --dims b=8,pos=128,dim=256,h=4,c=64,f=1024,vo=128,l=4 examples/gpt2.tensy
+```
+
+```text
+20.7 ms per call: products 53%, communication 0%, other operations 45%, between operations 2%
+memory: arguments 12.3 MiB, results 12.3 MiB, in between 106 MiB
+
+  share    forward   backward     memory  path
+  97.1%    8.04 ms      12 ms    106 MiB  loss/gpt2
+  95.4%     7.9 ms    11.8 ms    106 MiB    x
+  92.4%    7.64 ms    11.4 ms   98.1 MiB      block
+  45.6%    3.94 ms    5.48 ms   34.0 MiB        r
+  42.0%    3.58 ms    5.09 ms   27.0 MiB          mha
+  19.6%     1.6 ms    2.45 ms   13.0 MiB            q
+  15.7%    1.55 ms    1.68 ms   14.0 MiB            attn_masked
+  …
+```
+
+Each line includes those below it, and paths under 1% are left out. To profile your own
+training step from JAX, with its data, optimizer and all of its devices:
+
+```python
+print(tensy.profile(step, params, tokens, targets))
+```
+
+What several devices send each other is then listed too, with the values that cause it:
+
+```text
+between devices:
+   4.6%   0.932 ms   3.01 MiB  all-reduce for the backward pass of loss/gpt2/x/block/mlp, …
+```
+
+- XLA merges operations. The time of merged ones counts for the path of the last.
+- Operations that run at the same time share it, so the times add up to those of a call.
+- Memory is what the program needs besides its arguments and results. XLA stores several
+  values in the same place, one after the other. The place counts for the largest of them.
+- Your own JAX code appears under `JAX`, by the names that `jax.named_scope` gives.
+
+The command uses JAX from the current Python, or fetches it with `uv`. Other profilers for
+JAX, such as XProf and Perfetto, show the same paths, with `grad/` before the backward ones.
 
 ## Recomputing and layout
 

@@ -30,6 +30,8 @@ from jaxlib.mlir import ir
 from jaxlib.mlir.dialects import func, stablehlo
 from jaxlib.mlir.passmanager import PassManager
 
+from tensy_profile import profile
+
 stablehlo.register_stablehlo_passes()
 TYPES = dict(bf16=jnp.bfloat16, f32=jnp.float32, f64=jnp.float64, i32=jnp.int32, i64=jnp.int64, i1=jnp.bool_)
 

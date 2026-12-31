@@ -856,6 +856,19 @@ supported yet.
 `tensy hlo` writes a program as [StableHLO](https://openxla.org/stablehlo), and
 `tensy bind` writes a typed Go package.
 
+`tensy profile` measures a program and says which paths take its time and memory,
+forward and backward. `tensy.profile(step, params, x, y)` does the same for a whole
+training step in JAX, on one or [several devices](docs/plan.md#profiling):
+
+```text
+  share    forward   backward     memory  path
+  97.1%    8.04 ms      12 ms    106 MiB  loss/gpt2
+  95.4%     7.9 ms    11.8 ms    106 MiB    x
+  92.4%    7.64 ms    11.4 ms   98.1 MiB      block
+  45.6%    3.94 ms    5.48 ms   34.0 MiB        r
+  42.0%    3.58 ms    5.09 ms   27.0 MiB          mha
+```
+
 ## Try it
 
 You need [Go](https://go.dev/dl/) 1.27 and a C compiler to build the command. A

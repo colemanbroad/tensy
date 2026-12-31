@@ -126,6 +126,35 @@ def failures():
             assert said is None if want is None else said and want in said, f"a check says {said}, not {want}"
     print("a check stops at the first NaN and names it")
 
+## A profile finds the slow function, the backward pass, all of the memory and what moves between two devices.
+def profiles():
+    source = "slow(a[i j], b[j k]) = sum{i k} tanh(a *j b)\nf(b[j k], a[i j], c[i]) = slow(a, b) + sum{i} sin(c)\n"
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / "f.tensy"
+        file.write_text(source)
+        f = tensy.load(file).f
+        a, c = jnp.ones((600, 600)), jnp.ones(600)
+        def step(b, a, c):
+            g = jax.grad(f)(b, a, c)
+            with jax.named_scope("update"):
+                return b - 0.1 * g
+        devices = jax.devices()[:2]
+        mesh = jax.make_mesh((len(devices),), ("gpu",), devices=devices)
+        a, c = (jax.device_put(x, NamedSharding(mesh, PartitionSpec("gpu"))) for x in (a, c))
+        b = jax.device_put(jnp.ones((600, 600)), NamedSharding(mesh, PartitionSpec()))
+        found = tensy.profile(jax.jit(step, donate_argnums=0), b, a, c)
+    slow = lambda times: sum(x for path, x in times.items() if path[:2] == ("f", "slow"))
+    every = [*found.forward.values(), *found.backward.values()]
+    assert float(b[0, 0]) == 1, "a profile gives an argument away"
+    assert abs(sum(every) + found.idle - found.ms) < 1e-6 * found.ms, "the times of a profile don't add up"
+    assert slow(found.forward) + slow(found.backward) > 0.6 * sum(every), f"a profile misses the slow function:\n{found}"
+    assert found.backward["f", "slow"] > 0, f"a profile misses the backward pass:\n{found}"
+    held, stats = sum(found.bytes.values()), found.stats
+    assert 0.98 * stats.temp_size_in_bytes <= held <= stats.temp_size_in_bytes, f"a profile finds {held} of {stats.temp_size_in_bytes} bytes"
+    moves = [(kind, what, back) for kind, what, back in found.moves]
+    assert len(devices) == 1 or moves == [("all-reduce", "f/slow", True)], f"a profile sees {moves} between devices"
+    print("a profile finds the slow function, its memory and what moves between devices")
+
 ## Run all checks with numbers of 64 or 32 bits.
 def compare(wide):
     jax.config.update("jax_enable_x64", wide)
@@ -261,6 +290,7 @@ def main():
     compare(wide=False)
     fused()
     failures()
+    profiles()
 
 if __name__ == "__main__":
     main()

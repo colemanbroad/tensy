@@ -32,6 +32,7 @@ const usage = `tensy runs named-index tensor programs with XLA
   tensy fmt     [-w | --check] [--lint] [--fix] [--ascii] FILE...
   tensy diagram --fn F [--format ascii|mermaid|dot] FILE...
   tensy hlo     --fn F [OPTIONS] FILE... [PLAN...]
+  tensy profile [--fn F] [OPTIONS] FILE... [PLAN...]    time and memory of each path, with random inputs
   tensy repl    [--addr 127.0.0.1:8787]
   tensy bind    --fn F [OPTIONS] [--pkg NAME] FILE... [PLAN...]    Go code that calls F
   tensy lsp     the language server, on standard input and output
@@ -417,6 +418,8 @@ func main() {
 		}
 	case "run":
 		run(args)
+	case "profile":
+		profile(args)
 	case "repl":
 		f := flag.NewFlagSet("repl", flag.ExitOnError)
 		addr := f.String("addr", "127.0.0.1:8787", "address or port")

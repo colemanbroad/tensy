@@ -6,9 +6,12 @@ require (
 	github.com/gomlx/go-xla v0.4.44
 	golang.org/x/term v0.40.0
 	tensy/examples v0.0.0
+	tensy/python v0.0.0
 )
 
 replace tensy/examples => ../examples
+
+replace tensy/python => ../python
 
 require (
 	github.com/go-logr/logr v1.4.3 // indirect
