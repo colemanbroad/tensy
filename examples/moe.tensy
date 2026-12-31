@@ -21,7 +21,7 @@ topk(z[e ...], k : int) → [r ...]&e = smallest{e → r}(-z, k)
 
 # Balances the load: large when popular experts also get high probability.
 aux_loss(z[n e], picks : [n r]&e)
-    share = for e < z.e: mean{n r} (picks == e)
+    share = for e: mean{n r} (picks == e)
     z.e * (share *e mean{n} softmax{e}(z))
 
 gather(x[m ...], p : Weights, k : int) → [m ...]
@@ -37,7 +37,7 @@ pack(x[n m], p : Weights, k : int, cap : int) → [n m]
     picks = topk(z, k)
     gate  = softmax{r}(z[e=picks])
     # t counts all picks in order. seen[t e] is how many up to t chose expert e.
-    chose = for e < z.e: picks{(n r) → t} == e
+    chose = for e: picks{(n r) → t} == e
     seen = scan t with seen = 0: seen + chose
     place  = (for c < cap: chose and seen == c + 1){t → (n r<picks.r)}
     packed = (sum{r} place) *n x

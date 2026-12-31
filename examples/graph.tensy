@@ -13,19 +13,19 @@ index
 
 # GCN (Kipf & Welling): sums normalized by degree, with a self-loop.
 gcn(x[v m], sr : [e]&v, ds : [e]&v, w[m m']) → [v m']
-    dg = for v < x.v: 1 + sum{e} (ds == v)
+    dg = for v: 1 + sum{e} (ds == v)
     sq = sqrt(dg[v=sr] * dg[v=ds])
-    ag = for v < x.v: sum{e} x[v=sr] / sq * (ds == v)
+    ag = for v: sum{e} x[v=sr] / sq * (ds == v)
     relu((x / dg + ag) *m w)
 
 # GAT (Velickovic et al., one head): softmax over the edges that enter each node.
 gat(x[v m], sr : [e]&v, ds : [e]&v, w[m m'], a1[m'], a2[m']) → [v m']
     z     = x *m w
     sc    = lrelu(z[v=ds] *m' a1 + z[v=sr] *m' a2, 0.2)
-    top   = for v < x.v: max{e} (sc if ds == v else -inf)
+    top   = for v: max{e} (sc if ds == v else -inf)
     ex    = exp(sc - stopgrad(top[v=ds]))
-    total = for v < x.v: sum{e} ex * (ds == v)
-    for v < x.v: sum{e} ex / total[v=ds] * z[v=sr] * (ds == v)
+    total = for v: sum{e} ex * (ds == v)
+    for v: sum{e} ex / total[v=ds] * z[v=sr] * (ds == v)
 
 # EGNN (Satorras et al.): updates features h and coordinates p.
 type EgnnW
@@ -49,7 +49,7 @@ egnnp(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v k]
 
 egnnh(h[v m], p[v k], sr : [e]&v, ds : [e]&v, w : EgnnW) → [v m']
     msg = emsg(h, p, sr, ds, w)
-    ag  = for v < h.v: sum{e} msg * (ds == v)
+    ag  = for v: sum{e} msg * (ds == v)
     h{m → m'} + silu(h *m w.wh1 + ag *j w.wh2 + w.wh)
 
 # ---- losses against target features y and coordinates q ----

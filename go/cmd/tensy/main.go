@@ -29,7 +29,7 @@ const usage = `tensy runs named-index tensor programs with XLA
   tensy run     [-o OUT.npz] [--probe PATHS] FILE... [PLAN...] [x=DATA...]    run main
   tensy check   FILE... [PLAN...]
   tensy shapes  FILE...
-  tensy fmt     [-w | --check] [--lint] [--ascii] FILE...
+  tensy fmt     [-w | --check] [--lint] [--fix] [--ascii] FILE...
   tensy diagram --fn F [--format ascii|mermaid|dot] FILE...
   tensy hlo     --fn F [OPTIONS] FILE... [PLAN...]
   tensy repl    [--addr 127.0.0.1:8787]
@@ -293,7 +293,8 @@ func (j *job) inspect() {
 func reformat(args []string) {
 	f := flag.NewFlagSet("fmt", flag.ExitOnError)
 	write, check := f.Bool("w", false, "write the result to the files"), f.Bool("check", false, "only fail if a file is not formatted")
-	lint, ascii := f.Bool("lint", false, "report unusual names"), f.Bool("ascii", false, "write -> <= >= != instead of → ≤ ≥ ≠")
+	lint, ascii := f.Bool("lint", false, "report unusual names and limits of loops that are not needed"), f.Bool("ascii", false, "write -> <= >= != instead of → ≤ ≥ ≠")
+	fix := f.Bool("fix", false, "leave out limits of loops that are not needed")
 	f.Parse(args)
 	failed := false
 	for _, p := range f.Args() {
@@ -302,9 +303,20 @@ func reformat(args []string) {
 			fatal(err)
 		}
 		out := format.Source(string(src), *ascii)
-		if *lint {
-			for _, w := range format.Lint(syntax.Parse(p, out)) {
-				fmt.Fprintln(os.Stderr, w)
+		if *lint || *fix {
+			file := syntax.Parse(p, out)
+			report := compile.Check(syntax.Complete([]*syntax.File{file}, os.ReadFile))
+			for _, e := range report.Errors {
+				fmt.Fprintln(os.Stderr, e)
+				failed, report.Spare = true, nil // only a correct program tells what is spare
+			}
+			if *lint {
+				for _, w := range format.Lint(file, report.Spare) {
+					fmt.Fprintln(os.Stderr, w)
+				}
+			}
+			if *fix {
+				out = format.Source(format.Shorten(file, out, report.Spare), *ascii)
 			}
 		}
 		switch changed := out != string(src); {

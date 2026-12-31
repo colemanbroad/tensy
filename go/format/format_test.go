@@ -3,6 +3,8 @@ package format
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"tensy/syntax"
@@ -109,11 +111,35 @@ func TestExamples(t *testing.T) {
 }
 
 func TestLint(t *testing.T) {
-	bad := Lint(syntax.Parse("a", "index\n    C : channel\ntype small\n    W : [I]float\nBad(P[i])\n    Y = P\n    Y\n"))
+	bad := Lint(syntax.Parse("a", "index\n    C : channel\ntype small\n    W : [I]float\nBad(P[i])\n    Y = P\n    Y\n"), nil)
 	if len(bad) != 8 {
 		t.Errorf("%d warnings: %v", len(bad), bad)
 	}
-	if good := Lint(syntax.Parse("a", "type Big\n    w : [i]float\nf(p[i])\n    y = p\n    y\n")); len(good) > 0 {
+	if good := Lint(syntax.Parse("a", "type Big\n    w : [i]float\nf(p[i])\n    y = p\n    y\n"), nil); len(good) > 0 {
 		t.Error(good)
+	}
+}
+
+func TestShorten(t *testing.T) {
+	for _, c := range [][3]string{ // the source, which limits are spare, and the result
+		{"f(x) = for h < x.h, w < x.w: h", "hw", "f(x) = for h w: h"},
+		{"f(x) = for i, h < high, w < x.w, ray: h", "w", "f(x) = for i, h < high, w ray: h"},
+		{"f(x) = for h < 2 * (x.h + 1), w < 3: h", "w", "f(x) = for h < 2 * (x.h + 1), w: h"},
+		{"f(x) = for h < x.h, w < 3: h", "h", "f(x) = for h, w < 3: h"},
+		{"f(x) = fold j < f(x, 3) with a = (for h < x.h: 0), b = 1: a, b", "jh", "f(x) = fold j with a = (for h: 0), b = 1: a, b"},
+		{"f(x) = (for t < n: 1), for t' < n: t' < 3", "", "f(x) = (for t < n: 1), for t' < n: t' < 3"},
+	} {
+		file, spare := syntax.Parse("a", c[0]+"\n"), map[syntax.Pos]bool{}
+		for _, x := range slices.Concat(syntax.Headers(file.Tokens)...) {
+			if len(x.Limit) > 0 && strings.Contains(c[1], x.Name.Text) {
+				spare[x.Limit[1].Pos] = true
+			}
+		}
+		if got := Shorten(file, c[0]+"\n", spare); got != c[2]+"\n" {
+			t.Errorf("%s\n  gives %s", c[0], got)
+		}
+		if n := len(Lint(file, spare)); n != len(c[1]) {
+			t.Errorf("%s has %d warnings", c[0], n)
+		}
 	}
 }

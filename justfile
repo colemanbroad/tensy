@@ -81,10 +81,10 @@ check *files="examples/*.tensy examples/*.plan":
 shapes *files="examples/*.tensy":
     go -C go run ./cmd/tensy shapes $(realpath {{files}})
 
-# Check that the examples are formatted. Use tensy fmt -w to format a file
+# Check that the examples are formatted and in good style. Use tensy fmt -w --fix to change a file
 [group('tools')]
 fmt:
-    go -C go run ./cmd/tensy fmt --check --lint $(realpath examples/*.tensy)
+    go -C go run ./cmd/tensy fmt --check --lint --fix $(realpath examples/*.tensy)
 
 # Build the website from the README, docs and examples, and show it on http://localhost:8000
 [group('tools')]

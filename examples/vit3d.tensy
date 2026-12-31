@@ -74,7 +74,7 @@ sincos(cz[...], cy[...], cx[...], n : int) → [d ...]float
 
 # The position embedding with n entries of every token in a grid x.
 positions(x[gz gy gx ...], n : int) → [gz gy gx dim]
-    for gz < x.gz, gy < x.gy, gx < x.gx: sincos{→ dim}(gz, gy, gx, n)
+    for gz gy gx: sincos{→ dim}(gz, gy, gx, n)
 
 # Tokens after every block, before the final norm.
 resid(h0[tok dim ...], p : EncW) → [l tok dim ...]

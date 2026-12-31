@@ -57,8 +57,8 @@ fit(p : Net, seed : int) → [step]Net
     points, steps = 128, 4000
     trained, m, v = scan step < steps with p = p, m = 0, v = 0:
         x         = spiral(for c < 2, n < points: rand(hash(seed, step, 0, c, n)))
-        noise     = for c < 2, n < points: cloud(hash(seed, step, 1, c, n))
-        t         = for n < points: rand(hash(seed, step, 2, n))
+        noise     = for c n: cloud(hash(seed, step, 1, c, n))
+        t         = for n: rand(hash(seed, step, 2, n))
         g         = grad{p}(loss)(p, x, noise, t)
         a, m', v' = muon.adam(g, m, v)
         p - 0.003 * (1 - step / steps) * a, m', v'
@@ -102,7 +102,7 @@ main()
     nets = fit(start(0), 1)
     path = flow(for c < 2, n < 500: cloud(hash(2, c, n)), nets[step=3999])
     # How far the points end from the nearest of 1000 on their spiral.
-    arm  = spiral(for c < 2, i < 1000: i / 1000)
+    arm  = spiral(for c, i < 1000: i / 1000)
     end  = path[s=99]
     miss = mean{n} sqrt(min{i} for c n i: sum{d} (end - arm)^2)
     film = spots(path)

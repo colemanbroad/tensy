@@ -1,5 +1,5 @@
-// Package format lays out Tensy source and checks naming conventions.
-// It only changes spelling and spacing, so the tokens stay the same.
+// Package format lays out Tensy source and checks its style.
+// It only changes spelling and spacing, so the tokens stay the same, except that Shorten drops limits.
 package format
 
 import (
@@ -276,9 +276,56 @@ func align(rows []*row) {
 	}
 }
 
-// Lint reports names that break the convention: types start with a capital, all others do not.
-func Lint(f *syntax.File) []string {
+// Shorten leaves out the limits of loops that are spare, so `for h < x.h, w < x.w:` becomes `for h w:`.
+// It skips headers that go over several lines.
+func Shorten(f *syntax.File, src string, spare map[syntax.Pos]bool) string {
+	lines := strings.Split(src, "\n")
+	headers := syntax.Headers(f.Tokens)
+	slices.Reverse(headers) // from the end, so that the columns before stay right
+	for _, items := range headers {
+		line := []rune(lines[items[0].Name.Line-1])
+		text, end, before, changed := "", 0, false, false // whether the index before has a limit
+		for i, x := range items {
+			limit := ""
+			end = x.Name.End
+			if n := len(x.Limit); n > 0 {
+				end = x.Limit[n-1].End
+				if x.Limit[n-1].Line != items[0].Name.Line {
+					changed = false
+					break
+				}
+				if limit = string(line[x.Name.End:end]); idle(x, spare) {
+					limit, changed = "", true
+				}
+			}
+			if i > 0 && (before || limit != "") {
+				text += ","
+			}
+			if i > 0 {
+				text += " "
+			}
+			text, before = text+x.Name.Text+limit, limit != ""
+		}
+		if changed {
+			lines[items[0].Name.Line-1] = string(line[:items[0].Name.Col]) + text + string(line[end:])
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// idle tells whether the limit of an index is spare.
+func idle(x syntax.Bound, spare map[syntax.Pos]bool) bool {
+	return slices.ContainsFunc(x.Limit, func(t syntax.Token) bool { return spare[t.Pos] })
+}
+
+// Lint reports limits that are spare, and names that break the convention: types start with a capital, all others do not.
+func Lint(f *syntax.File, spare map[syntax.Pos]bool) []string {
 	var out []string
+	for _, x := range slices.Concat(syntax.Headers(f.Tokens)...) {
+		if idle(x, spare) {
+			out = append(out, fmt.Sprintf("%s: the length of '%s' is clear without this limit. Leave it out, as `tensy fmt --fix` does", x.Limit[0].Pos, x.Name.Text))
+		}
+	}
 	check := func(kind string, n syntax.Name, upper bool) {
 		if first := []rune(n.ID)[0]; unicode.IsUpper(first) != upper {
 			style := "a lowercase"

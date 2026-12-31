@@ -114,7 +114,7 @@ erl(n : [t s]int, neuron : [v]&t, seg : [v]&s, place[v k], a : [e]&v, b : [e]&v,
     owner   = neuron[v=a]
     good    = here == there and here > 0 and not wrong[t=owner s=here]
     run     = overlap(owner, here, length * good, n.t, n.s)
-    full    = for t < n.t: sum{e} length * (owner == t)
+    full    = for t: sum{e} length * (owner == t)
     squares = sum{t s} run^2
     Tracing(
         erl     = ratio(squares, sum{e} length),
@@ -136,16 +136,16 @@ main()
     pred  = for h w: [c: thin, cut, fused]
 
     # Trace each neurite with a node in every fifth column.
-    neuron = (for i < 4, m < 12: i + 1){(i m) → v}
+    neuron = (for i, m < 12: i + 1){(i m) → v}
     place  = (for i, m < 12: [k: line[w=5 * m], 5 * m]){(i m) → v}
-    a      = (for i < 4, r < 11: 12 * i + r){(i r) → e}
+    a      = (for i, r < 11: 12 * i + r){(i r) → e}
     seg    = for v: pred[h=round(place[k=0]) w=round(place[k=1])]
 
-    n            = for c: overlap(truth, pred, for h < 40, w < 60: 1, 5, 6)
+    n            = for c: overlap(truth, pred, for h w: 1, 5, 6)
     wrong        = for c: errors(n, 0)
     split, merge = for c: voi(n)
     rand         = for c: rand_error(n)
     match        = for c: pq(n)
-    trace        = for c: erl(overlap(neuron, seg, for v < seg.v: 1, 5, 6), neuron, seg, place, a, a + 1, 0)
+    trace        = for c: erl(overlap(neuron, seg, for v: 1, 5, 6), neuron, seg, place, a, a + 1, 0)
     picture      = (for h c w: pred){(c w) → x}
     picture, wrong, split, merge, rand, match, trace

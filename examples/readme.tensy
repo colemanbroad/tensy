@@ -37,7 +37,7 @@ attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     q    = z[j=0]
     k    = z[j=1]{t → t'}
     v    = z[j=2]{t → t'}
-    mask = for t < x.t, t' < x.t: t' ≤ t
+    mask = for t t': t' ≤ t
     a    = softmax{t'}(q *d k / sqrt(q.d) if mask else -inf)
     a *t' v *{head d} out
 
@@ -60,8 +60,8 @@ clipped_grad(w[d], x[b d], y[b]) → [d]
 
 # Every edge e carries a message from node src[e] to node dst[e].
 neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
-    total = for v < x.v: sum{e} x[v=src] * (dst == v)
-    count = for v < x.v: sum{e} (dst == v)
+    total = for v: sum{e} x[v=src] * (dst == v)
+    count = for v: sum{e} (dst == v)
     total / (count if count > 0 else 1)
 
 # The distance between every pair of points.
@@ -89,14 +89,14 @@ lora(x[b t dim], qkv[j dim head d], out[head d dim], down[j dim rank], up[rank h
 # Rotary position embeddings. Each pair of features turns by an angle that grows with t.
 rope(x[t d ...]) → [t d ...]
     pairs = x{d → (k p<2)}
-    angle = for t < x.t, k < pairs.k: t / 10000^(k / pairs.k)
+    angle = for t k: t / 10000^(k / pairs.k)
     turn  = [p p': [cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
     (pairs *p turn){(k p') → d}
 
 # CLIP: image b belongs to text b.
 clip_loss(image[b d], text[b d], scale)
     z    = scale * image *d text{b → b'}
-    pair = for b < z.b, b' < z.b': b == b'
+    pair = for b < z.b, b': b == b'
     -mean{b} sum{b'} pair * (logsoftmax{b'}(z) + logsoftmax{b}(z)) / 2
 
 # Learning to learn: how well w does on each task after five steps of training.

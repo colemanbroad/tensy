@@ -37,21 +37,33 @@ positions, such as `x + y` or `x *p y`, requires `x.p == y.p`. Reducing
 each signal separately, as in `mean{p} x + mean{p} y`, imposes no such
 requirement.
 
-`for i:` finds its length in the tensors that it reads along `i`. If it reads none, write
-the length. It can be any integer known when compiling, such as `x.p // 2` or an
-`int` parameter passed with `--static`.
+`for i:` finds its length itself, in the tensors that it reads along `i`. If it reads none,
+it looks at every variable that has an index `i` by then, and they all have to be equally
+long.
+
+```tensy
+shifted(x[t d]) = for t: x[t=t + 1]
+
+causal(x[t d]) = for t, t' < x.t: t' ≤ t
+```
+
+`shifted` reads `x` in an order of its own, but gives as many results as `x` has. In
+`causal` nothing has an index `t'`, so it needs a limit. Write one also for any other
+length, or if two variables differ. It can be any integer known when compiling, such as
+`x.p // 2` or an `int` parameter passed with `--static`.
 
 ```tensy
 ramp(n : int) = for i < n: i / n
 
 halve(x[p]) = mean{r} for q < x.p // 2, r < 2: x[p=2 * q + r]
-
-shifted(x[t d]) = for t < x.t: x[t=t + 1]
 ```
 
-The last one needs `t < x.t`, because `x[t=t + 1]` reads `x` along `t` in an order of its
-own. The `<` belongs to the name in front of it, and a comma comes before the next
-bound, as in `for t, k < 3:`.
+The `<` belongs to the name in front of it, and a comma comes before the next
+limit, as in `for t, k < 3:`.
+
+A limit that Tensy finds itself is bad style, since it hides the ones that matter.
+`tensy fmt --lint` reports it, and `tensy fmt -w --fix` leaves it out of all the files that
+you name. The program stays the same.
 
 A line such as `eps = 1e-5` at the top of a file holds for that file.
 
@@ -215,7 +227,7 @@ diagonal(m[i j]) = for i: m[j=i]
 
 blur(x[p], k[u])
     r   = k.u // 2
-    win = for p < x.p, u < k.u: x[p=p + u - r] if 0 ≤ p + u - r < x.p else 0
+    win = for p u: x[p=p + u - r] if 0 ≤ p + u - r < x.p else 0
     win *u k
 ```
 

@@ -14,8 +14,8 @@ smaller(a[...], b[...]) = a if a < b else b
 
 # Along p, accept only smaller positive labels. A zero center stays zero.
 spread_ids(labels : [p ...]int) → [p ...]int
-    prev = for p < labels.p: labels[p=p - 1] if p > 0 else 0
-    next = for p < labels.p: labels[p=p + 1] if p + 1 < labels.p else 0
+    prev = for p: labels[p=p - 1] if p > 0 else 0
+    next = for p: labels[p=p + 1] if p + 1 < labels.p else 0
     best = prev if 0 < prev < labels else labels
     next if 0 < next < best else best
 

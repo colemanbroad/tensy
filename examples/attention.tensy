@@ -64,13 +64,13 @@ main()
     n     = 48
     topic = for t < n: floor(3 * rand(hash(0, t // 3)))
     key   = for t, k < 3: 1.0 if topic == k else 0
-    value = for t < n, v < n: 1.0 if t == v else 0
-    erase = for t < n: [k: 0, 0.25, 1]
+    value = for t, v < n: 1.0 if t == v else 0
+    erase = for t: [k: 0, 0.25, 1]
 
     softmax = shade(softmax_attention(8 * key, key, value), key)
     linear  = shade(linear_attention(key, key, value), key)
-    mamba   = shade(mamba(key, key, value, for t < n, v < n: 1.0, for k < 3, v < n: 0.1), key)
-    delta2  = shade(delta2(key, key, value, for t < n, k < 3: 1.0, erase, for t < n, v < n: 1.0), key)
+    mamba   = shade(mamba(key, key, value, for t v: 1.0, for k v: 0.1), key)
+    delta2  = shade(delta2(key, key, value, for t k: 1.0, erase, for t v: 1.0), key)
     softmax, linear, mamba, delta2
 
 # Colors what token t reads by the topic of the token that it reads.

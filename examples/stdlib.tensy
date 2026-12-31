@@ -155,7 +155,7 @@ normal(seed : int)
 # Convolution with zero padding that keeps the size.
 conv(x[p c ...], w[u c c']) → [p c' ...]
     r   = (w.u - 1) // 2
-    win = for p < x.p, u < w.u: x[p=p + u - r] if 0 ≤ p + u - r < x.p else 0
+    win = for p u: x[p=p + u - r] if 0 ≤ p + u - r < x.p else 0
     win *{u c} w
 
 maxpool(x[p ...]) → [p ...] = max{r} for p < x.p // 2, r < 2: x[p=2 * p + r]

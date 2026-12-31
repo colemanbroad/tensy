@@ -51,10 +51,10 @@ search(x[t m], p : SparseW, k : int) → [t r]&b
 csa(x[t m], p : SparseW, k : int, back : int) → [t m]
     picks  = search(x, p, k)
     near   = x *m p.kv
-    recent = for t < x.t, w < back: near[t=t - w]
+    recent = for t, w < back: near[t=t - w]
     old    = pack(x, p.pack)[b=picks]
     keys   = [s: recent{w → s}, old{r → s}]
-    open   = [s: for t < x.t, s < back: s ≤ t, (for t r: ready(picks, t, p.pack.bias.u)){r → s}]
+    open   = [s: for t, s < back: s ≤ t, (for t r: ready(picks, t, p.pack.bias.u)){r → s}]
     attn_masked(x *m p.q, keys, keys, open) *{h c} p.out
 
 # The same result from a score for every token and block, most of which a mask hides.
@@ -62,8 +62,8 @@ csa_dense(x[t m], p : SparseW, k : int, back : int) → [t m]
     picks = search(x, p, k)
     old   = pack(x, p.pack)
     keys  = [s: (x *m p.kv){t → s}, old{b → s}]
-    near  = for t < x.t, t' < x.t: t - back < t' ≤ t
-    far   = for t, b < old.b: any{r} (picks == b and ready(b, t, p.pack.bias.u))
+    near  = for t, t' < x.t: t - back < t' ≤ t
+    far   = for t b: any{r} (picks == b and ready(b, t, p.pack.bias.u))
     attn_masked(x *m p.q, keys, keys, [s: near{t' → s}, far{b → s}]) *{h c} p.out
 
 # A text that changes its topic every 8 tokens, and weights that compare topics.
@@ -72,15 +72,15 @@ csa_dense(x[t m], p : SparseW, k : int, back : int) → [t m]
 main()
     n     = 72
     same  = for m < 3, c < 3: 1.0 if m == c else 0
-    plain = Pack(kv=for j < 2: j * same, gate=for j < 2: 0 * same, bias=for j < 2, u < 4, c < 3: 0.0)
-    p     = SparseW(pack=plain, find=plain, kv=same, q=for h < 1: same, fq=for g < 1: same, fw=for m < 3, g < 1: 1.0, out=for h < 1: same{m c → c m})
+    plain = Pack(kv=for j < 2: j * same, gate=for j < 2: 0 * same, bias=for j < 2, u < 4, c: 0.0)
+    p     = SparseW(pack=plain, find=plain, kv=same, q=for h < 1: same, fq=for g < 1: same, fw=for m, g < 1: 1.0, out=for h < 1: same{m c → c m})
     topic = for t < n: floor(3 * rand(hash(0, t // 8)))
-    x     = for t, m < 3: 1.0 if topic == m else 0
+    x     = for t m: 1.0 if topic == m else 0
     error = max{t m} abs(csa(x, p, 4, 4) - csa_dense(x, p, 4, 4))
 
     picks   = search(x, p, 4)
     old     = for t, t' < n: any{r} (picks == t' // 4 and ready(picks, t, 4))
-    near    = for t < n, t' < n: t - 4 < t' ≤ t
+    near    = for t t': t - 4 < t' ≤ t
     color   = [m rgb: [1, 0.5, 0], [0, 0.5, 1], [0.3, 0.9, 0.3]]
     picture = for t t' rgb: (1 if near or old else 0.2) * (x *m color){t → t'}
     error, picture

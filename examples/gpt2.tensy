@@ -54,7 +54,7 @@ mha(x[pos dim ...], p : AttnW)
     z  = x *dim p.w + p.bw
     k  = z[j=1]{pos → pos'}
     v  = z[j=2]{pos → pos'}
-    mk = for pos < x.pos, pos' < x.pos: pos' ≤ pos
+    mk = for pos pos': pos' ≤ pos
     attn_masked(z[j=0], k, v, mk) *{h c} p.u + p.bu
 
 mlp(x[dim ...], p : MlpW) = gelutanh(x *dim p.wa + p.ba) *f p.wb + p.bb

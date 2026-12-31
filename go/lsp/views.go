@@ -90,30 +90,15 @@ func (f *folder) explain(file, index string, source func(string) string) (tag, m
 func (f *folder) bound(fn *syntax.Func, index string, source func(string) string) string {
 	found := map[string]bool{}
 	for _, file := range f.files {
-		header, depth, from := -1, 0, syntax.Token{} // the depth of an open header, and the < of its item
-		for i, t := range file.Tokens {
-			if file.Path != fn.File || t.Line < fn.Line || t.Line > fn.Last {
-				continue
-			}
-			b1 := header == depth && (t.Text == "," || t.Text == ":" || t.Text == "with")
-			switch {
-			case t.Text == "for" || t.Text == "fold" || t.Text == "scan":
-				header, from = depth, syntax.Token{}
-			case b1 && from.Text != "":
-				line := []rune(strings.Split(source(fn.File), "\n")[from.Line-1])
-				if t.Line == from.Line {
-					found[strings.TrimSpace(string(line[from.End:t.Col]))] = true
+		if file.Path != fn.File {
+			continue
+		}
+		for _, x := range slices.Concat(syntax.Headers(file.Tokens)...) {
+			if b1 := x.Name.Line >= fn.Line && x.Name.Line <= fn.Last; b1 && x.Name.Text == index && len(x.Limit) > 0 {
+				line := []rune(strings.Split(source(fn.File), "\n")[x.Name.Line-1])
+				if from, to := x.Limit[0], x.Limit[len(x.Limit)-1]; from.Line == x.Name.Line && to.Line == from.Line {
+					found[strings.TrimSpace(string(line[from.End:to.End]))] = true
 				}
-				from = syntax.Token{}
-			case t.Text == "<" && header == depth && from.Text == "" && file.Tokens[i-1].Text == index:
-				from = t
-			case strings.Contains("([{", t.Text) && t.Kind == "op":
-				depth++
-			case strings.Contains(")]}", t.Text) && t.Kind == "op":
-				depth--
-			}
-			if b1 && t.Text != "," {
-				header = -1
 			}
 		}
 	}

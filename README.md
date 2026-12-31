@@ -206,7 +206,7 @@ attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
     q    = z[j=0]
     k    = z[j=1]{t → t'}
     v    = z[j=2]{t → t'}
-    mask = for t < x.t, t' < x.t: t' ≤ t
+    mask = for t t': t' ≤ t
     a    = softmax{t'}(q *d k / sqrt(q.d) if mask else -inf)
     a *t' v *{head d} out
 ```
@@ -278,8 +278,8 @@ edge. Each node receives the mean of its incoming feature vectors.
 
 ```tensy
 neighbor_mean(x[v d], src : [e]&v, dst : [e]&v) → [v d]
-    total = for v < x.v: sum{e} x[v=src] * (dst == v)
-    count = for v < x.v: sum{e} (dst == v)
+    total = for v: sum{e} x[v=src] * (dst == v)
+    count = for v: sum{e} (dst == v)
     total / (count if count > 0 else 1)
 ```
 
@@ -354,7 +354,7 @@ component of a pair and `p'` identifies the output component.
 ```tensy
 rope(x[t d ...]) → [t d ...]
     pairs = x{d → (k p<2)}
-    angle = for t < x.t, k < pairs.k: t / 10000^(k / pairs.k)
+    angle = for t k: t / 10000^(k / pairs.k)
     turn  = [p p': [cos(angle), sin(angle)], [-sin(angle), cos(angle)]]
     (pairs *p turn){(k p') → d}
 ```
@@ -370,7 +370,7 @@ image and over images for each text.
 ```tensy
 clip_loss(image[b d], text[b d], scale)
     z    = scale * image *d text{b → b'}
-    pair = for b < z.b, b' < z.b': b == b'
+    pair = for b < z.b, b': b == b'
     -mean{b} sum{b'} pair * (logsoftmax{b'}(z) + logsoftmax{b}(z)) / 2
 ```
 
@@ -908,7 +908,7 @@ regression.
 misfit(w[d], x[i d], y[i]) = mean{i} (x *d w - y)^2
 
 main(x[i d], y[i])
-    start = for d < x.d: 0.0
+    start = for d: 0.0
     w     = fold step < 500 with w = start: w - 0.1 * grad{w}(misfit)(w, x, y)
     w
 ```
