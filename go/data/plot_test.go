@@ -17,13 +17,16 @@ func TestPlotTerminalAndHTML(t *testing.T) {
 			}
 		}
 	}
-	curve := Array{Dims: []int64{2, 3, 12}, Data: curveData, DType: "f32"}
-	curveAxes := []string{"lr", "spread", "step"}
-	curveView := map[string]string{"hue": "lr", "band": "spread", "x": "step"}
-	curveTicks := map[string][2]int64{"step": {0, 10}}
+	curve := Plot{
+		Array: Array{Dims: []int64{2, 3, 12}, Data: curveData, DType: "f32"},
+		Title: "losses",
+		Axes:  []string{"lr", "spread", "step"},
+		View:  map[string]string{"hue": "lr", "band": "spread", "x": "step"},
+		Ticks: map[string][2]int64{"step": {0, 10}},
+	}
 	scr := Screen{Width: 80, Height: 24, Colors: 1 << 24}
 
-	out := curve.PlotString(curveAxes, curveView, curveTicks, scr)
+	out := curve.String(scr)
 	for _, want := range []string{"lr=0", "lr=1", "x=step (0..110)", "band=spread (low, mid, high)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("curve terminal output missing %q:\n%s", want, out)
@@ -35,8 +38,13 @@ func TestPlotTerminalAndHTML(t *testing.T) {
 	for i := range imgData {
 		imgData[i] = float64(i)
 	}
-	img := Array{Dims: []int64{2, 6, 4}, Data: imgData, DType: "f32"}
-	imgOut := img.PlotString([]string{"h", "k", "q"}, map[string]string{"col": "h", "y": "q", "x": "k"}, nil, scr)
+	img := Plot{
+		Array: Array{Dims: []int64{2, 6, 4}, Data: imgData, DType: "f32"},
+		Title: "attn",
+		Axes:  []string{"h", "k", "q"},
+		View:  map[string]string{"col": "h", "y": "q", "x": "k"},
+	}
+	imgOut := img.String(scr)
 	for _, want := range []string{"[h=0]", "[h=1]", "axes: y=q (4), x=k (6)"} {
 		if !strings.Contains(imgOut, want) {
 			t.Errorf("image terminal output missing %q:\n%s", want, imgOut)
@@ -44,28 +52,55 @@ func TestPlotTerminalAndHTML(t *testing.T) {
 	}
 
 	// 2D scatter with xy=d, hue=c, point=n.
-	pts := Array{Dims: []int64{2, 8, 2}, Data: make([]float64, 32), DType: "f32"}
+	pts := Plot{
+		Array: Array{Dims: []int64{2, 8, 2}, Data: make([]float64, 32), DType: "f32"},
+		Axes:  []string{"c", "n", "d"},
+		View:  map[string]string{"hue": "c", "point": "n", "xy": "d"},
+	}
 	for i := range pts.Data {
 		pts.Data[i] = float64(i) * 0.25
 	}
-	scOut := pts.PlotString([]string{"c", "n", "d"}, map[string]string{"hue": "c", "point": "n", "xy": "d"}, nil, scr)
+	scOut := pts.String(scr)
 	if !strings.Contains(scOut, "c=0") || !strings.Contains(scOut, "xy=d") {
 		t.Errorf("scatter terminal output unexpected:\n%s", scOut)
 	}
 
 	// Animated frame plot with tick stride.
-	frames := Array{Dims: []int64{12, 4, 4}, Data: make([]float64, 12*16), DType: "f32"}
-	n, pic := frames.PlotFilm([]string{"z", "y", "x"}, map[string]string{"frame": "z", "y": "y", "x": "x"}, map[string][2]int64{"z": {0, 10}}, scr)
+	frames := Plot{
+		Array: Array{Dims: []int64{12, 4, 4}, Data: make([]float64, 12*16), DType: "f32"},
+		Axes:  []string{"z", "y", "x"},
+		View:  map[string]string{"frame": "z", "y": "y", "x": "x"},
+		Ticks: map[string][2]int64{"z": {0, 10}},
+	}
+	n, pic := frames.Film(scr)
 	if n != 12 || !strings.Contains(pic(3), "[z=30/110]") {
-		t.Errorf("PlotFilm got n=%d, frame3=%q", n, pic(3))
+		t.Errorf("Film got n=%d, frame 3 is %q", n, pic(3))
+	}
+
+	// A cloud of points that shrinks keeps the limits of the first frame, both in a film and in a list of frames.
+	cloud := Plot{
+		Array: Array{Dims: []int64{12, 3, 2}, Data: make([]float64, 12*6), DType: "f32"},
+		Axes:  []string{"s", "n", "d"},
+		View:  map[string]string{"frame": "s", "point": "n", "xy": "d"},
+	}
+	for i := range cloud.Data {
+		cloud.Data[i] = float64(i%6-2) / float64(1+i/6)
+	}
+	n, pic = cloud.Film(scr)
+	want := "xy=d (x: -2..2, y: -1..3)"
+	if n != 12 || !strings.Contains(pic(0), want) || !strings.Contains(pic(11), want) {
+		t.Errorf("the last of %d frames has other limits than %q:\n%s", n, want, pic(11))
+	}
+	if got := strings.Count(cloud.String(scr), want); got != 6 {
+		t.Errorf("%d of the 6 frames have the limits %q", got, want)
 	}
 
 	// Self-contained HTML output uses binary float32 base64, never emits null axes/dims for scalars, and preserves ticks.
 	htmlPath := filepath.Join(t.TempDir(), "out.html")
 	err := WriteHTML(htmlPath, []Plot{
-		{Title: "acc", Data: []float64{0.99}, Dims: nil, DType: "f32", Axes: nil, View: nil},
-		{Title: "losses", Data: curve.Data, Dims: curve.Dims, DType: "f32", Axes: curveAxes, View: curveView, Ticks: curveTicks},
-		{Title: "attn", Data: img.Data, Dims: img.Dims, DType: "f32", Axes: []string{"h", "k", "q"}, View: map[string]string{"col": "h", "y": "q", "x": "k"}},
+		{Title: "acc", Array: Array{Data: []float64{0.99}, DType: "f32"}},
+		curve,
+		img,
 	})
 	if err != nil {
 		t.Fatal(err)

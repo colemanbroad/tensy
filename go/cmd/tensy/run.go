@@ -115,7 +115,8 @@ func run(args []string) {
 	for i, l := range m.Outputs {
 		a := data.Array{Dims: l.Dims, Data: results[i], DType: l.DType}
 		names, arrays = append(names, title(main, l.Path)), append(arrays, a)
-		plots = append(plots, data.Plot{Title: names[i], Data: a.Data, Dims: l.Dims, DType: l.DType, Axes: l.Axes, View: l.View, Ticks: l.Ticks})
+		plot := data.Plot{Array: a, Title: names[i], Axes: l.Axes, View: l.View, Ticks: l.Ticks}
+		plots = append(plots, plot)
 		if len(m.Outputs) > 1 && len(l.Dims) == 0 {
 			fmt.Print(names[i], " ")
 		} else if len(m.Outputs) > 1 {
@@ -126,10 +127,10 @@ func run(args []string) {
 			fmt.Printf("%s [%s]\n", names[i], strings.Join(shape, " "))
 		}
 		if len(l.View) > 0 {
-			if n, picture := a.PlotFilm(l.Axes, l.View, l.Ticks, out); n > 0 {
+			if n, picture := plot.Film(out); n > 0 {
 				play(n, picture)
 			} else {
-				fmt.Println(a.PlotString(l.Axes, l.View, l.Ticks, out))
+				fmt.Println(plot.String(out))
 			}
 		} else if n, picture := a.Film(l.Axes, out); n > 0 {
 			play(n, picture)

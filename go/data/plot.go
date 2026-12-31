@@ -12,16 +12,14 @@ import (
 	"strings"
 )
 
-// Plot is a tensor together with its axis names, visual-role mapping (role -> original axis name),
-// and optional [start, step] tick scaling for sliced probe axes.
+// Plot is a tensor with the names of its axes and the role that a plan gives each of them.
+// Ticks holds the first position and the step for an axis of which the plan picks a slice.
 type Plot struct {
-	Title string              `json:"title"`
-	Data  []float64           `json:"-"`
-	Dims  []int64             `json:"dims"`
-	DType string              `json:"dtype"`
-	Axes  []string            `json:"axes"`
-	View  map[string]string   `json:"view"`
-	Ticks map[string][2]int64 `json:"ticks,omitempty"`
+	Array
+	Title string
+	Axes  []string
+	View  map[string]string // role -> axis
+	Ticks map[string][2]int64
 }
 
 // palette holds distinct categorical colors (Tableau-10 inspired) for hue series in terminal and HTML.
@@ -116,115 +114,131 @@ func DefaultView(axes []string, dims []int64) map[string]string {
 	return v
 }
 
-func tickAt(ticks map[string][2]int64, axis string, i int64) int64 {
-	if t, ok := ticks[axis]; ok {
-		return t[0] + i*t[1]
+// tick is the position of an entry before the plan picked a slice.
+func (p Plot) tick(axis string, i int64) string {
+	if t, ok := p.Ticks[axis]; ok {
+		i = t[0] + i*t[1]
 	}
-	return i
+	return fmt.Sprint(i)
 }
 
-// PlotFilm returns animated frames for a terminal plot when a frame axis has >10 entries and the screen is interactive.
-func (a Array) PlotFilm(axes []string, view map[string]string, ticks map[string][2]int64, screen Screen) (int64, func(int64) string) {
-	frameAxis, ok := view["frame"]
+// entry names an entry of an axis, as in step=30.
+func (p Plot) entry(axis string, i int64) string { return axis + "=" + p.tick(axis, i) }
+
+// span is the range of the finite ones among some numbers.
+type span struct{ lo, hi float64 }
+
+// limits are the ranges of x and y for points, and of the values for curves and images. All panels and frames share them.
+func (p Plot) limits() (x, y span) {
+	xy, points := p.View["xy"]
+	if !points {
+		y.lo, y.hi = finiteRange(p.Data)
+		return x, y
+	}
+	data := permute(p.Array, p.Axes, append(withoutAxis(p.Axes, xy), xy)).Data
+	var xs, ys []float64
+	for i := 0; i+1 < len(data); i += 2 {
+		if finite(data[i]) && finite(data[i+1]) {
+			xs, ys = append(xs, data[i]), append(ys, data[i+1])
+		}
+	}
+	for _, s := range []struct {
+		*span
+		list []float64
+	}{{&x, xs}, {&y, ys}} {
+		if s.lo, s.hi = finiteRange(s.list); !(s.lo < s.hi) {
+			s.lo, s.hi = s.lo-1, s.hi+1
+		}
+	}
+	return x, y
+}
+
+// frames splits a film into one plot for each entry of the frame axis.
+func (p Plot) frames() (n int64, frame func(i int64) Plot) {
+	rest := withoutAxis(p.Axes, p.View["frame"])
+	all := permute(p.Array, p.Axes, append([]string{p.View["frame"]}, rest...))
+	size := int64(1)
+	for _, d := range all.Dims[1:] {
+		size *= d
+	}
+	return all.Dims[0], func(i int64) Plot {
+		q := p
+		q.Array, q.Axes = Array{Dims: all.Dims[1:], Data: all.Data[i*size : (i+1)*size], DType: p.DType}, rest
+		return q
+	}
+}
+
+// Film returns the pictures of a plot with more than 10 frames, if the terminal can show one after the other.
+func (p Plot) Film(screen Screen) (n int64, picture func(i int64) string) {
+	axis, ok := p.View["frame"]
 	if !ok || screen.Height == 0 || screen.Colors == 0 {
 		return 0, nil
 	}
-	fi := slices.Index(axes, frameAxis)
-	if fi < 0 || a.Dims[fi] <= 10 {
+	n, frame := p.frames()
+	if n <= 10 {
 		return 0, nil
 	}
-	nFrames := a.Dims[fi]
-	order := append([]string{frameAxis}, withoutAxis(axes, frameAxis)...)
-	reordered := permute(a, axes, order)
-	subAxes := order[1:]
-	subDims := reordered.Dims[1:]
-	subView := map[string]string{}
-	for k, v := range view {
-		if k != "frame" {
-			subView[k] = v
-		}
-	}
-	stride := int64(1)
-	for _, d := range subDims {
-		stride *= d
-	}
-	lo, hi := finiteRange(reordered.Data)
-	lastTick := tickAt(ticks, frameAxis, nFrames-1)
-	return nFrames, func(i int64) string {
-		sub := Array{Dims: subDims, Data: reordered.Data[i*stride : (i+1)*stride], DType: a.DType}
-		head := fmt.Sprintf("[%s=%d/%d]\n", frameAxis, tickAt(ticks, frameAxis, i), lastTick)
-		return head + sub.plotStatic(subAxes, subView, ticks, screen, lo, hi)
+	x, y := p.limits()
+	return n, func(i int64) string {
+		return fmt.Sprintf("[%s/%s]\n", p.entry(axis, i), p.tick(axis, n-1)) + frame(i).draw(screen, x, y)
 	}
 }
 
-// PlotString renders a tensor in the terminal according to its named-axis visual mapping.
-func (a Array) PlotString(axes []string, view map[string]string, ticks map[string][2]int64, screen Screen) string {
+// String draws a plot, with up to 6 of its frames below each other. Without colors, it prints the numbers.
+func (p Plot) String(screen Screen) string {
 	screen.Height = 0
-	lo, hi := finiteRange(a.Data)
-	if frameAxis, ok := view["frame"]; ok {
-		order := append([]string{frameAxis}, withoutAxis(axes, frameAxis)...)
-		reordered := permute(a, axes, order)
-		nFrames := reordered.Dims[0]
-		subAxes, subDims := order[1:], reordered.Dims[1:]
-		subView := map[string]string{}
-		for k, v := range view {
-			if k != "frame" {
-				subView[k] = v
-			}
-		}
-		stride := int64(1)
-		for _, d := range subDims {
-			stride *= d
-		}
-		var out strings.Builder
-		for _, i := range ends(nFrames, 6) {
-			if i < 0 {
-				out.WriteString("…\n")
-				continue
-			}
-			sub := Array{Dims: subDims, Data: reordered.Data[i*stride : (i+1)*stride], DType: a.DType}
-			fmt.Fprintf(&out, "[%s=%d]\n%s\n", frameAxis, tickAt(ticks, frameAxis, i), sub.plotStatic(subAxes, subView, ticks, screen, lo, hi))
-		}
-		return strings.TrimSuffix(out.String(), "\n")
+	x, y := p.limits()
+	axis, ok := p.View["frame"]
+	if !ok {
+		return strings.TrimSuffix(p.draw(screen, x, y), "\n")
 	}
-	return strings.TrimSuffix(a.plotStatic(axes, view, ticks, screen, lo, hi), "\n")
+	var out strings.Builder
+	n, frame := p.frames()
+	for _, i := range ends(n, 6) {
+		if i < 0 {
+			out.WriteString("…\n")
+			continue
+		}
+		fmt.Fprintf(&out, "[%s]\n%s\n", p.entry(axis, i), frame(i).draw(screen, x, y))
+	}
+	return strings.TrimSuffix(out.String(), "\n")
 }
 
-func (a Array) plotStatic(axes []string, view map[string]string, ticks map[string][2]int64, screen Screen, lo, hi float64) string {
+// draw shows one frame.
+func (p Plot) draw(screen Screen, x, y span) string {
 	if screen.Colors == 0 {
-		return a.String(axes, screen)
+		return p.Array.String(p.Axes, screen)
 	}
 	var facets []string
 	for _, role := range []string{"row", "col"} {
-		if ax, ok := view[role]; ok {
-			facets = append(facets, ax)
+		if axis, ok := p.View[role]; ok {
+			facets = append(facets, axis)
 		}
 	}
-	if _, hasXY := view["xy"]; hasXY {
-		return a.plotScatterTerminal(axes, view, facets, ticks, screen)
+	if p.View["xy"] != "" {
+		return p.points(facets, screen, x, y)
+	} else if p.View["y"] != "" {
+		return p.image(facets, screen, y)
 	}
-	if _, hasY := view["y"]; hasY {
-		return a.plotImageTerminal(axes, view, facets, ticks, screen, lo, hi)
-	}
-	return a.plotCurveTerminal(axes, view, facets, ticks, screen, lo, hi)
+	return p.curves(facets, screen, y)
 }
 
-func (a Array) plotImageTerminal(axes []string, view map[string]string, facets []string, ticks map[string][2]int64, screen Screen, lo, hi float64) string {
-	yAx, xAx := view["y"], view["x"]
-	rgbAx, hasRGB := view["rgb"]
+func (p Plot) image(facets []string, screen Screen, y span) string {
+	yAx, xAx := p.View["y"], p.View["x"]
+	rgbAx, hasRGB := p.View["rgb"]
 	order := append(slices.Clone(facets), yAx, xAx)
 	if hasRGB {
 		order = append(order, rgbAx)
 	}
-	p := permute(a, axes, order)
-	rows, cols := p.Dims[len(facets)], p.Dims[len(facets)+1]
+	all := permute(p.Array, p.Axes, order)
+	rows, cols := all.Dims[len(facets)], all.Dims[len(facets)+1]
 	parts := int64(1)
 	if hasRGB {
 		parts = 3
 	}
 	nPanels := int64(1)
 	for i := range facets {
-		nPanels *= p.Dims[i]
+		nPanels *= all.Dims[i]
 	}
 	lines := math.MaxInt32 / 4
 	if screen.Height > 0 {
@@ -238,28 +252,28 @@ func (a Array) plotImageTerminal(axes []string, view map[string]string, facets [
 			continue
 		}
 		if len(facets) > 0 {
-			out.WriteString(facetLabel(facets, p.Dims[:len(facets)], ticks, idx) + "\n")
+			out.WriteString(p.panel(facets, all.Dims, idx) + "\n")
 		}
-		pic := picture{rows: rows, cols: cols, parts: parts, data: p.Data[idx*size : (idx+1)*size]}
+		pic := picture{rows: rows, cols: cols, parts: parts, data: all.Data[idx*size : (idx+1)*size]}
 		if hasRGB {
 			pic = pic.fit(2*lines, screen.Width)
 			out.WriteString(pic.blocks(screen, pic.rgb))
 		} else {
 			pic = pic.fit(2*lines, screen.Width)
-			out.WriteString(pic.blocks(screen, func(r, c int64) color { return heat(pic.at(r, c, 0), lo, hi) }))
+			out.WriteString(pic.blocks(screen, func(r, c int64) color { return heat(pic.at(r, c, 0), y.lo, y.hi) }))
 		}
 	}
 	if !hasRGB {
-		out.WriteString(screen.scale(lo, hi))
+		out.WriteString(screen.scale(y.lo, y.hi))
 	}
 	fmt.Fprintf(&out, "axes: y=%s (%d), x=%s (%d)\n", yAx, rows, xAx, cols)
 	return out.String()
 }
 
-func (a Array) plotCurveTerminal(axes []string, view map[string]string, facets []string, ticks map[string][2]int64, screen Screen, lo, hi float64) string {
-	xAx := view["x"]
-	hueAx, hasHue := view["hue"]
-	bandAx, hasBand := view["band"]
+func (p Plot) curves(facets []string, screen Screen, y span) string {
+	xAx := p.View["x"]
+	hueAx, hasHue := p.View["hue"]
+	bandAx, hasBand := p.View["band"]
 	order := slices.Clone(facets)
 	if hasHue {
 		order = append(order, hueAx)
@@ -268,22 +282,22 @@ func (a Array) plotCurveTerminal(axes []string, view map[string]string, facets [
 		order = append(order, bandAx)
 	}
 	order = append(order, xAx)
-	p := permute(a, axes, order)
+	all := permute(p.Array, p.Axes, order)
 	nPanels := int64(1)
 	for i := range facets {
-		nPanels *= p.Dims[i]
+		nPanels *= all.Dims[i]
 	}
 	nHue, nBand := int64(1), int64(1)
 	at := len(facets)
 	if hasHue {
-		nHue = p.Dims[at]
+		nHue = all.Dims[at]
 		at++
 	}
 	if hasBand {
-		nBand = p.Dims[at] // validated == 3: low, middle, high
+		nBand = all.Dims[at] // validated == 3: low, middle, high
 		at++
 	}
-	nX := p.Dims[at]
+	nX := all.Dims[at]
 	panelStride := nHue * nBand * nX
 	var out strings.Builder
 	for _, idx := range ends(nPanels, 8) {
@@ -292,7 +306,7 @@ func (a Array) plotCurveTerminal(axes []string, view map[string]string, facets [
 			continue
 		}
 		if len(facets) > 0 {
-			out.WriteString(facetLabel(facets, p.Dims[:len(facets)], ticks, idx) + "\n")
+			out.WriteString(p.panel(facets, all.Dims, idx) + "\n")
 		}
 		var series []curveSeries
 		for h := range nHue {
@@ -300,26 +314,26 @@ func (a Array) plotCurveTerminal(axes []string, view map[string]string, facets [
 			if hasBand {
 				// Draw low (0), high (2), then middle (1) on top in the same hue color.
 				for _, b := range []int64{0, 2, 1} {
-					series = append(series, curveSeries{hue: int(h), faint: b != 1, ys: p.Data[base+b*nX : base+(b+1)*nX]})
+					series = append(series, curveSeries{hue: int(h), faint: b != 1, ys: all.Data[base+b*nX : base+(b+1)*nX]})
 				}
 			} else {
-				series = append(series, curveSeries{hue: int(h), ys: p.Data[base : base+nX]})
+				series = append(series, curveSeries{hue: int(h), ys: all.Data[base : base+nX]})
 			}
 		}
-		out.WriteString(screen.multiCurve(series, lo, hi))
+		out.WriteString(screen.multiCurve(series, y.lo, y.hi))
 	}
 	if hasHue {
 		var legend []string
 		for h := range min(nHue, 10) {
 			c := palette[int(h)%len(palette)]
-			legend = append(legend, fmt.Sprintf("\x1b[38;%sm■\x1b[0m %s=%d", screen.code(color{c[0], c[1], c[2]}), hueAx, tickAt(ticks, hueAx, h)))
+			legend = append(legend, fmt.Sprintf("\x1b[38;%sm■\x1b[0m %s", screen.code(color{c[0], c[1], c[2]}), p.entry(hueAx, h)))
 		}
 		if nHue > 10 {
 			legend = append(legend, fmt.Sprintf("… (%d total)", nHue))
 		}
 		out.WriteString(strings.Join(legend, "  ") + "\n")
 	}
-	note := fmt.Sprintf("x=%s (%d..%d)", xAx, tickAt(ticks, xAx, 0), tickAt(ticks, xAx, max(0, nX-1)))
+	note := fmt.Sprintf("x=%s (%s..%s)", xAx, p.tick(xAx, 0), p.tick(xAx, max(0, nX-1)))
 	if hasBand {
 		note += fmt.Sprintf("  |  band=%s (low, mid, high)", bandAx)
 	}
@@ -327,10 +341,10 @@ func (a Array) plotCurveTerminal(axes []string, view map[string]string, facets [
 	return out.String()
 }
 
-func (a Array) plotScatterTerminal(axes []string, view map[string]string, facets []string, ticks map[string][2]int64, screen Screen) string {
-	xyAx := view["xy"]
-	hueAx, hasHue := view["hue"]
-	ptAx, hasPt := view["point"]
+func (p Plot) points(facets []string, screen Screen, x, y span) string {
+	xyAx := p.View["xy"]
+	hueAx, hasHue := p.View["hue"]
+	ptAx, hasPt := p.View["point"]
 	order := slices.Clone(facets)
 	if hasHue {
 		order = append(order, hueAx)
@@ -339,32 +353,19 @@ func (a Array) plotScatterTerminal(axes []string, view map[string]string, facets
 		order = append(order, ptAx)
 	}
 	order = append(order, xyAx)
-	p := permute(a, axes, order)
+	all := permute(p.Array, p.Axes, order)
 	nPanels := int64(1)
 	for i := range facets {
-		nPanels *= p.Dims[i]
+		nPanels *= all.Dims[i]
 	}
 	nHue, nPt := int64(1), int64(1)
 	at := len(facets)
 	if hasHue {
-		nHue = p.Dims[at]
+		nHue = all.Dims[at]
 		at++
 	}
 	if hasPt {
-		nPt = p.Dims[at]
-	}
-	xLo, xHi, yLo, yHi := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
-	for i := 0; i+1 < len(p.Data); i += 2 {
-		if finite(p.Data[i]) && finite(p.Data[i+1]) {
-			xLo, xHi = min(xLo, p.Data[i]), max(xHi, p.Data[i])
-			yLo, yHi = min(yLo, p.Data[i+1]), max(yHi, p.Data[i+1])
-		}
-	}
-	if !(xLo < xHi) {
-		xLo, xHi = xLo-1, xHi+1
-	}
-	if !(yLo < yHi) {
-		yLo, yHi = yLo-1, yHi+1
+		nPt = all.Dims[at]
 	}
 	stride := nHue * nPt * 2
 	var out strings.Builder
@@ -375,7 +376,7 @@ func (a Array) plotScatterTerminal(axes []string, view map[string]string, facets
 			continue
 		}
 		if len(facets) > 0 {
-			out.WriteString(facetLabel(facets, p.Dims[:len(facets)], ticks, idx) + "\n")
+			out.WriteString(p.panel(facets, all.Dims, idx) + "\n")
 		}
 		grid := make([]int, rows*cols)
 		for i := range grid {
@@ -384,26 +385,26 @@ func (a Array) plotScatterTerminal(axes []string, view map[string]string, facets
 		base := idx * stride
 		for h := range nHue {
 			for pt := range nPt {
-				x, y := p.Data[base+(h*nPt+pt)*2], p.Data[base+(h*nPt+pt)*2+1]
-				if !finite(x) || !finite(y) {
+				a, b := all.Data[base+(h*nPt+pt)*2], all.Data[base+(h*nPt+pt)*2+1]
+				if !finite(a) || !finite(b) {
 					continue
 				}
-				cx := int64((x-xLo)/(xHi-xLo)*float64(cols-1) + 0.5)
-				cy := int64((yHi-y)/(yHi-yLo)*float64(rows-1) + 0.5)
+				cx := int64((a-x.lo)/(x.hi-x.lo)*float64(cols-1) + 0.5)
+				cy := int64((y.hi-b)/(y.hi-y.lo)*float64(rows-1) + 0.5)
 				grid[cy*cols+cx] = int(h)
 			}
 		}
-		out.WriteString(screen.brailleColored(rows, cols, grid, yLo, yHi))
+		out.WriteString(screen.brailleColored(rows, cols, grid, y.lo, y.hi))
 	}
 	if hasHue {
 		var legend []string
 		for h := range min(nHue, 10) {
 			c := palette[int(h)%len(palette)]
-			legend = append(legend, fmt.Sprintf("\x1b[38;%sm●\x1b[0m %s=%d", screen.code(color{c[0], c[1], c[2]}), hueAx, tickAt(ticks, hueAx, h)))
+			legend = append(legend, fmt.Sprintf("\x1b[38;%sm●\x1b[0m %s", screen.code(color{c[0], c[1], c[2]}), p.entry(hueAx, h)))
 		}
 		out.WriteString(strings.Join(legend, "  ") + "\n")
 	}
-	fmt.Fprintf(&out, "xy=%s (x: %.3g..%.3g, y: %.3g..%.3g)\n", xyAx, xLo, xHi, yLo, yHi)
+	fmt.Fprintf(&out, "xy=%s (x: %.3g..%.3g, y: %.3g..%.3g)\n", xyAx, x.lo, x.hi, y.lo, y.hi)
 	return out.String()
 }
 
@@ -500,12 +501,12 @@ func (s Screen) brailleColored(rows, cols int64, grid []int, lo, hi float64) str
 	return out.String()
 }
 
-func facetLabel(facets []string, dims []int64, ticks map[string][2]int64, idx int64) string {
+// panel names the panel at a position among all of them, as in [layer=1 head=0].
+func (p Plot) panel(facets []string, dims []int64, idx int64) string {
 	parts := make([]string, len(facets))
-	left := idx
 	for i := len(facets) - 1; i >= 0; i-- {
-		parts[i] = fmt.Sprintf("%s=%d", facets[i], tickAt(ticks, facets[i], left%dims[i]))
-		left /= dims[i]
+		parts[i] = p.entry(facets[i], idx%dims[i])
+		idx /= dims[i]
 	}
 	return "[" + strings.Join(parts, " ") + "]"
 }
