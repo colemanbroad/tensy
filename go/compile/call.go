@@ -456,7 +456,11 @@ func (s *scope) bindParam(p syntax.Param, v *Val) {
 	v = s.store(v)
 	s.vars[p.ID], s.given[p.ID] = v, p.Pos
 	s.record(p.Name, v, true)
-	s.visit(append(slices.Clone(s.path), p.ID), "parameter", p.Pos)
+	path := append(slices.Clone(s.path), p.ID)
+	s.visitVal(path, "parameter", p.Pos, v)
+	if len(s.path) == 1 && s.probes != nil {
+		s.offer(path, p.Pos, v) // an input of the program
+	}
 }
 
 // params are the values of f's parameters inside it.

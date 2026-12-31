@@ -196,6 +196,9 @@ func (r *Rule) wrong() string {
 	if r.mode, r.View = (Mode{}), nil; len(r.Pick) > 0 && r.Key != "log" && r.Key != "plot" {
 		return fmt.Sprintf("only log and plot can pick entries of an index, not %s", r.Key)
 	}
+	if r.Key == "plot" && len(r.Pick) > 0 && r.IsResult() {
+		return "the plot of a result shows all of it. To pick entries, log a value inside the program"
+	}
 	switch r.Key {
 	case "bf16", "f32", "f64", "recompute", "save":
 		if len(r.Args) > 0 {
@@ -256,6 +259,8 @@ func (r *Rule) wrong() string {
 		_, hasXY := view["xy"]
 		_, hasRGB := view["rgb"]
 		_, hasBand := view["band"]
+		_, hasHue := view["hue"]
+		_, hasPoint := view["point"]
 		switch {
 		case !hasX && !hasXY:
 			return "plot needs either x=... or xy=..."
@@ -267,6 +272,10 @@ func (r *Rule) wrong() string {
 			return "plot role 'rgb' needs both x and y"
 		case hasBand && (!hasX || hasY):
 			return "plot role 'band' is for 1D curves (x without y)"
+		case hasHue && hasY:
+			return "plot role 'hue' is for curves and points, not for images. Use row, col or frame"
+		case hasPoint && !hasXY:
+			return "plot role 'point' needs xy. Use hue for several curves"
 		}
 		r.View = view
 	default:

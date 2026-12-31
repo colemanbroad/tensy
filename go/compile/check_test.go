@@ -841,9 +841,9 @@ main()
 		{"out_0: plot x=time", none, none, nil},
 		{"wide[r=1]: log; plot x=rate", "(it has c)", "(it has c)", nil},
 		{"wide: log; plot x=rate hue=r", "cannot be both 'x' and 'hue'", "cannot be both 'x' and 'hue'", nil},
-		{"wide: log; plot x=rate y=short hue=c", "cannot be both 'x' and 'y'", "cannot be both 'x' and 'y'", nil},
+		{"wide: log; plot x=rate y=short", "cannot be both 'x' and 'y'", "cannot be both 'x' and 'y'", nil},
+		{"out_0: plot x=good", none, none, nil}, // true or false
 		// These need lengths, or to know which function runs.
-		{"out_0: plot x=good", "", none, nil},
 		{"out_0: plot x=short", "", "'main/short' has 3 entries along 'r', but 'out_0' has 4", nil},
 		{"wide[r=:2]: log; plot x=short hue=c", "", "'main/short' has 3 entries along 'r', but 'main/wide[r=:2]' has 4", nil},
 		{"out_0: plot x=scale", "", "'scale' can be main/a/half/scale or main/b/half/scale here. Write more of its path", nil},
@@ -884,10 +884,27 @@ main()
 				t.Errorf("%q does not return %s, only %v", c.rule, path, outputs)
 			}
 		}
-		// Only what draws the plot gets the coordinates.
+		// Without drawing, a plot leaves no trace in the program.
 		quiet, err := Compile(files, "main", Options{Plan: p})
-		if err != nil || len(quiet.Outputs) != len(m.Outputs)-len(coord) {
-			t.Errorf("%q returns coordinates without drawing (%v)", c.rule, err)
+		if err != nil {
+			t.Errorf("%q fails without drawing: %v", c.rule, err)
+			continue
+		}
+		plain, err := Compile(files, "main", Options{Plan: slices.DeleteFunc(slices.Clone(p), func(r plan.Rule) bool { return r.Key == "plot" })})
+		if err != nil || quiet.MLIR != plain.MLIR || len(quiet.Outputs) != len(m.Outputs)-len(coord) {
+			t.Errorf("%q changes a program that draws nothing (%v)", c.rule, err)
+		}
+	}
+
+	// An input can say where measurements lie. The standard library, whose functions return anything, must not hide a wrong name.
+	files = []*syntax.File{syntax.Parse("b.tensy", "main(time[t], x[t]) = 2 * x\n")}
+	for rule, want := range map[string]string{"out: plot x=time": "", "out: plot x=tine": "no index 'tine' to plot"} {
+		m, err := Compile(files, "main", Options{Dims: map[string]int64{"t": 3}, Plan: planned(t, rule), Plot: true})
+		errs := Check(files).Plan(planned(t, rule))
+		if want == "" && (err != nil || len(errs) > 0 || m.Outputs[0].Coord["t"] != "coord:main/time") {
+			t.Errorf("%q gives %v and %v", rule, err, errs)
+		} else if want != "" && (err == nil || len(errs) == 0 || !strings.Contains(err.Error(), want) || !strings.Contains(errs[0].Error(), want)) {
+			t.Errorf("%q gives %v and %v, not %q", rule, err, errs, want)
 		}
 	}
 }

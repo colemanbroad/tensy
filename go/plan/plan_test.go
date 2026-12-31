@@ -122,6 +122,9 @@ func TestPlotRules(t *testing.T) {
 		"out: plot xy=d x=t":       "plot cannot combine xy with x or y",
 		"out: plot rgb=c x=t":      "plot role 'rgb' needs both x and y",
 		"out: plot x=t y=q band=s": "plot role 'band' is for 1D curves",
+		"out: plot x=t y=q hue=s":  "plot role 'hue' is for curves and points, not for images",
+		"out: plot x=t point=s":    "plot role 'point' needs xy",
+		"out[t=::2]: plot x=t":     "the plot of a result shows all of it",
 	} {
 		_, errs := Parse("a.plan", line)
 		if len(errs) == 0 || !strings.Contains(errs[0].Msg, want) {

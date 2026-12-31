@@ -125,16 +125,16 @@ g/loss[step=::10]: log; plot x=step
 **Values instead of positions.** In the third line above, the result has an index `r`
 but none called `rate`, so `rate` is a value of the program: the one learning rate for
 each `r`. The axis then shows those numbers instead of the positions 0, 1, 2, …. This works
-for `x`, `y`, `hue`, `row`, `col` and `frame`, with any value that has numbers along
-just one index of what is drawn. `out: plot y=height x=across` names the rows and columns
+for `x`, `y`, `hue`, `row`, `col` and `frame`, with any value or input of `main` that has
+numbers along just one index of what is drawn. `out: plot y=height x=across` names the rows and columns
 of an image this way, and `x=time` can take a number that every step of a loop computes.
 
 - The plan only points to the value, and Tensy computes it. It needs no `log`, because
   `tensy run` reads it for the plot alone and neither prints nor saves it.
 - If two values fit, write more of the path, as in `x=main/rate`. An index and a value
   with the same name are an error too, so that a new name can't change a plot unnoticed.
-- A curve has its points where the numbers say, on a logarithmic axis if they are spaced
-  like 1, 10, 100. An image keeps its rows and columns where they are, evenly spread.
+- A curve has its points where the numbers say, from left to right in any case, on a
+  logarithmic axis if they are spaced like 1, 10, 100. An image keeps its rows and columns where they are, evenly spread.
 
 Plots perform no math: just as `rgb` expects a length-3 axis built in Tensy,
 `band` expects a length-3 `[low, mid, high]` axis computed in your program

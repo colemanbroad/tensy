@@ -32,6 +32,7 @@ type Place struct {
 	Loop   bool       // it has a loop
 	Axes   []string   // of a result
 	Leaves [][]string // axis names of each leaf tensor, including enclosing loops
+	Truth  bool       // it is true or false
 }
 
 func newReport(files []*syntax.File) *Report {
@@ -252,7 +253,7 @@ func (s *scope) visitVal(path []string, kind string, def syntax.Pos, v *Val) {
 		if len(leaves) == 0 {
 			leaves = old.Leaves
 		}
-		s.report.Places[key] = Place{Path: slices.Clone(path), Kind: kind, Def: def, Loop: old.Loop, Leaves: leaves}
+		s.report.Places[key] = Place{Path: slices.Clone(path), Kind: kind, Def: def, Loop: old.Loop, Leaves: leaves, Truth: v != nil && v.Node != nil && v.Node.DT == "i1"}
 	}
 }
 
@@ -266,8 +267,10 @@ func (r *Report) Plan(p plan.Plan) (errs []*syntax.Error) {
 
 	var sources []source
 	for _, x := range r.Places {
-		b1 := x.Kind == "variable" || x.Kind == "function"
-		if b1 && len(x.Path) > 1 && len(x.Leaves) == 1 && len(x.Leaves[0]) == 1 {
+		b1 := x.Kind == "parameter" && len(x.Path) == 2 // an input of the program, if this function runs
+		b2 := (x.Kind == "variable" || x.Kind == "function") && len(x.Path) > 1
+		b3 := len(x.Leaves) == 1 && len(x.Leaves[0]) == 1 && !x.Truth
+		if (b1 || b2) && b3 {
 			sources = append(sources, source{path: x.Path, axis: x.Leaves[0][0]})
 		}
 	}
@@ -283,7 +286,7 @@ func (r *Report) Plan(p plan.Plan) (errs []*syntax.Error) {
 		if x.Kind == "result" {
 			fit.Layout(x.Path[0], x.Axes)
 			for i, rule := range p {
-				if rule.Key != "plot" || !rule.IsResult() || !plan.Match(rule.Path, x.Path) {
+				if rule.Key != "plot" || !rule.IsResult() || !plan.Match(rule.Path, x.Path) || x.Def.File == syntax.Library {
 					continue
 				}
 				matchedPath[i] = true

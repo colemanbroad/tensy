@@ -1,11 +1,14 @@
 package data
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -135,9 +138,22 @@ func (p Plot) place(axis string, i int64) float64 {
 // tick writes the place of an entry.
 func (p Plot) tick(axis string, i int64) string {
 	if _, ok := p.Coord[axis]; ok {
-		return fmt.Sprintf("%.4g", p.place(axis, i))
+		return p.write(axis, p.place(axis, i))
 	}
 	return fmt.Sprintf("%.0f", p.place(axis, i))
+}
+
+// digits are enough to tell apart the values on an axis, such as points in time that all start with 17000000.
+func (p Plot) digits(axis string) int {
+	lo, hi := finiteRange(p.places(axis))
+	if !(lo < hi) {
+		return 4
+	}
+	return min(17, 4+int(math.Log10(max(math.Abs(lo), math.Abs(hi))/(hi-lo)+1)))
+}
+
+func (p Plot) write(axis string, x float64) string {
+	return fmt.Sprintf("%.*g", p.digits(axis), x)
 }
 
 // name is what an axis shows.
@@ -177,9 +193,9 @@ func (p Plot) along(axis string) (at []float64, note string) {
 		return even(n), fmt.Sprintf("%s (%s..%s)", axis, p.tick(axis, 0), p.tick(axis, int64(max(0, n-1))))
 	}
 	lo, hi := finiteRange(at)
-	note = fmt.Sprintf("%s (%.4g..%.4g)", c.Name, lo, hi)
+	note = fmt.Sprintf("%s (%s..%s)", c.Name, p.write(axis, lo), p.write(axis, hi))
 	if geometric(at) {
-		note = fmt.Sprintf("%s (%.4g..%.4g, log)", c.Name, lo, hi)
+		note = strings.TrimSuffix(note, ")") + ", log)"
 		for i, x := range at {
 			at[i] = math.Log(x)
 		}
@@ -191,6 +207,38 @@ func (p Plot) along(axis string) (at []float64, note string) {
 		}
 	}
 	return at, note
+}
+
+// sorted puts the entries of curves in order from left to right, if values say where they lie.
+func (p Plot) sorted() Plot {
+	axis := p.View["x"]
+	c, ok := p.Coord[axis]
+	if !ok || p.View["y"] != "" {
+		return p
+	}
+	at := p.places(axis)
+	order := make([]int, len(at))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(at[i], at[j]) })
+	k, after := slices.Index(p.Axes, axis), 1
+	for _, d := range p.Dims[k+1:] {
+		after *= int(d)
+	}
+	list := p.Data
+	p.Data, c.At = make([]float64, len(list)), make([]float64, len(at))
+	for i := range list {
+		j := i / after % len(at)
+		p.Data[i] = list[i+(order[j]-j)*after]
+	}
+	for i, j := range order {
+		c.At[i] = at[j]
+	}
+	p.Coord, p.Ticks = maps.Clone(p.Coord), maps.Clone(p.Ticks)
+	p.Coord[axis] = c
+	delete(p.Ticks, axis) // At has just the entries that are drawn
+	return p
 }
 
 // reach describes an axis of an image, whose rows and columns stay evenly spread.
@@ -246,6 +294,7 @@ func (p Plot) frames() (n int64, frame func(i int64) Plot) {
 
 // Film returns the pictures of a plot with more than 10 frames, if the terminal can show one after the other.
 func (p Plot) Film(screen Screen) (n int64, picture func(i int64) string) {
+	p = p.sorted()
 	axis, ok := p.View["frame"]
 	if !ok || screen.Height == 0 || screen.Colors == 0 {
 		return 0, nil
@@ -263,6 +312,7 @@ func (p Plot) Film(screen Screen) (n int64, picture func(i int64) string) {
 // String draws a plot, with up to 6 of its frames below each other. Without colors, it prints the numbers.
 func (p Plot) String(screen Screen) string {
 	screen.Height = 0
+	p = p.sorted()
 	x, y := p.limits()
 	axis, ok := p.View["frame"]
 	if !ok {
@@ -605,12 +655,19 @@ func finiteRange(xs []float64) (lo, hi float64) {
 	return lo, hi
 }
 
-func encodeFloat32B64(xs []float64) string {
-	buf := make([]byte, 4*len(xs))
+func half(xs []float64) []float32 {
+	out := make([]float32, len(xs))
 	for i, x := range xs {
-		binary.LittleEndian.PutUint32(buf[4*i:], math.Float32bits(float32(x)))
+		out[i] = float32(x)
 	}
-	return base64.StdEncoding.EncodeToString(buf)
+	return out
+}
+
+// encodeB64 writes numbers with 32 or 64 bits as text.
+func encodeB64[T float32 | float64](xs []T) string {
+	var buf bytes.Buffer
+	binary.Write(&buf, binary.LittleEndian, xs)
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
 // WriteHTML writes a self-contained interactive HTML canvas viewer with binary float32 payloads.
@@ -619,6 +676,7 @@ func WriteHTML(path string, plots []Plot) error {
 		Name    string `json:"name"`
 		DataB64 string `json:"data_b64"`
 		Log     bool   `json:"log"`
+		Digits  int    `json:"digits"`
 	}
 	type wirePlot struct {
 		Title   string              `json:"title"`
@@ -633,6 +691,7 @@ func WriteHTML(path string, plots []Plot) error {
 	}
 	wire := make([]wirePlot, len(plots))
 	for i, p := range plots {
+		p = p.sorted()
 		view := p.View
 		if len(view) == 0 && len(p.Axes) > 0 {
 			view = DefaultView(p.Axes, p.Dims)
@@ -647,11 +706,11 @@ func WriteHTML(path string, plots []Plot) error {
 		}
 		coord := map[string]wireCoord{}
 		for axis, c := range p.Coord {
-			coord[axis] = wireCoord{c.Name, encodeFloat32B64(c.At), geometric(p.places(axis))}
+			coord[axis] = wireCoord{c.Name, encodeB64(p.places(axis)), geometric(p.places(axis)), p.digits(axis)}
 		}
 		wire[i] = wirePlot{
 			Title:   p.Title,
-			DataB64: encodeFloat32B64(p.Data),
+			DataB64: encodeB64(half(p.Data)),
 			Dims:    dims,
 			DType:   p.DType,
 			Axes:    axes,
@@ -715,11 +774,11 @@ const PLOTS = {{.}};
 const PALETTE = ['#4e79a7','#f28e2b','#e15759','#76b7b2','#59a14f','#edc948','#b07aa1','#ff9da7','#9c755f','#bab0ac'];
 const VIRIDIS = [[68,1,84],[72,40,120],[62,74,137],[49,104,142],[38,130,142],[31,158,137],[53,183,121],[109,205,89],[180,222,44],[253,231,37]];
 
-function decodeF32(b64) {
+function decode(b64, Kind) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Float32Array(bytes.buffer);
+  return new Kind(bytes.buffer);
 }
 
 function heatRGB(v, lo, hi) {
@@ -741,7 +800,7 @@ function fmt(x) {
 }
 
 function makeIndexer(plot) {
-  const data = decodeF32(plot.data_b64);
+  const data = decode(plot.data_b64, Float32Array);
   const dims = plot.dims || [];
   const axes = plot.axes || [];
   const strides = new Array(dims.length).fill(1);
@@ -749,18 +808,20 @@ function makeIndexer(plot) {
   const axisPos = {};
   axes.forEach((a, i) => axisPos[a] = i);
   const ticks = plot.ticks || {}, coord = {};
-  for (const [a, c] of Object.entries(plot.coord || {})) coord[a] = { name: c.name, at: decodeF32(c.data_b64), log: c.log };
+  for (const [a, c] of Object.entries(plot.coord || {})) coord[a] = { ...c, at: decode(c.data_b64, Float64Array) };
   const position = (a, i) => ticks[a] ? ticks[a][0] + i * ticks[a][1] : i;
   // The value that the plot reads for an entry, or its position before the plan picked a slice.
-  const place = (a, i) => coord[a] ? coord[a].at[position(a, i)] : position(a, i);
+  const place = (a, i) => coord[a] ? coord[a].at[i] : position(a, i);
+  const write = (a, x) => coord[a] && coord[a].digits > 4 ? Number(x.toPrecision(coord[a].digits)).toString() : fmt(x);
   return {
     data,
     place,
+    write,
     isValue: a => a in coord,
     isLog: a => a in coord && coord[a].log,  // spaced like 1 10 100
     name: a => coord[a] ? coord[a].name : a,
     dim: a => dims[axisPos[a]],
-    tick: (a, i) => coord[a] ? fmt(place(a, i)) : position(a, i),
+    tick: (a, i) => coord[a] ? write(a, place(a, i)) : position(a, i),
     at: coords => {
       let off = 0;
       for (const [a, v] of Object.entries(coords)) off += v * strides[axisPos[a]];
@@ -1072,7 +1133,10 @@ function renderPlot(plot) {
       const from = Math.ceil(xMin - 1e-6), powers = Math.floor(xMax + 1e-6) - from;
       let marks = xMax > xMin ? [0, 1, 2, 3, 4].map(k => xMin + k / 4 * (xMax - xMin)) : [xMin];
       if (logX && powers >= 1) marks = Array.from({ length: powers + 1 }, (_, k) => from + k).filter((_, k) => k % Math.ceil(powers / 6) === 0);
-      for (const m of marks) ctx.fillText(fmt(back(m)), mapPlace(back(m)), padT + plotH + 6);
+      for (const m of marks) {
+        const text = idx.write(v.x, back(m)), half = ctx.measureText(text).width / 2;
+        ctx.fillText(text, Math.min(mapPlace(back(m)), W - half - 4), padT + plotH + 6);  // long ones stay inside
+      }
     } else for (let k = 0; k < xTicks; k++) {
       const xi = xTicks > 1 ? Math.round(k * (nX - 1) / (xTicks - 1)) : 0;
       ctx.fillText(String(idx.tick(v.x, xi)), mapX(xi), padT + plotH + 6);

@@ -1,6 +1,7 @@
 package data
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -181,12 +182,29 @@ func TestPlotCoordinates(t *testing.T) {
 	p.Coord["r"] = Coord{"lr", []float64{nan, nan, nan, nan, nan, nan}}
 	p.String(scr)
 
+	// Values in any order: curves run from left to right, and numbers move along with their place.
+	p.View = map[string]string{"hue": "k", "x": "r"}
+	p.Coord["r"] = Coord{"lr", []float64{0, 100, 0, 1, 0, 10}}
+	s := p.sorted()
+	if at, _ := s.along("r"); !slices.Equal(s.Data, []float64{1, 2, 0, 4, 5, 3}) || !slices.Equal(s.Coord["r"].At, []float64{1, 10, 100}) || !slices.IsSorted(at) {
+		t.Errorf("sorted along lr, the curves are %v at %v", s.Data, s.Coord["r"].At)
+	}
+	if !slices.Equal(p.Data, []float64{0, 1, 2, 3, 4, 5}) || p.Coord["r"].At[1] != 100 || len(p.Ticks) != 1 {
+		t.Error("sorting changed the plot itself")
+	}
+
+	// Points in time are large and close to each other. A page keeps them apart, and so do the labels.
+	p.Ticks, p.Coord["r"] = nil, Coord{"time", []float64{1700000000, 1700000001, 1700000003}}
+	if out := p.String(scr); !strings.Contains(out, "x=time (1700000000..1700000003)") {
+		t.Errorf("the labels do not tell the values apart:\n%s", out)
+	}
 	path := filepath.Join(t.TempDir(), "out.html")
 	if err := WriteHTML(path, []Plot{p}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(raw), `"coord":{"k":{"name":"decay"`) {
+	want := fmt.Sprintf(`"r":{"name":"time","data_b64":"%s"`, encodeB64(p.Coord["r"].At))
+	if err != nil || !strings.Contains(string(raw), want) || !strings.Contains(string(raw), `"coord":{"k":{"name":"decay"`) {
 		t.Errorf("the page lacks the values (%v)", err)
 	}
 }

@@ -189,7 +189,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	var sources []source
 	for _, f := range c.found {
 		if f.probe == nil {
-			sources = append(sources, source{strings.Split(strings.TrimPrefix(f.name, "coord:"), "/"), plain(f.v.Axes[0]), f})
+			sources = append(sources, source{strings.Split(strings.TrimPrefix(f.name, "coord:"), "/"), f.axis, f})
 		}
 	}
 	read := map[string]*Val{} // the coordinates that plots need
@@ -203,8 +203,8 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 			if !picked {
 				n = leaf.Dims[slices.Index(leaf.Axes, axis)]
 			}
-			if have := x.f.v.Node.Dims[0]; err == nil && have != n {
-				err = rule.Fail("'%s' has %d entries along '%s', but '%s' has %d", strings.Join(x.path, "/"), have, axis, label, n)
+			if y := x.f.v.Node; err == nil && y != nil && y.Dims[0] != n {
+				err = rule.Fail("'%s' has %d entries along '%s', but '%s' has %d", strings.Join(x.path, "/"), y.Dims[0], axis, label, n)
 			}
 			if opts.Plot {
 				leaf.Coord[axis], read[x.f.name] = x.f.name, x.f.v
@@ -672,6 +672,7 @@ type found struct {
 	viewRule plan.Rule           // optional plot rule attached to this logged value
 	ticks    map[string][2]int64 // axis -> [start, step] for non-trivial picks
 	sizes    map[string]int64    // of the indices to pick from
+	axis     string              // of coordinates
 }
 
 // noteTick records non-default start/step for a sliced probe axis.
@@ -716,17 +717,28 @@ func pickKey(pick map[string]plan.Pick) string {
 	return strings.Join(parts, ",")
 }
 
+// offer keeps a value that a plot could take as coordinates, since it has numbers along just one index or for each step of one loop.
+func (s *scope) offer(path []string, at syntax.Pos, v *Val) {
+	if v.Node == nil || v.Node.DT == "i1" || len(v.Axes)+len(s.enclosing) != 1 || !s.plan.Reads(path) {
+		return
+	}
+	f := &found{name: "coord:" + strings.Join(path, "/"), whole: v, v: v, pos: at, calls: s.calls}
+	if len(s.enclosing) == 0 {
+		f.axis = plain(v.Axes[0])
+	} else if f.axis = s.enclosing[0]; !s.opts.Plot {
+		f.v = &Val{} // the loop keeps nothing for a plot that nobody draws
+	}
+	if old := s.first[f.name]; old == nil || !slices.Equal(old.whole.nodes(), v.nodes()) {
+		s.first[f.name], s.found = f, append(s.found, f)
+	}
+}
+
 // probe keeps a value that the plan logs. The loops around it add their steps later.
 func (s *scope) probe(path []string, at syntax.Pos, v *Val) {
 	if len(s.calls) == 0 || s.probes == nil {
 		return // in a constant, or in a function that measures another value
 	}
-	if v.Node != nil && v.Node.DT != "i1" && len(v.Axes)+len(s.enclosing) == 1 && s.plan.Reads(path) {
-		f := &found{name: "coord:" + strings.Join(path, "/"), whole: v, v: v, pos: at, calls: s.calls}
-		if old := s.first[f.name]; old == nil || !slices.Equal(old.whole.nodes(), v.nodes()) {
-			s.first[f.name], s.found = f, append(s.found, f)
-		}
-	}
+	s.offer(path, at, v)
 	var logged []*found
 	for _, i := range s.plan.Logs(path) {
 		p := s.probes[i]
