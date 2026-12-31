@@ -62,7 +62,7 @@ delta2(q[t k ...], key[t k ...], value[t v ...], keep[t k ...], erase[t k ...], 
 # nothing, blue a quarter of what is there, and green all of it.
 main()
     n     = 48
-    topic = for t < n: floor(3 * rand(hash(0, t // 3)))
+    topic = for t < n: randint(hash(0, t // 3), 3)
     key   = for t, k < 3: 1.0 if topic == k else 0
     value = for t, v < n: 1.0 if t == v else 0
     erase = for t: [k: 0, 0.25, 1]

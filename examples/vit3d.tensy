@@ -46,8 +46,8 @@ mlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim])
     affine(a, wb, bb)
 
 mha(x[tok dim ...], w[j dim h c], bq[j h c], wo[h c dim], bo[dim])
-    z = x *dim w + bq
-    attn(z[j=0], z[j=1]{tok → tok'}, z[j=2]{tok → tok'}) *{h c} wo + bo
+    [j: q, k, v] = x *dim w + bq
+    attn(q, k{tok → tok'}, v{tok → tok'}) *{h c} wo + bo
 
 block(x[tok dim ...], p : BlockW)
     r = x + mha(layernorm(x, p.g1, p.t1, 1e-5), p.wq, p.bq, p.wo, p.bo)

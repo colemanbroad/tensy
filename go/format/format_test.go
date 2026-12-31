@@ -43,6 +43,11 @@ turn(a)
     ]
     r + [i j: [1,  0],
               [10, x[i=0]]]
+parts(x[r c])
+    y = x
+    [ r c :[a, b],[ c', d ] ]= y  # four
+    det = a * d - b * c'
+    z = 1
 
 `
 	want := `index
@@ -74,6 +79,11 @@ turn(a)
     ]
     r + [i j: [1,  0],
               [10, x[i=0]]]
+parts(x[r c])
+    y = x
+    [ r c :[a, b],[ c', d ] ]= y  # four
+    det = a * d - b * c'
+    z   = 1
 `
 	if got := Source(in, false); got != want {
 		t.Errorf("got:\n%s", got)

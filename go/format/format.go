@@ -146,7 +146,7 @@ func parse(text []rune, tokens []syntax.Token, ascii bool, fields *bool, sizes m
 	if *fields && found == 0 && r.indent > 0 && first != "" {
 		r.split, r.bare = width(r.code), true
 	}
-	if found != 1 && !r.bare || call || slices.Contains([]string{"assert", "type", "index", "for", "fold", "scan"}, first) {
+	if found != 1 && !r.bare || call || slices.Contains([]string{"assert", "type", "index", "for", "fold", "scan", "["}, first) {
 		r.split = -1
 	}
 	return r

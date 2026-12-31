@@ -81,7 +81,7 @@ FILMS = dict(spiral="spiral", flow="flow", motion="motion", elasticity="beam", m
 GALLERY = dict(train="spiral", flow="flow", motion="motion", elements="beam", mandelbrot="mandel")  # films on the first page
 # One line of the README for each page of a group
 LINES = {
-    "attention": "a    = softmax{t'}(q *d k / sqrt(q.d) if mask else -inf)",
+    "attention": "a    = softmax{t'}(q *d k{t → t'} / sqrt(q.d) if mask else -inf)",
     "per-example": "g    = for b: grad{w}(sq_err)(w, x, y)",
     "graphs": "total = for v: sum{e} x[v=src] * (dst == v)",
     "convolution": "for h' < height, w' < width: sum{kh kw c} for kh kw: x[h=h' + kh w=w' + kw] * kernel",

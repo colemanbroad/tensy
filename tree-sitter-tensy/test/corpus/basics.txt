@@ -263,6 +263,28 @@ f(x[p r], n) = x{p[n:x.p - 1] r[:2] → q s}{s[1:]}[q=0]
       (select (index) (number)))))
 
 ==================
+Taking a tensor apart
+==================
+
+f(m[r c])
+    [r c: [a, b], [d, e]] = m
+    x, y = a, b
+    [c: x, y]
+
+---
+
+(source_file
+  (function_definition (identifier) (parameter_list (parameter (identifier) (type (shape (index) (index)))))
+    (block
+      (assignment
+        (unpacking (index) (index)
+          (unpacking_row (target (identifier)) (target (identifier)))
+          (unpacking_row (target (identifier)) (target (identifier))))
+        (identifier))
+      (assignment (target (identifier)) (target (identifier)) (tuple (identifier) (identifier)))
+      (array (index) (identifier) (identifier)))))
+
+==================
 Assertions and positions
 ==================
 

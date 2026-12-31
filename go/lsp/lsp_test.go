@@ -324,8 +324,8 @@ func TestLibrary(t *testing.T) {
 	}
 	for _, x := range [][3]string{{"hover", "soft‸max{", "softmax(x[(i) ...])"}, {"definition", "soft‸max{", "null"}, {"rename", "soft‸max{", "the standard library needs the name 'softmax'"},
 		{"rename", "ha‸sh(", "'hash' is part of the language"}, {"hover", "ha‸sh(", "hash(seed : int, part : int) → int"},
-		{"rename", "f(x[‸i", "newText"}, {"rename", "g(x[‸i", "List the indices of its calls, as in f{n}(x)"}} {
-		if got := c.ask(x[0], "a.tensy", text, x[1], object{"newName": "n"}); !strings.Contains(got, x[2]) {
+		{"rename", "f(x[‸i", "newText"}, {"rename", "g(x[‸i", "List the indices of its calls, as in f{letter}(x)"}} {
+		if got := c.ask(x[0], "a.tensy", text, x[1], object{"newName": "letter"}); !strings.Contains(got, x[2]) {
 			t.Errorf("%s at %s gave %s", x[0], x[1], got)
 		}
 	}
@@ -379,6 +379,25 @@ func TestSlices(t *testing.T) {
 	}
 	if got := c.ask("hover", "a.tensy", text, "→ ‸q"); !strings.Contains(got, "`{p[…] → q}`") {
 		t.Error(got)
+	}
+}
+
+// The names and the indices of an unpacking are symbols like others.
+func TestUnpacking(t *testing.T) {
+	text := "index\n    j : Part\n\nf(z[j t]) → [t]\n    [j: low, high] = z\n    high - low\n"
+	c := start(t, nil)
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Error(got)
+	}
+	for mark, name := range map[string]string{"[j: lo‸w": "low'", "[‸j: low": "j'"} {
+		if got := c.ask("rename", "a.tensy", text, mark, object{"newName": name}); strings.Count(got, "newText") != 2 {
+			t.Errorf("renaming at %s gives %s", mark, got)
+		}
+	}
+	for mark, want := range map[string]string{", hi‸gh": "high[t]float", "[‸j: low": "Part"} {
+		if got := c.ask("hover", "a.tensy", text, mark); !strings.Contains(got, want) {
+			t.Errorf("hover at %s gives %s", mark, got)
+		}
 	}
 }
 

@@ -144,6 +144,9 @@ mix(x : int) → int
 # A number from 0 up to 1, all equally likely.
 rand(seed : int) = (hash(seed, 0) // 2^32 % 2^24) / 2^24
 
+# An integer from 0 to n - 1, all equally likely. Rounding cannot make it n, unlike floor(n * rand(seed)).
+randint(seed : int, n : int) → int = hash(seed, 2) % n
+
 # A number with mean 0 and variance 1, from a random distance and angle (Box and Muller).
 normal(seed : int)
     bits = hash(seed, 1)

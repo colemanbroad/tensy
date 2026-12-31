@@ -95,7 +95,11 @@ func (b *builder) block(body *syntax.Block) string {
 			for _, t := range a.Targets {
 				names = append(names, t.ID)
 			}
-			id := b.expr(a.Value, strings.Join(names, ", ")+" = ")
+			left := strings.Join(names, ", ")
+			if a.Over != nil {
+				left = "[" + strings.Join(a.Over, " ") + ": " + left + "]"
+			}
+			id := b.expr(a.Value, left+" = ")
 			for _, n := range names {
 				b.at[n] = id
 			}

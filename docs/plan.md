@@ -189,7 +189,8 @@ and masks keep their types.
 Everything below a path inherits its formats. At each path, the last matching line for
 each setting wins. A line for a variable governs its whole expression, including calls
 inside it, while its siblings keep the formats around them. A parameter or one name of an
-unpacked tuple only controls storage, because it has no expression of its own. A `*`
+unpacked tuple only controls storage, because it has no expression of its own. In
+`[j: q, k, v] = z *dim w`, the line for `q` also governs the product. A `*`
 alone sets what the program starts with.
 
 The backward pass uses the formats of the values that it differentiates.
@@ -299,7 +300,7 @@ local use.
 We compared [four plans](research/jem/precision/) on the same seeded
 training step, after checking its loss, gradients and next state against
 PyTorch. The storage plan rounds bindings in
-`mlp` and `mha/z` to BF16. The mixed plan also uses BF16 compute there
+`mlp` and the queries, keys and values of `mha` to BF16. The mixed plan also uses BF16 compute there
 and keeps FP32 accumulation. All runs use FP32 host values, including the
 FP64 internal reference.
 

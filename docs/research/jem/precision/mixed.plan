@@ -1,4 +1,6 @@
 # Keep the optimizer, EMA, losses and normalization in f32.
 *: f32
 mlp: storage bf16; compute bf16; accumulate f32
-mha/z: storage bf16; compute bf16; accumulate f32
+mha/q: storage bf16; compute bf16; accumulate f32
+mha/k: storage bf16
+mha/v: storage bf16

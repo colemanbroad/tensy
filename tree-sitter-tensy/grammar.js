@@ -70,10 +70,13 @@ module.exports = grammar({
 
     assert_statement: $ => seq('assert', field('condition', $._expression), $._newline),
 
-    // a, b = …
-    assignment: $ => seq(field('left', commaSep1($.target)), '=', $._value_line),
+    // a, b = … and [d: a, b] = …
+    assignment: $ => seq(field('left', choice(commaSep1($.target), $.unpacking)), '=', $._value_line),
 
     target: $ => field('name', $.identifier),
+    unpacking: $ => seq('[', repeat1($._index), ':', $._names, ']'),
+    unpacking_row: $ => seq('[', $._names, ']'),
+    _names: $ => seq(commaSep1(choice($.target, $.unpacking_row)), optional(',')),
 
     // A loop with an indented body has already ended its line.
     _value_line: $ => choice(

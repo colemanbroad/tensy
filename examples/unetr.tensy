@@ -74,8 +74,8 @@ type Weights
 # ---- ViT backbone ----
 
 vitattn(x[tok dim ...], w[j dim h d], u[h d dim], bu[dim])
-    z = x *dim w
-    attn(z[j=0], z[j=1]{tok → tok'}, z[j=2]{tok → tok'}) *{h d} u + bu
+    [j: q, k, v] = x *dim w
+    attn(q, k{tok → tok'}, v{tok → tok'}) *{h d} u + bu
 
 vitmlp(x[dim ...], wa[dim f], ba[f], wb[f dim], bb[dim]) = gelu(x *dim wa + ba) *f wb + bb
 

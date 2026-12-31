@@ -29,6 +29,7 @@ total(x : Lev) = sum{n} x.data
 mix(x[a c ...], w[c d]) = x *c w
 `
 	for src, want := range map[string]string{
+		"f(x[b p])\n    [b: y, z] = x\n    y - z":             "[b: …] =",
 		"f(x[b p]) = 2 * x":                                   "",
 		"f(x[b p]) = x{p[1:] → q}":                            "",
 		"f(x[b p]) = sum{b} x{b[1:]}":                         "sum{b}, {b[…]}",

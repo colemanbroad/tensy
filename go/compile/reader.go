@@ -17,7 +17,9 @@ func (r *reader) block(s *scope, b *syntax.Block) {
 	for _, st := range b.Stmts {
 		switch st := st.(type) {
 		case *syntax.Assign:
-			r.expr(s, st.Value)
+			if !slices.Contains(st.Over, r.index) { // it takes all entries along the index
+				r.expr(s.without(st.Over), st.Value)
+			}
 			for _, n := range st.Targets {
 				delete(s.vars, n.ID) // its value depends on the body
 			}

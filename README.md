@@ -202,13 +202,10 @@ features. The index `j` selects the query, key or value projection.
 
 ```tensy
 attention(x[b t dim], qkv[j dim head d], out[head d dim]) → [b t dim]
-    z    = x *dim qkv
-    q    = z[j=0]
-    k    = z[j=1]{t → t'}
-    v    = z[j=2]{t → t'}
-    mask = for t t': t' ≤ t
-    a    = softmax{t'}(q *d k / sqrt(q.d) if mask else -inf)
-    a *t' v *{head d} out
+    [j: q, k, v] = x *dim qkv
+    mask = for t, t' < x.t: t' ≤ t
+    a    = softmax{t'}(q *d k{t → t'} / sqrt(q.d) if mask else -inf)
+    a *t' v{t → t'} *{head d} out
 ```
 
 Renaming the key and value positions to `t'` makes them independent of

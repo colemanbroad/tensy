@@ -394,7 +394,9 @@ func (f *folder) outline(path string) []object {
 		}
 		for _, st := range file.Consts {
 			if a, ok := st.(*syntax.Assign); ok {
-				add(a.Targets[0], 14, a.Line, "", nil)
+				for _, t := range a.Targets {
+					add(t, 14, a.Line, "", nil)
+				}
 			}
 		}
 		for _, r := range file.Records {

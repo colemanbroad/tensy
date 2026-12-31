@@ -153,9 +153,13 @@ type Block struct {
 }
 
 type (
+	// Assign is `x = a`, or `x, y = a, b` for a tuple. `[d: x, y] = a` names the entries of a tensor along the
+	// indices Over, which have as many entries as Sizes says.
 	Assign struct {
 		Pos
 		Targets []Name
+		Over    []string
+		Sizes   []int
 		Value   Expr
 	}
 	Assert struct {

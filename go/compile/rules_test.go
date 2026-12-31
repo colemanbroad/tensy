@@ -22,11 +22,13 @@ double(x[p ...]) → [q ...] = (for p, r < 2: x){(p r) → q}
 pairs(x[p ...]) → [q j ...] = x{p → (q j<2)}
 `
 	for src, want := range map[string]string{
-		"f(x[p], y[q]) = x + for p < x.p: y[q=p]":     "f(x[p], y[q]) → [p]float",
-		"f(x[p], y[q])\n    assert x.p == y.q\n    x": "f(x[p], y[q]) → [p]float where x.p = y.q",
-		"f(x[p]) = for q < 3: 1.0 + x[p=q]":           "f(x[p]) → [q]float where out.q = 3",
-		"f(x[p])\n    assert x.p == 3\n    x":         "f(x[p]) → [p]float where x.p = 3",
-		"f(x[p]) = x - [p: 0, 9.8]":                   "f(x[p]) → [p]float where x.p = 2",
+		"f(x[p], y[q]) = x + for p < x.p: y[q=p]":                                                       "f(x[p], y[q]) → [p]float",
+		"f(x[p], y[q])\n    assert x.p == y.q\n    x":                                                   "f(x[p], y[q]) → [p]float where x.p = y.q",
+		"f(x[p]) = for q < 3: 1.0 + x[p=q]":                                                             "f(x[p]) → [q]float where out.q = 3",
+		"f(x[p])\n    assert x.p == 3\n    x":                                                           "f(x[p]) → [p]float where x.p = 3",
+		"f(x[p q])\n    [p: a, b, c] = 2 * x\n    a - b * c":                                            "f(x[p q]) → [q]float where x.p = 3",
+		"f(x[p q])\n    [p q: [a, b], [c, d]] = x\n    a * d - b * c":                                   "f(x[p q]) → float where x.p = 2 and x.q = 2",
+		"f(x[p]) = x - [p: 0, 9.8]":                                                                     "f(x[p]) → [p]float where x.p = 2",
 		"f(x[p], y[p], k : int)\n    assert out.p == x.p + y.p - k + 2\n    [p: x, 0, y{p[k:] → p}, 0]": "f(x[p], y[p], k : int) → [p]float where out.p = x.p + y.p - k + 2",
 		"f(x[p], y[q])\n    assert out.p == x.p + 1\n    [p: x, 1] + [p: 1, y{q → p}]":                  "f(x[p], y[q]) → [p]float where out.p = y.q + 1 and x.p = y.q",
 		"f(x[c p], y[c' p]) = [c: x, y{c' → c}]{c → d}":                                                 "f(x[c p], y[c' p]) → [p d]float where out.d = x.c + y.c'",

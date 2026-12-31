@@ -190,7 +190,16 @@ The other indices combine as with `+`, so one item must have every index of the 
 If the tensors use different names for the same index, rename one, as in
 `[c: x, y{c' → c}]`.
 
-To take a tensor apart, select its entries, as in `x, y = p[d=0], p[d=1]`.
+To take a tensor apart, write the same brackets on the left of `=`:
+
+```tensy
+det(m[r c]) → float
+    [r c: [a, b], [c', d]] = m
+    a * d - b * c'
+```
+
+Each name gets one entry, with the other indices that the tensor has, so `[j: q, k, v] = z` is
+short for `q, k, v = z[j=0], z[j=1], z[j=2]`. The names set the length too. Here `m.r` and `m.c` have to be 2.
 
 ## Selecting and rearranging
 
@@ -468,6 +477,7 @@ A random number is an ordinary function of a seed, which can be any integer. The
 same seed always gives the same number, on every machine and in any order.
 
 - `rand(seed)` is a number from 0 up to 1, all equally likely.
+- `randint(seed, n)` is an integer from 0 to `n - 1`, all equally likely.
 - `normal(seed)` has mean 0 and variance 1.
 - `hash(seed, i, j)` makes a new seed from a seed and any number of integers.
 
@@ -484,6 +494,9 @@ so a function can make more seeds from the one it gets.
 Pass the same seed again to get the same numbers again, for example to compare two
 learning rates on the same noise. Use `hash` instead of adding to a seed or multiplying it:
 `rand(2 * seed)` and `rand(seed + 1)` are the same number when `seed` is 1.
+
+Use `randint(seed, n)` and not `floor(n * rand(seed))`. In 16 bits, a number just below 1 becomes 1, and then
+`floor` gives `n`.
 
 Functions like these are in the [standard library](../examples/stdlib.tensy). Only `hash`
 is special, because it takes any number of arguments.
@@ -656,7 +669,9 @@ path      = [NAME "."] NAME                    # muon.adam is the adam of anothe
 
 body      = NEWLINE INDENT statement* values NEWLINE DEDENT
 statement = "assert" expr NEWLINE | assign
-assign    = NAME ("," NAME)* "=" values NEWLINE
+assign    = (NAME ("," NAME)* | "[" NAME+ ":" parts "]") "=" values NEWLINE
+parts     = part ("," part)* [","]
+part      = NAME | "[" parts "]"               # as many levels of brackets as in an array
 values    = expr ("," expr)*
 
 expr      = or ["if" or "else" expr]

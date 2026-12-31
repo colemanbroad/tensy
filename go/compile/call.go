@@ -205,19 +205,23 @@ func (s *scope) fixed(at syntax.Pos, what string, v *Val, t *syntax.Type, parts 
 		if to := parts[a]; len(to) == 1 {
 			a = to[0]
 		}
-		want := s.file(t.File).whole(slot.Size, slot.Name)
-		v = v.each(func(x *Val) *Val {
-			i := slices.Index(x.Axes, a)
-			if i < 0 || x.Node.Dims[i] == want {
-				return x
-			}
-			if !s.unify(x.Node.Dims[i], want) {
-				s.fail(at, "%s needs %d entries along '%s', but this has %d", what, want, slot.Name, x.Node.Dims[i])
-			}
-			return &Val{Node: s.resize(x.Node, i, want), Axes: x.Axes, Index: x.Index}
-		})
+		v = s.long(at, what, v, a, slot.Name, s.file(t.File).whole(slot.Size, slot.Name))
 	}
 	return v
+}
+
+// long gives v the wanted length along an axis, or fails. Messages call the axis by name.
+func (s *scope) long(at syntax.Pos, what string, v *Val, axis, name string, want int64) *Val {
+	return v.each(func(x *Val) *Val {
+		i := slices.Index(x.Axes, axis)
+		if i < 0 || x.Node.Dims[i] == want {
+			return x
+		}
+		if !s.unify(x.Node.Dims[i], want) {
+			s.fail(at, "%s needs %d entries along '%s', but this has %d", what, want, name, x.Node.Dims[i])
+		}
+		return &Val{Node: s.resize(x.Node, i, want), Axes: x.Axes, Index: x.Index}
+	})
 }
 
 // apply evaluates a function body with its own names for the caller's indices.

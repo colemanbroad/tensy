@@ -43,6 +43,9 @@ known(a : int, b : int) = [part: hash(a, b) // 2^32, hash(a, b) % 2^32]
 nested(a : int) = max{i j} abs(for i < 9, j < 9: hash(a, i, j, 5) - hash(hash(hash(a, i), j), 5))
 again() = sum{i j} (for i < 2000, j < 2000: 1 if hash(3, i) == hash(3, j) else 0)
 even() = sum{n} for p < 8, q < 8, n < 100000: 1 if floor(8 * rand(n)) == p and floor(8 * rand(n + 1)) == q else 0
+dice() = sum{n} for p < 6, q < 6, n < 100000: 1 if randint(n, 6) == p and randint(n + 1, 6) == q else 0
+top()
+    [part: max{n} (for n < 65536: randint(n, 3)), min{n} (for n < 65536: randint(n, 3)), max{n} (for n < 65536: floor(3 * rand(n)))]
 moments()
     z    = for n < 200000: normal(hash(5, n))
     next = for n < 200000: normal(hash(5, n + 1))
@@ -64,20 +67,25 @@ moments()
 	if got := run(t, compiled(t, files, "again", o), nil)[0][0]; got != 2000 {
 		t.Errorf("%v pairs of 2000 seeds are equal", got)
 	}
-	off := 0.0
-	for _, n := range run(t, compiled(t, files, "even", o), nil)[0] {
-		off += (n - 1562.5) * (n - 1562.5) / 1562.5
-	}
-	if off < 30 || off > 110 { // 63 on average, and 11 of standard deviation
-		t.Errorf("chi-square of pairs is %v", off)
+	for name, want := range map[string]float64{"even": 100000.0 / 64, "dice": 100000.0 / 36} {
+		off, pairs := 0.0, 100000/want
+		for _, n := range run(t, compiled(t, files, name, o), nil)[0] {
+			off += (n - want) * (n - want) / want
+		}
+		if off < pairs/2 || off > pairs*1.8 { // the number of pairs - 1 on average, and √2 times its root of standard deviation
+			t.Errorf("chi-square of the pairs of %s is %v for %v pairs", name, off, pairs)
+		}
 	}
 	for i, want := range []float64{0, 1, 3, 0} {
 		if got := run(t, compiled(t, files, "moments", o), nil)[0][i]; math.Abs(got-want) > 0.05 {
 			t.Errorf("moment %d of normal is %v, want %v", i, got, want)
 		}
 	}
-	// A plan with 16 bits must not turn a number into infinity.
+	// A plan with 16 bits must not turn a number into infinity, or an integer into one that is too large.
 	low := compile.Options{Float: "f32", Plan: planned(t, "*: storage bf16; compute bf16")}
+	if got := run(t, compiled(t, files, "top", low), nil)[0]; !slices.Equal(got, []float64{2, 0, 3}) {
+		t.Errorf("the largest and smallest randint(n, 3), and the largest floor(3 * rand(n)) in 16 bits are %v", got)
+	}
 	for _, x := range run(t, compiled(t, files, "moments", low), nil)[0] {
 		if math.IsInf(x, 0) || math.IsNaN(x) {
 			t.Errorf("normal in 16 bits gives %v", x)
@@ -175,6 +183,10 @@ func TestPrograms(t *testing.T) {
 	}{
 		{name: "two results keep the declared order", src: "f(x[i j]) → [j i] = x, x * 2\n", dims: "i=2 j=3", in: in{"x": count(0, 6)},
 			want: [][]float64{{0, 3, 1, 4, 2, 5}, {0, 6, 2, 8, 4, 10}}},
+		{name: "a tensor comes apart into its entries", src: "f(x[b r c]) = sum{b} det(x)\ndet(m[r c ...])\n    [r c: [a, b], [c', d]] = m\n    a * d - 2 * b * c'\n", dims: "b=2 r=2 c=2", grad: "x",
+			in: in{"x": count(1, 9)}, want: [][]float64{{4 - 12 + 40 - 84}, {4, -6, -4, 1, 8, -14, -12, 5}}, ops: map[string]int{"gather": 0, "scatter": 0}},
+		{name: "a record comes apart inside a loop", src: "type P\n    w : [n]float\n    b : float\nf(x[l n], z[l])\n    y = P(w=x, b=z)\n    for n:\n        [l: first, last] = y\n        first.w * last.b + last.w\n", dims: "l=2 n=3",
+			in: in{"x": count(1, 7), "z": {10, 100}}, want: [][]float64{{104, 205, 306}}},
 		{name: "undeclared results follow the parameters", src: "f(x[b i], w[i o]) = w *i x\n", dims: "b=2 i=2 o=3", in: in{"x": {1, 0, 0, 1}, "w": count(0, 6)}, want: [][]float64{count(0, 6)}},
 		{name: "reads that repeat positions add up in the gradient", src: "f(x[b h w], row : [b s]&h, col : [b s]&w) = sum{b s} x[h=row w=col]\n", dims: "b=2 h=2 w=3 s=3", grad: "x",
 			in:   in{"x": count(0, 12), "row": {0, 1, 0, 1, 1, 1}, "col": {2, 0, 2, 1, 1, 2}},
@@ -506,6 +518,26 @@ func TestRequiredFusion(t *testing.T) {
 	}
 }
 
+// The first name of an unpacking stands for its whole expression, and each name has a storage format of its own.
+func TestUnpackedFormats(t *testing.T) {
+	files := load(t, "", "f(x[i j], w[j k])\n    [i: a, b] = x *j w\n    a - b\n")
+	o := compile.Options{Dims: map[string]int64{"i": 2, "j": 3, "k": 5}, Plan: planned(t, "f/a: storage bf16; compute bf16; accumulate bf16")}
+	m, err := compile.Compile(files, "f", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dot := regexp.MustCompile(`dot_general.*`).FindString(m.MLIR); !strings.Contains(dot, "-> tensor<2x5xbf16>") {
+		t.Errorf("the product ignores the plan: %s", dot)
+	}
+	o.Plan = planned(t, "f/b: storage bf16; compute bf16; accumulate bf16")
+	if m, err = compile.Compile(files, "f", o); err != nil {
+		t.Fatal(err)
+	}
+	if dot := regexp.MustCompile(`dot_general.*`).FindString(m.MLIR); strings.Contains(dot, "bf16") || !strings.Contains(m.MLIR, "tensor<5xbf16>") {
+		t.Errorf("the plan for the second name covers more or less than its storage:\n%s", m.MLIR)
+	}
+}
+
 // GPUs share out the first axis of fused attention, so it holds the examples and not the blocks that a gather cuts.
 func TestExamplesApart(t *testing.T) {
 	files := load(t, "", "f(q[b t c], k[b t c])\n    q' = for p < 2, u < 4: q[t=4 * p + u]\n    k' = for p < 2, s < 8: k[t=clamp(4 * p + s - 2, 0, 7)]\n    softmax{s}(3 * (q' *c k')) *s k'\n")
@@ -793,7 +825,7 @@ func TestLocations(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := compiled(t, files, "loss", tc.opts).Module
-			for _, want := range []string{`loc("loss/gpt2/x/block/r/mha/z")`, `loc("loss/gpt2/x/block/mlp")`, `loc("loss/gpt2/x")`} {
+			for _, want := range []string{`loc("loss/gpt2/x/block/r/mha/q")`, `loc("loss/gpt2/x/block/mlp")`, `loc("loss/gpt2/x")`} {
 				if !strings.Contains(m.MLIR, want) {
 					t.Errorf("forward MLIR missing %s", want)
 				}
@@ -802,7 +834,7 @@ func TestLocations(t *testing.T) {
 			if m.Backward != nil {
 				bwd = m.Backward.MLIR
 			}
-			for _, want := range []string{`loc("grad/loss/gpt2/x/block/r/mha/z")`, `loc("grad/loss/gpt2/x/block/mlp")`, `loc("grad/loss/gpt2/x")`} {
+			for _, want := range []string{`loc("grad/loss/gpt2/x/block/r/mha/q")`, `loc("grad/loss/gpt2/x/block/mlp")`, `loc("grad/loss/gpt2/x")`} {
 				if !strings.Contains(bwd, want) {
 					t.Errorf("backward MLIR missing %s", want)
 				}

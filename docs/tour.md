@@ -131,7 +131,7 @@ uses that history to show how a decision boundary changes during training.
 
 The language server displays a tensor’s axes and their descriptions from
 the file’s `index` block. In [GPT-2](../examples/gpt2.tensy), hover over
-`z` in `mha` to see which axes the projection introduced. Setup instructions
+`q` in `mha` to see which axes the projection introduced. Setup instructions
 are available for [VS Code](../vscode/README.md) and
 [Helix](../tree-sitter-tensy/README.md). The command line can also show
 the inferred signatures and check every example.

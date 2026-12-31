@@ -276,6 +276,10 @@
           {
             "type": "target",
             "named": true
+          },
+          {
+            "type": "unpacking",
+            "named": true
           }
         ]
       },
@@ -3373,6 +3377,48 @@
         },
         {
           "type": "unary_expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "unpacking",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "index",
+          "named": true
+        },
+        {
+          "type": "target",
+          "named": true
+        },
+        {
+          "type": "unpacking_row",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "unpacking_row",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "target",
+          "named": true
+        },
+        {
+          "type": "unpacking_row",
           "named": true
         }
       ]

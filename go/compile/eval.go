@@ -898,7 +898,7 @@ func (s *scope) named(n string) *scope {
 func (s *scope) assign(st *syntax.Assign) {
 	saved, prevLoc := s.mode, s.g.Loc
 	defer func() { s.mode, s.g.Loc = saved, prevLoc }()
-	if first := st.Targets[0]; len(st.Targets) == 1 {
+	if first := st.Targets[0]; len(st.Targets) == 1 && st.Over == nil {
 		in := s.named(first.ID)
 		s.g.Loc = strings.Join(in.path, "/")
 		v := in.eval(st.Value)
@@ -906,22 +906,62 @@ func (s *scope) assign(st *syntax.Assign) {
 		s.set(first, v, false)
 		return
 	}
-	in := s.named(st.Targets[0].ID) // the path takes the first name, but a precision rule for it covers only its storage
-	in.mode = saved
+	in := s.named(st.Targets[0].ID) // the path takes the first name
+	if st.Over == nil {
+		in.mode = saved // but a precision rule for a part of a tuple covers only its storage
+	}
 	s.g.Loc = strings.Join(in.path, "/")
-	v := in.eval(st.Value)
+	var v *Val
+	if st.Over != nil {
+		v = in.unpack(st)
+	} else {
+		v = in.eval(st.Value)
+	}
 	if v.Node != nil || v.Rec != nil || len(v.Items) != len(st.Targets) {
 		hint := ""
 		if axes := names(v.outer()); v.Node != nil && len(axes) > 0 {
-			hint = fmt.Sprintf(". Read its entries one by one, as in x[%s=0], x[%s=1]", axes[len(axes)-1], axes[len(axes)-1])
+			var left []string
+			for _, t := range st.Targets {
+				left = append(left, t.ID)
+			}
+			hint = fmt.Sprintf(". Say along which index, as in [%s: %s] = x", axes[len(axes)-1], strings.Join(left, ", "))
 		}
 		s.fail(st.Pos, "%d names cannot unpack %s%s", len(st.Targets), v, hint)
 	}
 	for i, t := range st.Targets {
 		s.g.Loc = strings.Join(append(slices.Clone(s.path), t.ID), "/")
 		s.mode = s.plan.Mode(append(s.path, t.ID), saved)
-		s.set(t, v.Items[i], true)
+		s.set(t, v.Items[i], st.Over == nil || i > 0)
 	}
+}
+
+// unpack gives the entries of a tensor along st.Over as a tuple, the last index moving fastest.
+func (s *scope) unpack(st *syntax.Assign) *Val {
+	s.used(st.Pos, "["+strings.Join(st.Over, " ")+": …] =", st.Over...)
+	x := s.without(st.Over).eval(st.Value)
+	for i, a := range st.Over {
+		switch {
+		case s.groups[a] != nil:
+			s.fail(st.Pos, "'%s' can stand for several indices, so it cannot be unpacked", a)
+		case slices.Contains(st.Over[:i], a):
+			s.fail(st.Pos, "index '%s' appears twice", a)
+		case !x.has(a):
+			s.fail(st.Pos, "this has no index '%s' to unpack. It is %s", a, x)
+		}
+		n := int64(st.Sizes[i])
+		s.sample.learn(n, number(n))
+		x = s.long(st.Pos, "unpacking", x, a, a, n)
+	}
+	out := &Val{}
+	for n := range st.Targets {
+		at := make([]*Val, len(st.Over))
+		for i := len(at) - 1; i >= 0; i-- {
+			at[i] = &Val{Node: s.g.Int(int64(n % st.Sizes[i]))}
+			n /= st.Sizes[i]
+		}
+		out.Items = append(out.Items, x.each(func(x *Val) *Val { return s.take(x, st.Over, at) }))
+	}
+	return out
 }
 
 // set names a value and records what the editor and the probes want to know.

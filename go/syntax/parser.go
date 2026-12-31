@@ -347,6 +347,12 @@ func (p *parser) statement() Stmt {
 	}
 	s := &Assign{Pos: t.Pos}
 	for {
+		if p.is("[") && len(s.Targets) == 0 {
+			a := p.array().(*Array)
+			s.Over = a.Over
+			p.unpack(s, a, 0)
+			break
+		}
 		s.Targets = append(s.Targets, p.name("a name"))
 		if !p.accept(",") {
 			break
@@ -356,6 +362,25 @@ func (p *parser) statement() Stmt {
 	s.Value = p.exprs()
 	p.endLine()
 	return s
+}
+
+// unpack takes the names from the left side of `[d: x, y] = a` or `[r c: [x, y], [z, w]] = a`.
+func (p *parser) unpack(s *Assign, a *Array, depth int) {
+	if depth == len(s.Sizes) {
+		s.Sizes = append(s.Sizes, len(a.Items))
+	}
+	if len(a.Items) != s.Sizes[depth] {
+		p.fail(Token{Pos: a.Pos}, "each row needs %d names, like the first one", s.Sizes[depth])
+	}
+	for _, x := range a.Items {
+		if row, ok := x.(*Array); ok && row.Row {
+			p.unpack(s, row, depth+1)
+		} else if n, ok := x.(*Name); ok {
+			s.Targets = append(s.Targets, *n)
+		} else {
+			p.fail(Token{Pos: x.At()}, "only names can stand on the left of =, as in [d: x, y] = a")
+		}
+	}
 }
 
 // assigns looks for `=` outside brackets on this line.
