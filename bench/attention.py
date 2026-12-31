@@ -87,7 +87,7 @@ def timed(title, cases):
     for name, (f, args) in cases.items():
         for way in ("fused", "written out"):
             tensy.fuses = fuses if way == "fused" else lambda: False
-            for what, g in (("forward", f), ("step", step(f, args))):
+            for what, g in (("forward", lambda *a: f(*a)), ("step", step(f, args))):  # JAX would reuse the trace of f itself
                 run, seconds, size = built(g, args)
                 if size < ROOM:
                     runs[f"{name:22} {way:12} {what:8}"] = run, seconds, size
