@@ -46,6 +46,9 @@ index
     c   : Channel
 
 heads(q[b t h c], k[b s h c], v[b s h c]) = for b h: attn(q, k, v)
+
+past(q[b t h c], k[b s h c], v[b s h c], z[h t s]) → [b t h c]
+    softmax{s}(for b h t s: q *c k / 4 + z if s ≤ t else -inf) *s v
 """
 
 ## The largest relative difference between two trees.
@@ -66,29 +69,39 @@ def check(name, limit, got, want):
 
 ## Attention in 16 bits on a batch divided between all devices. Without cuDNN, plain functions take its place.
 def fused():
-    def plain(scale, q, k, v):
-        p = jax.nn.softmax(scale * jnp.einsum("bnth,bnsh->bnts", q, k, preferred_element_type="f"))
+    def plain(scale, q, k, v, *extra):
+        found = tensy.extras(extra)
+        z = scale * jnp.einsum("bnth,bnsh->bnts", q, k, preferred_element_type="f") + found.get("bias", 0)
+        p = jax.nn.softmax(jnp.where(found.get("mask", True), z, -jnp.inf))
         return jnp.einsum("bnts,bnsh->bnth", p, v, preferred_element_type="f").astype(q.dtype), jnp.zeros(q.shape[:3], "f")
-    def plain_back(scale, q, k, v, stat, out, d):
-        return jax.vjp(lambda *x: plain(scale, *x)[0], q, k, v)[1](d)
-    def heads(q, k, v):
-        return jnp.einsum("bhts,bshc->bthc", jax.nn.softmax(jnp.einsum("bthc,bshc->bhts", q, k) / 4), v)
+    def plain_back(scale, q, k, v, *extra, trained=False):
+        *extra, stat, out, d = extra
+        inputs = (q, k, v, *extra[-1:]) if trained else (q, k, v)
+        return jax.vjp(lambda *x: plain(scale, *x[:3], *(extra[:-1] if trained else extra), *x[3:])[0], *inputs)[1](d)
+    ## What the program computes. Hidden pairs of the second one lie in the future.
+    def heads(q, k, v, z=0, hidden=False):
+        scores = jnp.einsum("bthc,bshc->bhts", q, k) / 4 + z
+        return jnp.einsum("bhts,bshc->bthc", jax.nn.softmax(jnp.where(hidden, -jnp.inf, scores)), v)
+    past = lambda q, k, v, z: heads(q, k, v, z, jnp.arange(q.shape[1])[:, None] < jnp.arange(k.shape[1]))
     if not tensy.fuses():
         tensy.fuses, tensy.attention, tensy.attention_back = lambda: True, plain, plain_back
     devices = jax.devices()
     spread = NamedSharding(jax.make_mesh((len(devices),), ("device",)), PartitionSpec("device"))
-    q, k, v = (jax.device_put(jax.random.normal(jax.random.key(i), (2 * len(devices), t, 3, 16)), spread) for i, t in enumerate((5, 7, 7)))
     with tempfile.TemporaryDirectory() as folder:
         file, plan = Path(folder) / "heads.tensy", Path(folder) / "heads.plan"
         file.write_text(ATTENTION)
-        plan.write_text("*: storage bf16; compute bf16; accumulate f32\n")
-        ours = tensy.load(file, plan).heads
-        loss = lambda f: jax.jit(jax.value_and_grad(lambda *x: ((f(*x) + 1) ** 2).mean(), (0, 1, 2)))
-        step = loss(ours).lower(q, k, v)
-        assert "tensy.attention_back" in step.as_text(), "attention in 16 bits is not fused"
-        assert "all-gather" not in step.compile().as_text(), "a device computes attention for the batch of another"
-        check("fused attention", 2e-2, ours(q, k, v), heads(q, k, v))
-        check("the gradient of fused attention", 5e-2, loss(ours)(q, k, v), loss(heads)(q, k, v))
+        plan.write_text("*: storage bf16; compute bf16; accumulate f32; fused\n")
+        module = tensy.load(file, plan)
+        for name, ours, theirs, (t, s) in (("fused attention", module.heads, heads, (5, 7)), ("fused attention, masked", module.past, past, (6, 8))):
+            x = [jax.device_put(jax.random.normal(jax.random.key(i), (2 * len(devices), n, 3, 16)), spread) for i, n in enumerate((t, s, s))]
+            if theirs is past:
+                x.append(jax.random.normal(jax.random.key(3), (3, t, s)))  # a trained bias, the same for the whole batch
+            loss = lambda f: jax.jit(jax.value_and_grad(lambda *x: ((f(*x) + 1) ** 2).mean(), tuple(range(len(x)))))
+            step = loss(ours).lower(*x)
+            assert "tensy.attention_back" in step.as_text(), "attention in 16 bits is not fused"
+            assert "all-gather" not in step.compile().as_text(), "a device computes attention for the batch of another"
+            check(name, 2e-2, ours(*x), theirs(*x))
+            check(f"gradient of {name}", 5e-2, loss(ours)(*x), loss(theirs)(*x))
 
 ## Run all checks with numbers of 64 or 32 bits.
 def compare(wide):

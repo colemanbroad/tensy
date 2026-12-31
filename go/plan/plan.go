@@ -3,6 +3,7 @@
 //
 //	*:                 compute bf16; accumulate f32  # formats of floating-point numbers
 //	gpt2/x:            recompute                     # repeat the steps of this loop in the backward pass
+//	attn:              fused                         # fail if this attention cannot run as one call on a GPU
 //	out.wp:            layout dim pos                # order of a result's indices in memory
 //	g/loss[step=::10]: log                           # also return this value
 //	train/g:           log rms                       # or what a function makes of it
@@ -46,6 +47,7 @@ var Settings = []Setting{
 	{"plot", "ROLES", "Draw a result or logged value by mapping visual roles (`x`, `y`, `xy`, `point`, `rgb`, `hue`, `band`, `row`, `col`, `frame`) to indices, as in `plot x=step hue=c`. `x=lr` can also be a value with one of the indices, and shows its numbers instead of positions. Does not imply log."},
 	{"recompute", "", "Repeat the steps of the loops at or below this path in the backward pass, instead of storing their values. It does not change the results."},
 	{"save", "", "Store what the backward pass needs from the loops at or below this path, which is the default. It does not change the results."},
+	{"fused", "", "Every attention at or below this path has to run as one call of NVIDIA's cuDNN on a GPU. If one cannot, compiling fails and says why. It does not change the results."},
 	{"layout", "INDICES", "Order of the indices of a result in memory, such as `out: layout b i`. It does not change the results."},
 	{"storage", "FORMAT", "Round values to `bf16`, `f32` or `f64` where they get a name, enter a function or leave it. It can change the results."},
 	{"compute", "FORMAT", "Compute in `bf16`, `f32` or `f64`. With `tf32`, a GPU may round the operands of products. It can change the results."},
@@ -200,7 +202,7 @@ func (r *Rule) wrong() string {
 		return "the plot of a result shows all of it. To pick entries, log a value inside the program"
 	}
 	switch r.Key {
-	case "bf16", "f32", "f64", "recompute", "save":
+	case "bf16", "f32", "f64", "recompute", "save", "fused":
 		if len(r.Args) > 0 {
 			return fmt.Sprintf("%s stands alone. Put ; before the next setting", r.Key)
 		}
@@ -421,6 +423,18 @@ func (r *Resolver) Loop(path []string) (choice string) {
 	return choice
 }
 
+// Fused returns the rule that wants an attention at this path to run as one call, if there is one.
+func (r *Resolver) Fused(path []string) (rule Rule, ok bool) {
+	for i := range path {
+		for j, x := range r.rules {
+			if x.Key == "fused" && x.covers(path[:i+1]) {
+				rule, ok, r.used[j] = x, true, true
+			}
+		}
+	}
+	return rule, ok
+}
+
 // Layout is the order asked for the indices of a result, or nil. The rule has to list all of them.
 func (r *Resolver) Layout(result string, indices []string) (order []string) {
 	for i, rule := range r.rules {
@@ -496,6 +510,8 @@ func (r *Resolver) Unused(hint func(path string) string) (errs []*syntax.Error) 
 		switch rule.Key {
 		case "recompute", "save":
 			what = "no loop"
+		case "fused":
+			what = "no attention"
 		case "layout":
 			what = "no result with the indices " + strings.Join(rule.Args, " ")
 		case "log":

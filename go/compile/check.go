@@ -303,6 +303,7 @@ func (r *Report) Plan(p plan.Plan) (errs []*syntax.Error) {
 			continue
 		}
 		fit.Mode(x.Path, plan.Mode{})
+		fit.Fused(x.Path)
 		if x.Kind != "parameter" && len(x.Path) > 1 {
 			logIdx := fit.Logs(x.Path)
 			for _, i := range fit.Plots(x.Path) {

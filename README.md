@@ -751,7 +751,7 @@ Run it with `tensy run examples/spiral.tensy examples/spiral.plan`.
 |---|---|---|---|
 | **Logging** | which values to record | `log`, `log f` | no |
 | **Plotting** | how axes map to a chart or image | `plot role=axis ...` | no |
-| **Scheduling** | what to store and what to compute again | `recompute`, `save`, `layout` | no |
+| **Scheduling** | what to store, what to compute again and what has to run as one GPU call | `recompute`, `save`, `layout`, `fused` | no |
 | **Precision** | how many bits each value gets | `storage`, `compute`, `accumulate` | yes, by rounding |
 
 **Paths** list the chain of function calls and variable bindings from

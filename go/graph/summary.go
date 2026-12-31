@@ -37,6 +37,8 @@ type Summary struct {
 	Ops     map[string]int
 	Loops   []LoopStat
 	Largest []TensorStat
+
+	Attentions []Attention
 }
 
 func elemBytes(dt string) int64 {
@@ -133,7 +135,7 @@ func (g *Graph) Summarize(outs []*Node, infos []LoopInfo) Summary {
 	if len(tensors) > 5 {
 		tensors = tensors[:5]
 	}
-	s.Largest = tensors
+	s.Largest, s.Attentions = tensors, g.Attentions(outs)
 	return s
 }
 
@@ -170,6 +172,12 @@ func (s Summary) Format() string {
 			} else {
 				fmt.Fprintf(&b, "  %-24s %4d steps  %s\n", name, l.Steps, mode)
 			}
+		}
+	}
+	if len(s.Attentions) > 0 {
+		b.WriteString("attention:\n")
+		for _, a := range s.Attentions {
+			fmt.Fprintf(&b, "  %-24s %s\n", a.Path, cmp.Or(a.Why, "one call of cuDNN on a GPU"))
 		}
 	}
 	if len(s.Largest) > 0 {

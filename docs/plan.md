@@ -53,6 +53,7 @@ There are two kinds of paths:
 | `log f` | Returns `f` of the value | no |
 | `plot role=axis ...` | Maps tensor axes to visual roles for rendering | no |
 | `recompute`, `save` | Computes loop steps again in the backward pass, or stores them | no |
+| `fused` | Fails if an attention can't run [as one call on a GPU](#fused-attention-on-a-gpu) | no |
 | `layout i j` | Orders the indices of a result in memory | no |
 | `storage`, `compute`, `accumulate` | [Rounds](#choosing-formats) to a format | yes |
 
@@ -222,19 +223,43 @@ CPU. With it, the error of several gradients grew from below 1e-6 to about 1e-3.
 
 ## Fused attention on a GPU
 
-NVIDIA's cuDNN computes a whole `softmax{s}(scale * (q *c k)) *s v` at once, without
-storing the weights of all pairs. The JAX bridge uses it on GPUs since Ampere, forward
-and backward, wherever a plan asks for 16 bits:
+NVIDIA's cuDNN computes a whole `softmax{s}(scale * (q *c k) + bias) *s v` at once,
+without storing the weights of all pairs. A mask can hide pairs, by giving them a score
+of `-inf` as `attn_masked` does. The JAX bridge uses it on GPUs since Ampere, forward and
+backward, wherever a plan asks for 16 bits:
 
 ```text
 attn: storage bf16; compute bf16; accumulate f32
+attn: fused
 ```
 
-The queries, keys, values and the result have to be in BF16. The channels that `q *c k`
-adds up have to be a multiple of 8 and at most 128, and as many as those of the result.
-Everything else, such as attention in FP32, runs as written. Weights that you log are
-computed besides, and don't change the result. cuDNN keeps more bits between the two
-products than the plan asks for, so the results differ a little from those of a CPU.
+The second line doesn't change what runs. It makes compiling fail if some attention at or
+below the path can't become one call, and says why:
+
+```text
+model.plan:2:1: 'loss/y/attn' is not one call of cuDNN: its values have 128 channels, and its queries and keys 64
+```
+
+It does so on any computer, so you find out before a job starts. `tensy hlo --summary`
+lists every attention of a program with the same answers.
+
+| cuDNN takes | |
+| --- | --- |
+| Formats | Queries, keys, weights, values, bias and result in BF16 |
+| Channels | The same number for queries, keys and values: a multiple of 8, and at most 128 |
+| Scores | A product, times a number, plus a bias, with or without a mask |
+| With a mask or bias | An even number of queries and an even number of keys |
+
+A mask or bias stays as small as it is: one `[t s]` mask serves all batches and heads.
+Heads that share their keys count as more queries. Everything else, such as
+attention in FP32, runs as written. Weights that you log are computed besides, and don't
+change the result. cuDNN keeps more bits between the two products than the plan asks for,
+so the results differ a little from those of a CPU. Where a mask hides every key of a
+query, cuDNN returns meaningless numbers instead of NaN.
+
+cuDNN looks at all pairs that it gets, also hidden ones. To save work with attention to near
+neighbors, cut the array into blocks, let each block read itself and a margin, and hide
+what is too far away.
 
 `tensy hlo --cudnn` shows what is fused, as calls of functions named `tensy.attention`.
 These have plain operations inside, so the program also runs without cuDNN.

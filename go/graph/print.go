@@ -535,7 +535,10 @@ func (p *printer) call(n *Node, out string) {
 	}
 	to := []string{n.typ(), Type(n.Dims[:3], "f32")}
 	if n.Op == "attention_back" {
-		to = from[:3]
+		to = from[:3:3]
+		if _, bias := n.extras(); n.S == "bias" {
+			to = append(to, bias.typ())
+		}
 	}
 	name, write := n.function()
 	p.funcs[name] = write

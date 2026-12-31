@@ -412,23 +412,36 @@ func TestFusedAttention(t *testing.T) {
 	half := "f/y: storage bf16; compute bf16; accumulate f32\n"
 	for _, c := range []struct {
 		name, body, plan string
-		q, k, v          []int64
-		calls            int // forward and backward together
+		q, k, v, b       []int64 // b is a bias, if there is one
+		calls            int     // forward and backward together
 	}{
-		{"heads", "f(q[b t h d], k[b s h d], v[b s h d])\n    y = attn(q, k, v)\n    sum{b t h d} (y + 1)^2", half, []int64{2, 5, 3, 8}, []int64{2, 7, 3, 8}, []int64{2, 7, 3, 8}, 2},
-		{"no batch", "f(q[t d], k[s d], v[d s])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{8, 7}, 2},
-		{"space", "f(q[y d b x], k[r c d b], v[b d c r])\n    y = attn(q, k, v)\n    sum{y x b d} (y + 1)^2", half, []int64{4, 8, 2, 3}, []int64{2, 5, 8, 2}, []int64{2, 8, 5, 2}, 2},
-		{"turned", "f(q[t d b], k[s d b], v[s b d])\n    y = softmax{s}(0.5 * (k *d q)) *s v\n    sum{t b d} (y + 1)^2", half, []int64{5, 8, 2}, []int64{7, 8, 2}, []int64{7, 2, 8}, 2},
-		{"loop", "f(q[t d], k[s d], v[s d])\n    y = fold n < 3 with x = q:\n        x + attn(x, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 2},
-		{"loop, recomputed", "f(q[t d], k[s d], v[s d])\n    y = fold n < 3 with x = q:\n        x + attn(x, k, v)\n    sum{t d} (y + 1)^2", half + "f/y: recompute\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 3},
-		{"second gradient", "h(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2\nf(q[t d], k[s d], v[s d]) = sum{t d} (1 + grad{q}(h)(q, k, v))^2", "h/y: storage bf16; compute bf16; accumulate f32\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 3},
-		{"kept in 32 bits", "f(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", "f/y: compute bf16; accumulate f32\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 0},
-		{"narrow", "f(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 6}, []int64{7, 6}, []int64{7, 6}, 0},
-		{"another sum", "f(q[t d], k[s d], v[s d])\n    y = exp(q *d k) *s v / sum{s} exp(q *d k)^2\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, 0},
+		{"heads", "f(q[b t h d], k[b s h d], v[b s h d])\n    y = attn(q, k, v)\n    sum{b t h d} (y + 1)^2", half, []int64{2, 5, 3, 8}, []int64{2, 7, 3, 8}, []int64{2, 7, 3, 8}, nil, 2},
+		{"no batch", "f(q[t d], k[s d], v[d s])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{8, 7}, nil, 2},
+		{"space", "f(q[y d b x], k[r c d b], v[b d c r])\n    y = attn(q, k, v)\n    sum{y x b d} (y + 1)^2", half, []int64{4, 8, 2, 3}, []int64{2, 5, 8, 2}, []int64{2, 8, 5, 2}, nil, 2},
+		{"turned", "f(q[t d b], k[s d b], v[s b d])\n    y = softmax{s}(0.5 * (k *d q)) *s v\n    sum{t b d} (y + 1)^2", half, []int64{5, 8, 2}, []int64{7, 8, 2}, []int64{7, 2, 8}, nil, 2},
+		{"loop", "f(q[t d], k[s d], v[s d])\n    y = fold n < 3 with x = q:\n        x + attn(x, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, nil, 2},
+		{"loop, recomputed", "f(q[t d], k[s d], v[s d])\n    y = fold n < 3 with x = q:\n        x + attn(x, k, v)\n    sum{t d} (y + 1)^2", half + "f/y: recompute\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, nil, 3},
+		{"second gradient", "h(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2\nf(q[t d], k[s d], v[s d]) = sum{t d} (1 + grad{q}(h)(q, k, v))^2", "h/y: storage bf16; compute bf16; accumulate f32\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, nil, 3},
+		{"kept in 32 bits", "f(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", "f/y: compute bf16; accumulate f32\n", []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, nil, 0},
+		{"narrow", "f(q[t d], k[s d], v[s d])\n    y = attn(q, k, v)\n    sum{t d} (y + 1)^2", half, []int64{5, 6}, []int64{7, 6}, []int64{7, 6}, nil, 0},
+		{"another sum", "f(q[t d], k[s d], v[s d])\n    y = exp(q *d k) *s v / sum{s} exp(q *d k)^2\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, nil, 0},
+		{"causal", "f(q[b t h d], k[b s h d], v[b s h d])\n    y = attn_masked(q, k, v, for t < q.t, s < k.s: s ≤ t)\n    sum{b t h d} (y + 1)^2", half, []int64{2, 6, 3, 8}, []int64{2, 6, 3, 8}, []int64{2, 6, 3, 8}, nil, 2},
+		{"hidden in the first branch", "f(q[t d], k[s d], v[s d])\n    y = softmax{s}(for t s: -inf if s > t + 1 else q *d k) *s v\n    sum{t d} (y + 1)^2", half, []int64{4, 8}, []int64{6, 8}, []int64{6, 8}, nil, 2},
+		{"causal with shared keys", "f(q[b t h d g], k[b s h d], v[b s h d])\n    y = attn_masked(q, k, v, for t < q.t, s < k.s: s ≤ t)\n    sum{b t h d g} (y + 1)^2", half, []int64{2, 4, 3, 8, 2}, []int64{2, 4, 3, 8}, []int64{2, 4, 3, 8}, nil, 2},
+		{"trained bias", "f(q[b t h d], k[b s h d], v[b s h d], z[s h t])\n    y = softmax{s}(q *d k / 2 + z) *s v\n    sum{b t h d} (y + 1)^2", half, []int64{2, 6, 3, 8}, []int64{2, 4, 3, 8}, []int64{2, 4, 3, 8}, []int64{4, 3, 6}, 2},
+		{"bias inside a factor, and a mask", "f(q[t d], k[s d], v[s d], z[t s])\n    y = softmax{s}(for t s: 0.5 * (z - q *d k) if s ≠ t else -inf) *s v\n    sum{t d} (y + 1)^2", half, []int64{4, 8}, []int64{4, 8}, []int64{4, 8}, []int64{4, 4}, 2},
+		{"bias of positions, in a loop", "f(q[t d], k[s d], v[s d])\n    y = fold n < 3 with x = q:\n        x + softmax{s}(for t s: x *d k - 0.5 * abs(t - s)) *s v\n    sum{t d} (y + 1)^2", half, []int64{4, 8}, []int64{6, 8}, []int64{6, 8}, nil, 2},
+		{"tiny scores", "f(q[t d], k[s d], v[s d])\n    y = softmax{s}(-1e-5 * (q *d k)) *s v\n    sum{t d} (y + 1)^2", half, []int64{5, 8}, []int64{7, 8}, []int64{7, 8}, nil, 2},
+		{"a product as bias", "f(q[t d], k[s d], v[s d], z[d])\n    y = softmax{s}(k *d z + q *d k) *s v\n    sum{t d} (y + 1)^2", half, []int64{4, 8}, []int64{6, 8}, []int64{6, 8}, []int64{8}, 2},
+		{"second gradient of a bias", "h(q[t d], k[s d], v[s d], z[t s])\n    y = softmax{s}(q *d k + z) *s v\n    sum{t d} (y + 1)^2\nf(q[t d], k[s d], v[s d], z[t s]) = sum{t s} (1 + grad{z}(h)(q, k, v, z))^2", "h/y: storage bf16; compute bf16; accumulate f32\n", []int64{4, 8}, []int64{6, 8}, []int64{6, 8}, []int64{4, 6}, 3},
+		{"own block and a margin", "f(q[t d], k[t d], v[t d])\n    far = for p < 2, s < 8: 4 * p + s - 2\n    at  = clamp(far, 0, 7)\n    ask = for p < 2, t < 4: q[t=4 * p + t]\n    y = softmax{s}(for p t s: ask *d k[t=at] if 0 ≤ far < 8 and abs(t + 2 - s) ≤ 2 else -inf) *s v[t=at]\n    sum{p t d} (y + 1)^2", half, []int64{8, 8}, []int64{8, 8}, []int64{8, 8}, nil, 2},
 	} {
 		files := load(t, "", "index\n    r c : Position\n    d   : Channel\n\n"+c.body+"\n")
 		in, shapes := map[string][]float64{}, map[string][]int64{"q": c.q, "k": c.k, "v": c.v}
-		for _, name := range []string{"q", "k", "v"} {
+		if c.b != nil {
+			shapes["z"] = c.b
+		}
+		for _, name := range slices.Sorted(maps.Keys(shapes)) {
 			n := int64(1)
 			for _, d := range shapes[name] {
 				n *= d
@@ -454,6 +467,40 @@ func TestFusedAttention(t *testing.T) {
 				if off = math.Sqrt(off / size); off > 0.02 {
 					t.Errorf("%s: result %d for %s is off by %.3f", c.name, i, arg, off)
 				}
+			}
+		}
+	}
+}
+
+// A plan can require one call, and then says what is in the way, also for a CPU.
+func TestRequiredFusion(t *testing.T) {
+	files := load(t, "", "index\n    d e : Channel\n\nf(q[t d], k[s d], v[s e])\n    y = attn(q, k, v)\n    sum{t e} y^2\ng(q[t d], k[s d], v[s d]) = sum{t d} tanh(softmax{s}(3 * tanh(q *d k)) *s v)\nmain(x[t d]) = f(x, x{t → s}, x{t d → s e}) + mean{t d} x\nh(q[t d], k[s d], v[s d]) = sum{t d} (softmax{s}(for t s: q *d k if s ≤ t else -1e9) *s v)\n")
+	for _, c := range []struct {
+		name, plan string
+		dims       map[string]int64
+		want       string
+	}{
+		{"f", "f: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8, "e": 8}, ""},
+		{"main", "attn: bf16; accumulate f32; fused", map[string]int64{"t": 5, "d": 8}, ""},
+		{"f", "attn: fused", map[string]int64{"t": 5, "s": 7, "d": 8, "e": 8}, "a.plan:1:1: 'f/y/attn' is not one call of cuDNN: its queries, keys, weights and values have to be stored and computed in bf16"},
+		{"f", "*: storage bf16; compute bf16; accumulate f32\nf/y: storage f32\n**: fused", map[string]int64{"t": 5, "s": 7, "d": 8, "e": 8}, "a.plan:3:1: 'f/y/attn' is not one call of cuDNN: its queries, keys, weights and values have to be stored and computed in bf16"},
+		{"f", "attn: compute bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8, "e": 8}, "a.plan:1:1: 'f/y/attn' is not one call of cuDNN: its queries, keys, weights and values have to be stored and computed in bf16"},
+		{"f", "f: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8, "e": 16}, "a.plan:1:1: 'f/y/attn' is not one call of cuDNN: its values have 16 channels, and its queries and keys 8"},
+		{"f", "f: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 12, "e": 12}, "a.plan:1:1: 'f/y/attn' is not one call of cuDNN: its queries and keys have 12 channels, and cuDNN takes a multiple of 8 up to 128"},
+		{"g", "g: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8}, "a.plan:1:1: 'g' is not one call of cuDNN: its scores go through 'tanh', and may only be a product times a number, plus a bias, with a mask"},
+		{"h", "h: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8}, "a.plan:1:1: 'h' is not one call of cuDNN: its mask has to give hidden pairs a score of -inf"},
+		{"main", "main: bf16\nmean: fused", map[string]int64{"t": 5, "d": 8}, "a.plan:2:1: 'mean' matches no attention"},
+	} {
+		for _, gpu := range []bool{false, true} {
+			got := ""
+			m, err := compile.Compile(files, c.name, compile.Options{Dims: c.dims, Plan: planned(t, c.plan), CuDNN: gpu})
+			if err != nil {
+				got = err.Error()
+			} else if !m.Fused || !strings.Contains(m.Summary, "/y/attn") || !strings.Contains(m.Summary, "one call of cuDNN") {
+				t.Errorf("%s: the summary does not tell that attention is fused:\n%s", c.name, m.Summary)
+			}
+			if got != c.want {
+				t.Errorf("%q for %s gives\n%s\nnot\n%s", c.plan, c.name, got, c.want)
 			}
 		}
 	}

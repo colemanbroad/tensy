@@ -547,6 +547,8 @@ func TestPlans(t *testing.T) {
 		"f/y: recompute; save":     "",
 		"f: recompute":             "",
 		"f/h: recompute":           "'f/h' matches no loop",
+		"g: fused":                 "",
+		"f/z: fused":               "'f/z' matches no attention",
 		"out_1: layout o b":        "",
 		"out_1: layout o":          "'out_1' matches no result with the indices o",
 		"f/h: log g":               "log needs a function of one argument, and g has 2",

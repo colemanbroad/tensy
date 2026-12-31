@@ -98,15 +98,25 @@ def serialized(text):
 def fuses():
     return cudnn.cuda_versions is not None and cudnn.check_compute_capability("8.0")
 
-## softmax(scale * q·k) · v for q, k and v in Batch Head Tok Channel, and what the gradient needs of it.
-def attention(scale, q, k, v):
-    return cudnn.dot_product_attention(q, k, v, scale=scale, qkv_layout="BNTH", return_residual=True)
+## The mask and the bias among some arrays, as JAX takes them. JAX hides pairs with a large negative number, since -inf gives NaN.
+def extras(arrays):
+    found = {"mask" if x.dtype == bool else "bias": x for x in arrays}
+    if "bias" in found:
+        found["bias"] = jnp.maximum(found["bias"], cudnn.get_large_negative_number(found["bias"].dtype))
+    return found
 
-## The gradients of q, k and v from the one of the result.
-def attention_back(scale, q, k, v, stat, out, d):
-    unused, layout = jnp.zeros(0, q.dtype), cudnn.AttentionLayout.BNTH.value
-    saved = (q, k, v, *[unused] * 7, (), stat, out)
-    return cudnn._dot_product_attention_bwd_rule(scale, 42, 0.0, (False, False), cudnn.MaskType.NO_MASK, layout, None, None, cudnn.check_cudnn_version(), False, saved, d)[:3]
+## softmax(scale * q·k + bias) · v for q, k and v in Batch Head Tok Channel, and what the gradient needs of it.
+def attention(scale, q, k, v, *extra):
+    return cudnn.dot_product_attention(q, k, v, **extras(extra), scale=scale, qkv_layout="BNTH", return_residual=True)
+
+## The gradients of q, k and v from the one of the result, and that of the bias if it is trained.
+def attention_back(scale, q, k, v, *extra, trained=False):
+    *extra, stat, out, d = extra
+    found, unused, layout = extras(extra), jnp.zeros(0, q.dtype), cudnn.AttentionLayout.BNTH.value
+    bias = cudnn.combine_bias_and_mask(found.get("bias"), found.get("mask"), q.dtype)
+    saved = (q, k, v, unused if bias is None else bias, *[unused] * 6, (), stat, out)
+    uses = (bias is not None, trained)
+    return cudnn._dot_product_attention_bwd_rule(scale, 42, 0.0, uses, cudnn.MaskType.NO_MASK, layout, None, None, cudnn.check_cudnn_version(), False, saved, d)[:3 + trained]
 
 ## Put cuDNN's attention into the functions that Tensy wrote for it. JAX knows how to divide it over GPUs, and XLA doesn't.
 def fuse(ctx, *args, exported):
@@ -118,7 +128,8 @@ def fuse(ctx, *args, exported):
             continue
         types = [ir.RankedTensorType(x.type) for x in f.body.blocks[0].arguments]
         avals = [jax.ShapeDtypeStruct(x.shape, TYPES[str(x.element_type)]) for x in types]
-        jaxpr = jax.make_jaxpr(functools.partial(globals()[name[1]], float(name[2])))(*avals)
+        options = {"trained": True} if f.sym_name.value.endswith("_to_bias") else {}
+        jaxpr = jax.make_jaxpr(functools.partial(globals()[name[1]], float(name[2]), **options))(*avals)
         fused = mlir.lower_jaxpr_to_fun(ctx.module_context, name[1], jaxpr.jaxpr, [], num_const_args=len(jaxpr.consts), in_avals=jaxpr.in_avals, out_avals=jaxpr.out_avals)
         for op in reversed(body):
             op.erase()
@@ -161,6 +172,8 @@ class Program:
             mlir_module_serialized=serialized(info["MLIR"]),
             calling_convention_version=export.maximum_supported_calling_convention_version, module_kept_var_idx=tuple(range(len(ins))), uses_global_constants=False, _get_vjp=None)
         self.fused = "@tensy.attention" in info["MLIR"]
+        b1, b2 = info.get("Fused", False), jax.default_backend() == "cpu"
+        assert not b1 or b2 or fuses(), f"the plan of {name} asks for fused attention, which needs an NVIDIA GPU since Ampere"
         self.backward = Program._from_bundle(f"{name}_vjp", info["Backward"]) if info.get("Backward") else None
 
     def __call__(self, arrays):

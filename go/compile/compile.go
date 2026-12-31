@@ -71,6 +71,7 @@ type Module struct {
 	Plan     plan.Plan // the layouts and loops that the compiler chose
 	Summary  string    // counts of operations, loops and the largest values
 	Backward *Module   // set when Split is true
+	Fused    bool      // the plan wants attention to run as one call of cuDNN
 }
 
 // Inspection records numerical choices for the editor.
@@ -254,6 +255,13 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	}
 	for _, name := range slices.Sorted(maps.Keys(read)) {
 		output(name, read[name])
+	}
+	for _, a := range c.g.Attentions(outs) {
+		rule, ok := c.plan.Fused(strings.Split(a.Path, "/"))
+		if ok && a.Why != "" {
+			return nil, rule.Fail("'%s' is not one call of cuDNN: %s", a.Path, a.Why)
+		}
+		m.Fused = m.Fused || ok
 	}
 	if unused := c.plan.Unused(c.homes.PathHint); len(unused) > 0 {
 		return nil, unused[0]
