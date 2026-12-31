@@ -553,6 +553,24 @@ and class. The loss compares the velocity toward that estimate with the
 velocity toward the known endpoint. The denominator has a lower bound
 of 0.05 to limit amplification near the end of the trajectory.
 
+```tensy
+fit(p : Net) → [step]Net
+    points, steps = 128, 4000
+    trained, m, v = scan step < steps with p = p, m = 0, v = 0:
+        x         = spiral(for c < 2, n < points: rand())
+        noise     = for c n: cloud()
+        t         = for n: rand()
+        g         = grad{p}(loss)(p, x, noise, t)
+        a, m', v' = muon.adam(g, m, v)
+        p - 0.003 * (1 - step / steps) * a, m', v'
+    trained
+```
+
+`rand()` draws a new number for every index and step around it, so each of
+the 4,000 steps sees new points, times and noise. The run depends only on
+the seed that you give it. [Random numbers](docs/grammar.md#random-numbers)
+need no generator to pass around or keys to split.
+
 During training, `t[n]` supplies a time per point. It broadcasts over class
 `c` and coordinate `d`. During sampling, all points advance at the same
 time, so `t` is a scalar.
@@ -576,7 +594,7 @@ destination. The final step uses the initial estimate directly. The
 
 ![A film in a terminal. A cloud of orange and blue points shrinks, starts to turn and becomes two thin spirals](docs/pictures/flow.svg)
 
-[Run the full example](examples/flow.tensy) with `tensy run examples/flow.tensy`.
+[Run the full example](examples/flow.tensy) with `tensy run examples/flow.tensy seed=0`.
 It trains for 4,000 steps and then generates 1,000 points.
 
 ## Forces from potential energy

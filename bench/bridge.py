@@ -37,6 +37,11 @@ mixed(p : P, x[n d], at[n]&k, steps : int)
     y[k=at], at + 1, P(w=2 * p.w, b=p.b^2)
 
 none() = [i: 1.0, 2.0]
+
+# Its gradient is the noise.
+noisy(x[n d])
+    noise = for n, d: normal()
+    sum{n d} x * noise
 """
 
 ATTENTION = """
@@ -176,6 +181,11 @@ def compare(wide):
         p, x, at = arrays((dict(w=rng.normal(size=(2, 3)), b=rng.normal(size=3)), rng.normal(size=(5, 2)), rng.integers(0, 3, 5)))
         theirs = lambda p, x: mixed(p, x, at, 3)
         check("no inputs", 1e-9, module.none(), jnp.array([1.0, 2.0], jnp.float32))
+        # Both passes draw the same numbers, which depend only on the seed.
+        (value, noise), again, (_, other) = (jax.jit(jax.value_and_grad(module.noisy))(x, seed) for seed in (1, jnp.array(1), 2))
+        check("noise in the backward pass", 1e-12 * loose, (x * noise).sum(), value)
+        check("the same seed as an array", 1e-13 * loose, again, (value, noise))
+        assert worst(noise, other) > 0.1, "two seeds give the same noise"
         check("several results", 1e-13 * loose, ours(p, x), theirs(p, x))
         check("products in tf32", 1e-2, tensy.load(file, "bench/tf32.plan").mixed(p, x, at, steps=3), theirs(p, x))
         (y, i, q), pull = jax.vjp(ours, p, x)

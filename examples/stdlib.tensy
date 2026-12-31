@@ -129,8 +129,10 @@ ema(ea, sa, mo) = mo * ea + (1 - mo) * sa
 
 # ---- random numbers ----
 
-# Any integer is a seed, and the same seed always gives the same number.
-# Make new seeds with hash instead of adding or multiplying, so that they never meet.
+# rand(), randint(n) and normal() leave out the seed. They draw a new number for
+# each index and step around them. With a seed, which can be any integer, they
+# always give the same number. Make new seeds with hash instead of adding or
+# multiplying, so that they never meet.
 
 # A new seed for each part. It takes any number of them, since hash(seed, a, b) is
 # hash(hash(seed, a), b).
@@ -144,7 +146,8 @@ mix(x : int) → int
 # A number from 0 up to 1, all equally likely.
 rand(seed : int) = (hash(seed, 0) // 2^32 % 2^24) / 2^24
 
-# An integer from 0 to n - 1, all equally likely. Rounding cannot make it n, unlike floor(n * rand(seed)).
+# An integer from 0 to n - 1, all equally likely. Rounding cannot make it n,
+# unlike floor(n * rand()).
 randint(seed : int, n : int) → int = hash(seed, 2) % n
 
 # A number with mean 0 and variance 1, from a random distance and angle (Box and Muller).

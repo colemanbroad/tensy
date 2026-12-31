@@ -99,6 +99,51 @@ moments()
 }
 
 // Expressions over x = [1 2 3 0], with answers worked out by hand.
+// Draws without a seed depend on the seed of the program, their path and the coordinates around them, and on nothing else.
+func TestDraws(t *testing.T) {
+	draw := func(seed int, src string) [][]float64 {
+		files := load(t, "", "noisy(x[...]) = x + normal()\nup(n[...]int) → [...]int = randint(n)\n"+src+"\n")
+		return run(t, compiled(t, files, "f", compile.Options{Dims: map[string]int64{"b": 3, "d": 4}, Float: "f64"}), map[string][]float64{"x": make([]float64, 12), "seed": {float64(seed)}})
+	}
+	all := map[float64]bool{}
+	add := func(zs []float64) {
+		for _, z := range zs {
+			all[z] = true
+		}
+	}
+	for seed := range 3 {
+		want := draw(seed, "f(x[b d])\n    y = noisy(x)\n    y")[0]
+		add(want)
+		for _, same := range []string{"for b, d: noisy(x)", "for d, b: noisy(x)", "for d: noisy(x)", "for b: noisy(x)"} {
+			if got := draw(seed, "f(x[b d]) → [b d]\n    u = for d < 9: rand()\n    y = "+same+"\n    y + 0 * sum{d} u")[0]; !slices.Equal(got, want) {
+				t.Errorf("%s gives %v instead of %v", same, got, want)
+			}
+		}
+	}
+	add(draw(0, "f(x[b d])\n    z = noisy(x)\n    z")[0])
+	add(draw(0, "f(x[b d]) = scan s < 3 with z = x: noisy(x)")[0])
+	add(draw(0, "f(x[b d]) = for s < 3: normal()")[0])
+	if want := 3*12 + 12 + 3*12 + 3; len(all) != want {
+		t.Errorf("%d numbers differ instead of %d", len(all), want)
+	}
+	// The limit of an integer can depend on the same indices as the draw.
+	for _, near := range draw(0, "f(x[b d])\n    n = for b: 10^(b + 1)\n    a = for b, i < 200: randint(n)\n    c = for i < 200: up(n)\n    e = up(for b, i < 200: 10^(b + 1))\n    (max{i} a) / n, (max{i} c) / n, (max{i} e) / n, (min{i} a) / n") {
+		if low, high := slices.Min(near), slices.Max(near); high >= 1 || low < 0 || high < 0.9 && high > 0.1 {
+			t.Errorf("the largest or smallest integers up to 10, 100 and 1000 are %v of these", near)
+		}
+	}
+	// Mean and variance, and what neighbors along each index and another draw have in common.
+	for i, x := range draw(0, `f(x[b d])
+    u = for k < 400, n < 500: rand()
+    z = for k < 400, n < 500: normal()
+    a = [i: 2 * (mean{k n} u) - 1, 12 * (mean{k n} (u - 0.5)^2) - 1, mean{k n} z, (mean{k n} z^2) - 1, mean{k n} 3 * z * (u - 0.5)]
+    [i: a, [i: mean{k n} for k, n < 499: z[n=n] * z[n=n + 1], mean{k n} for k < 399, n: z[k=k] * z[k=k + 1]]]`)[0] {
+		if math.Abs(x) > 0.012 { // five standard deviations of the mean of 200,000 numbers with a variance of 1
+			t.Errorf("number %d is %v instead of about 0", i, x)
+		}
+	}
+}
+
 func TestExpressions(t *testing.T) {
 	inf := math.Inf(1)
 	for body, want := range map[string][]float64{
@@ -305,16 +350,20 @@ func pullback(t *testing.T, files []*syntax.File, fn string, o compile.Options, 
 
 // A backward pass that repeats steps draws the numbers of the forward pass, though JAX has no integers of 64 bits to hand it the seed.
 func TestSeedsSurvive(t *testing.T) {
-	src := "noisy(x[i], seed : int)\n    key = hash(seed, 7)\n    y = fold s < 3 with y = x:\n        noise = for i < x.i: normal(hash(key, s, i))\n        tanh(y * noise)\n    sum{i} y\n"
-	files := load(t, "", src)
-	in := map[string][]float64{"x": {0.3, -0.5, 0.8, 1.1}, "seed": {5}, "ct.out": {1}}
-	o := compile.Options{Dims: map[string]int64{"i": 4}, Float: "f64", Grad: "x"}
-	want := run(t, compiled(t, files, "noisy", o), in)[1]
-	o.Grad, o.Short = "", true
-	for _, text := range []string{"noisy/y: save", "noisy/y: recompute"} {
-		o.Plan = planned(t, text)
-		if _, got := pullback(t, files, "noisy", o, in); !near(got["grad.x"], want) {
-			t.Errorf("with %s, the gradient is %v, want %v", text, got["grad.x"], want)
+	for _, src := range []string{
+		"noisy(x[i], seed : int)\n    key = hash(seed, 7)\n    y = fold s < 3 with y = x:\n        noise = for i < x.i: normal(hash(key, s, i))\n        tanh(y * noise)\n    sum{i} y\n",
+		"noisy(x[i])\n    y = fold s < 3 with y = x:\n        noise = for i < x.i: normal()\n        tanh(y * noise)\n    sum{i} y\n",
+	} {
+		files := load(t, "", src)
+		in := map[string][]float64{"x": {0.3, -0.5, 0.8, 1.1}, "seed": {5}, "ct.out": {1}}
+		o := compile.Options{Dims: map[string]int64{"i": 4}, Float: "f64", Grad: "x"}
+		want := run(t, compiled(t, files, "noisy", o), in)[1]
+		o.Grad, o.Short = "", true
+		for _, text := range []string{"noisy/y: save", "noisy/y: recompute"} {
+			o.Plan = planned(t, text)
+			if _, got := pullback(t, files, "noisy", o, in); !near(got["grad.x"], want) {
+				t.Errorf("with %s, the gradient is %v, want %v", text, got["grad.x"], want)
+			}
 		}
 	}
 }

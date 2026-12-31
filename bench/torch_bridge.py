@@ -33,6 +33,11 @@ mixed(p : P, x[n d], at[n]&k, steps : int)
     y[k=at], at + 1, P(w=2 * p.w, b=p.b^2)
 
 none() = [i: 1.0, 2.0]
+
+# Its gradient is the noise.
+noisy(x[n d])
+    noise = for n, d: normal()
+    sum{n d} x * noise
 """
 
 def max_rel_err(got, want):
@@ -194,6 +199,16 @@ def run_suite(dtype):
             out_ng = mod.mixed(p_init, x_in, at, steps=3)
             ref_ng = torch_mixed(p_init, x_in, at, 3)
             check("no_grad multi-output", tol, {"a": out_ng[0], "b": out_ng[1].to(dtype), "c": out_ng[2]}, {"a": ref_ng[0], "b": ref_ng[1].to(dtype), "c": ref_ng[2]})
+
+        # Both passes draw the same numbers, which depend only on the seed.
+        noises = []
+        for seed in 1, torch.tensor(1), 2:
+            x_t = x_in.clone().requires_grad_(True)
+            value = mod.noisy(x_t, seed)
+            value.backward()
+            check(f"noise in the backward pass, seed {int(seed)}", tol, (x_in * x_t.grad).sum(), value.detach())
+            noises.append(x_t.grad)
+        assert torch.equal(noises[0], noises[1]) and max_rel_err(noises[0], noises[2]) > 0.1, "noise does not follow the seed"
 
         # Partial output loss (grad_outputs has None for unused outputs)
         p_t, p_ref = clone_req_grad(p_init), clone_req_grad(p_init)

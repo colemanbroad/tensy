@@ -49,6 +49,9 @@ func (s *scope) call(e *syntax.Call) *Val {
 		}
 		return s.builtin(id, args[0])
 	}
+	if seedless(e, f) && e.Grad == "" {
+		return s.select_(e.Pos, s.draw(e, f, args))
+	}
 	if len(args) != len(f.Params) {
 		s.fail(e.Pos, "%s takes %d arguments, not %d", id, len(f.Params), len(args))
 	}
@@ -354,6 +357,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 				f.ID, strings.Join(names(extras[0]), " "), strings.Join(names(x), " "))
 		}
 	}
+	in.within = s.inside(args, extras, back)
 	if e.Out != nil {
 		var results []string
 		if f.Result != nil {
@@ -545,6 +549,7 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []plan.Mode) (o
 		defer func() { s.enclosing = s.enclosing[:len(s.enclosing)-1] }()
 		in := s.child()
 		in.coords[e.Over] = &coord{at: i, n: n}
+		in.within = append(slices.Clone(s.within), under{name: e.Over, level: len(s.calls), at: i, n: n})
 		delete(in.vars, e.Over)
 		cur := all.with(now)
 		for _, v := range e.Vars {

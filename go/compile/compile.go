@@ -37,6 +37,9 @@ type Compiler struct {
 	unlogged  *syntax.Error   // the first value that cannot be logged as asked
 	sample    *sampler        // set when checking
 	report    *Report
+	seed      *graph.Node             // of the random numbers drawn without one, or nil
+	random    map[*syntax.Func]bool   // which functions draw such numbers
+	drawn     map[string][]syntax.Pos // the calls that lead to each draw, by its path
 }
 
 type Options struct {
@@ -113,7 +116,7 @@ type Binding struct {
 
 func newCompiler(files []*syntax.File) *Compiler {
 	c := &Compiler{g: graph.New(), homes: syntax.FindHomes(files), funcs: map[string]*syntax.Func{}, records: map[string]*syntax.Record{}, files: map[string]*syntax.File{},
-		constants: map[string]*scope{}, lengths: map[string]int64{}, first: map[string]*found{}, wraps: map[string]bool{}, plan: plan.Plan(nil).Resolver(), host: plan.Uniform("f32")}
+		constants: map[string]*scope{}, lengths: map[string]int64{}, first: map[string]*found{}, wraps: map[string]bool{}, random: map[*syntax.Func]bool{}, drawn: map[string][]syntax.Pos{}, plan: plan.Plan(nil).Resolver(), host: plan.Uniform("f32")}
 	for _, f := range files {
 		c.files[f.Path] = f
 		for _, fn := range f.Funcs {
@@ -471,6 +474,21 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 			v := *s.vars[p.ID]
 			v.Index.n = s.along(p.Type, i, f, s.params(f)) // which all parameters together say
 			s.vars[p.ID] = &v
+		}
+	}
+	if c.draws(f) {
+		for _, p := range f.Params {
+			if p.ID == "seed" {
+				s.fail(p.Pos, "%s draws random numbers, so it takes a seed besides its parameters. Give this one another name", f.ID)
+			}
+		}
+		c.seed = s.leaf("seed", &syntax.Type{Pos: f.Pos, Elem: "int"}, nil, nil, nil, 0).Node
+	}
+	for _, v := range s.params(f) {
+		for _, a := range v.outer() {
+			if strings.HasPrefix(a, "…") {
+				s.within = append(s.within, under{name: plain(a), axis: a, n: v.dim(a)})
+			}
 		}
 	}
 	v := s.finish()

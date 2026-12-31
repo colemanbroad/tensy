@@ -473,33 +473,76 @@ Files say `float` and leave the format to the compiler or a
 
 ## Random numbers
 
-A random number is an ordinary function of a seed, which can be any integer. The
-same seed always gives the same number, on every machine and in any order.
+- `rand()` is a number from 0 up to 1, all equally likely.
+- `randint(n)` is an integer from 0 to `n - 1`, all equally likely.
+- `normal()` has mean 0 and variance 1.
 
-- `rand(seed)` is a number from 0 up to 1, all equally likely.
-- `randint(seed, n)` is an integer from 0 to `n - 1`, all equally likely.
-- `normal(seed)` has mean 0 and variance 1.
-- `hash(seed, i, j)` makes a new seed from a seed and any number of integers.
+Each call draws a new number for every index of a `for` around it, every step of a
+loop, and every index that a function is repeated over.
 
 ```tensy
-noisy(seed : int, x[h w]) → [h w] = for h w: x + normal(hash(seed, h, w))
+noisy(x[...]) = x + normal()
 
-each(seed : int, x[b h w]) → [b h w] = for b: noisy(hash(seed, b), x)
+walk(x[b d]) → [b d]
+    fold step < 10 with x = x: noisy(x)
 ```
 
-Each pixel has a number of its own, and so does each image, since `hash(seed, b)` is
-another seed for each `b`. `hash(seed, b, h)` is the same as `hash(hash(seed, b), h)`,
-so a function can make more seeds from the one it gets.
+Here every entry of `x` moves on its own in every step. `noisy(x)` gives exactly the same
+numbers as `for b, d: noisy(x)`.
 
-Pass the same seed again to get the same numbers again, for example to compare two
-learning rates on the same noise. Use `hash` instead of adding to a seed or multiplying it:
-`rand(2 * seed)` and `rand(seed + 1)` are the same number when `seed` is 1.
+To use one number in several places, draw it outside and give it a name.
 
-Use `randint(seed, n)` and not `floor(n * rand(seed))`. In 16 bits, a number just below 1 becomes 1, and then
-`floor` gives `n`.
+```tensy
+cones(size : int) → [h k]
+    radius = for k < 16: 6 + 4 * rand()
+    for h < size, k: h / radius
+```
 
-Functions like these are in the [standard library](../examples/stdlib.tensy). Only `hash`
-is special, because it takes any number of arguments.
+Every cone `k` has one radius. With `6 + 4 * rand()` inside the last line, it would have
+another one in each row `h`. Hover over `rand` in the editor to see which indices have
+numbers of their own. `x * rand()` is an error if `x` has an index such as `b`, since one
+number for all of `b` could be a mistake.
+
+### The seed of a program
+
+A function that draws numbers has one more input, `seed`, which can be any integer.
+
+```sh
+tensy run examples/flow.tensy seed=0
+```
+
+From Python it is the last argument, as in `model.loss(w, x, step)`. Pass another one in
+each step of a training loop, or every step sees the same numbers.
+
+A number depends only on this seed, on the indices and steps around the call, and on its
+[path](#paths), such as `main/nets/start/wx/rand`. The order of evaluation, the
+number of devices and other calls do not matter. A new name for a variable or function
+on the path does give new numbers. Two calls with the same path are an error, as in
+`rand() + rand()`. Give each a name.
+
+### Choosing seeds yourself
+
+`rand(seed)`, `randint(seed, n)` and `normal(seed)` always give the same number for the same
+seed, wherever they are. `hash(seed, i, j)` makes a new seed from a seed and any number of
+integers. Use them to repeat numbers on purpose, for example to compare learning
+rates on the same noise:
+
+```tensy
+descend(rate : float, seed : int)
+    fold step < 100 with w = 1.0: w - rate * (w + normal(hash(seed, step)))
+
+compare() = for r < 3: descend(0.1 * (r + 1), 7)
+```
+
+`hash(seed, i, j)` is the same as `hash(hash(seed, i), j)`, so a function can make more seeds
+from the one it gets. Do not add to a seed or multiply it: `rand(2 * seed)` and
+`rand(seed + 1)` are the same number when `seed` is 1.
+
+Use `randint(n)` and not `floor(n * rand())`. In 16 bits, a number just below 1 becomes 1,
+and then `floor` gives `n`.
+
+These functions are in the [standard library](../examples/stdlib.tensy). Only `hash`, which
+takes any number of arguments, and the three calls without a seed are special.
 
 ## Checking
 

@@ -115,7 +115,7 @@ func tensy_shapes(file *C.char, out **C.char, errOut **C.char) C.int {
 	var lines []string
 	for _, f := range own {
 		for _, fn := range f.Funcs {
-			lines = append(lines, report.Shown[report.Homes.Key(fn.Name)])
+			lines = append(lines, report.Called(fn))
 		}
 	}
 	*out = C.CString(strings.Join(lines, "\n"))

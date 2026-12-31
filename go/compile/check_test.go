@@ -190,6 +190,42 @@ func TestRejects(t *testing.T) {
 	}
 }
 
+// Random numbers that are the same by accident are errors, and the seed is an input of the functions that draw them.
+func TestDraws(t *testing.T) {
+	check := func(src string) *Report {
+		return Check(syntax.Complete([]*syntax.File{syntax.Parse("a.tensy", src+"\n")}, func(string) ([]byte, error) { return nil, os.ErrNotExist }))
+	}
+	for _, c := range []struct{ src, line, want string }{
+		{"f(x[b]) = x * rand()", "1", "this draws one random number for all of [b]. Write `for b:` for one each, or give it a name first"},
+		{"f(x[b c]) = for c: x + normal()", "1", "all of [b]"},
+		{"f(x[b]) = x if rand() > 0.5 else 0", "1", "all of [b]"},
+		{"coin()\n    u = rand()\n    u > 0.5\nf(x[b]) = x if coin() else 0", "4", "all of [b]"},
+		{"f(n[b]int) = randint(n)", "1", "all of [b]"},
+		{"f() = rand() + rand()", "1", "the same random numbers as another call on this line, since both have the path f/rand"},
+		{"f() = [d: rand(), rand()]", "1", "both have the path f/rand"},
+		{"f()\n    a, b = rand(), rand()\n    a - b", "2", "both have the path f/a/rand"},
+		{"g(x) = x + normal()\nf()\n    y = [d: g(1),\n        g(2)]\n    y", "4", "the same random numbers as line 3, since both have the path f/y/g/normal"},
+		{"g(x[...]) = x + normal()\nf(x[b]) = g(g(x))", "2", "another call on this line, since both have the path f/g/normal"},
+		{"c = rand()\nf() = c", "1", "a constant cannot be random"},
+		{"f(seed : int) = seed * rand()", "1", "it takes a seed besides its parameters"},
+	} {
+		if errs := check(c.src).Errors; len(errs) == 0 || !strings.Contains(errs[0].Error(), c.want) || !strings.Contains(errs[0].Error(), "a.tensy:"+c.line+":") {
+			t.Errorf("%s\n  gives %v\n  instead of %q on line %s", c.src, errs, c.want, c.line)
+		}
+	}
+	r := check("noisy(x[...]) = x + normal()\nshared(x[b])\n    u = rand()\n    x * u\nfit(w[d], steps : int) = fold s < steps with w = w: noisy(w)\nmain() = for i < 3: randint(6)\nplain(x[b]) = x + rand(1)\ngiven(seed : int) = rand(seed)")
+	for _, e := range r.Errors {
+		t.Error(e)
+	}
+	for _, f := range r.files {
+		for i, want := range []string{"noisy(x[...], seed : random) → [...]float", "shared(x[b], seed : random) → [b]float", "fit(w[d], steps : int, seed : random) → [d]float", "main(seed : random) → [i]int where out.i = 3", "plain(x[b]) → [b]float", "given(seed : int) → float"} {
+			if f.Path == "a.tensy" && r.Called(f.Funcs[i]) != want {
+				t.Errorf("a host sees %s, not %s", r.Called(f.Funcs[i]), want)
+			}
+		}
+	}
+}
+
 func TestAccepts(t *testing.T) {
 	for _, src := range []string{
 		"f(x : [b]Lev, y : [b]Lev) = x.data + y.data",

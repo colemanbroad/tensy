@@ -29,6 +29,7 @@ func TestRun(t *testing.T) {
 		"cube.tensy":  "main(x[a b c]) = 2 * x\n",
 		"none.tensy":  "f(x) = x\n",
 		"long.tensy":  "main() = for i < 12: i\n",
+		"dice.tensy":  "main(n : int) = for k < n: randint(1)\n",
 		"loop.tensy":  "steps(x)\n    fold s < 3 with a = x:\n        half = a / 2\n        half\n\nmain()\n    y = steps(1.0)\n    y\n",
 		"half.plan":   "net: storage bf16; compute bf16; accumulate f32\n",
 		"typo.plan":   "g/loss: log\nnett: bf16\n",
@@ -99,6 +100,9 @@ func TestRun(t *testing.T) {
 		{"other.tensy q.a=5 r.b=3", "2\n"},
 		{"other.tensy q.a=5", "main needs a value for r.b"},
 		{"long.tensy", "0  1  2  3  4  …  7  8  9  10  11\n"},
+		{"dice.tensy n=3 seed=0", "0  0  0\n"},
+		{"dice.tensy n=3", "main draws random numbers, so it needs a seed, such as seed=0\n"},
+		{"dice.tensy n=3 seed=0.5", "seed needs whole numbers"},
 		{"none.tensy", "none.tensy: there is no function 'main'\n"},
 	} {
 		cmd := exec.Command(tool, append([]string{"run"}, strings.Fields(c.args)...)...)

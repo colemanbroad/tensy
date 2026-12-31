@@ -128,6 +128,11 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		default:
 			code += f.legend(code, source, s.Def.File) + here + f.legend(here, source, at.File, s.Def.File)
 		}
+		if over, ok := f.report.Draws[at]; ok {
+			if note = "One number for each call."; len(over) > 0 {
+				note = "A new number for each `" + strings.Join(over, "`, `") + "` in each call."
+			}
+		}
 	case "type":
 		code = "type " + s.Name
 		for _, file := range f.files {

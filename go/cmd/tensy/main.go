@@ -39,6 +39,7 @@ const usage = `tensy runs named-index tensor programs with XLA
 
 PLAN is a .plan file, which says what to log, how to run and how to round.
 DATA is numbers such as 0.1 or [[1, 2], [3, 4]], or a .csv, .npy or .npz file.
+A program with random numbers needs a seed, such as seed=0.
 
 Options for compiling:
   --grad P             also return the gradient of F for its parameter P
@@ -369,7 +370,7 @@ func main() {
 		_, own, report := checked(args)
 		for _, f := range own {
 			for _, fn := range f.Funcs {
-				fmt.Println(report.Shown[report.Homes.Key(fn.Name)])
+				fmt.Println(report.Called(fn))
 			}
 		}
 	case "fmt":

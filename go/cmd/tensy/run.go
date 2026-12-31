@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -85,6 +86,12 @@ func run(args []string) {
 				o.Shapes[path] = a.Dims
 			}
 		}
+	}
+	if report.Seeded[report.Homes.Key(main.Name)] {
+		if _, ok := in["seed"]; !ok {
+			fatal(errors.New("main draws random numbers, so it needs a seed, such as seed=0"))
+		}
+		named = slices.DeleteFunc(named, func(n string) bool { return n == "seed" })
 	}
 	if len(named) > 0 {
 		fatal(fmt.Errorf("main has no input %s", named[0]))

@@ -18,12 +18,12 @@ ROOT = Path(__file__).parent.parent
 RUNS = {
     "spiral": "examples/spiral.tensy",
     "loss": "--probe 'g/loss[step=::10]' examples/spiral.tensy",
-    "flow": "examples/flow.tensy",
+    "flow": "examples/flow.tensy seed=0",
     "motion": "examples/motion.tensy",
     "beam": "examples/elasticity.tensy",
     "mandel": "examples/mandel.tensy",
     "attention": "examples/attention.tensy",
-    "stardist": "examples/stardist.tensy",
+    "stardist": "examples/stardist.tensy seed=0",
     "cover": "examples/cover.tensy examples/cover.plan",
     "sweep": "examples/sweep.tensy examples/sweep.plan",
 }

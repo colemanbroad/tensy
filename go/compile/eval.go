@@ -27,6 +27,7 @@ type scope struct {
 	calls   []syntax.Name // the functions among them, each where it was called
 	trail   *trail
 	mode    plan.Mode
+	within  []under // from the outside in
 }
 
 // coord is an index bound by `for` or a loop.
@@ -156,11 +157,15 @@ func (s *scope) value(e syntax.Expr) *Val {
 	case *syntax.Unary:
 		return s.unary(e.Pos, e.Op, s.eval(e.X))
 	case *syntax.Binary:
-		return s.binary(e.Pos, e.Op, s.eval(e.L), s.eval(e.R))
+		l, r := s.eval(e.L), s.eval(e.R)
+		s.beside([]syntax.Expr{e.L, e.R}, []*Val{l, r})
+		return s.binary(e.Pos, e.Op, l, r)
 	case *syntax.Contract:
 		return s.product(e)
 	case *syntax.If:
-		return s.choose(e.Pos, s.eval(e.Cond), s.eval(e.Then), s.eval(e.Else))
+		c, a, b := s.eval(e.Cond), s.eval(e.Then), s.eval(e.Else)
+		s.beside([]syntax.Expr{e.Cond, e.Then, e.Else}, []*Val{c, a, b})
+		return s.choose(e.Pos, c, a, b)
 	case *syntax.Tuple:
 		out := &Val{}
 		for _, x := range e.Items {
@@ -746,7 +751,7 @@ func (s *scope) size(at syntax.Pos, word, index string, given syntax.Expr, body 
 // read is how long an index is in the arrays that a body reads along it, or -1. If several do, it prefers a length.
 func (s *scope) read(index string, prefer int64, body *syntax.Block) int64 {
 	quiet := *s.Compiler
-	quiet.report, quiet.probes = nil, nil
+	quiet.report, quiet.probes, quiet.drawn = nil, nil, nil
 	in := s.child()
 	in.Compiler, in.trail = &quiet, nil
 	delete(in.coords, index)
@@ -796,6 +801,7 @@ func (s *scope) each(e *syntax.For) *Val {
 		s.binders++
 		axis := fmt.Sprintf("%s#%d", n, s.binders)
 		in.coords[n] = &coord{axis: axis, n: dims[i]}
+		in.within = append(slices.Clone(in.within), under{name: n, level: len(s.calls), axis: axis, n: dims[i]})
 		delete(in.vars, n)
 		back[axis] = n
 	}

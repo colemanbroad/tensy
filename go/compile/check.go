@@ -22,7 +22,22 @@ type Report struct {
 	Uses   map[string]map[string][]Use // of each index of a function, by the function's Key
 	Places map[string]Place            // where each path leads, from every function
 	Spare  map[syntax.Pos]bool         // for the limit of each loop, whether its length is clear without it
+	Draws  map[syntax.Pos][]string     // of each random number without a seed, the coordinates that have their own
+	Seeded map[string]bool             // whether a function draws random numbers, by its Key
 	files  []*syntax.File
+}
+
+// Called is the signature that a host sees, with the seed of the random numbers.
+func (r *Report) Called(f *syntax.Func) string {
+	shown := r.Shown[r.Homes.Key(f.Name)]
+	params, result, ok := strings.Cut(shown, ") → ")
+	if !ok || !r.Seeded[r.Homes.Key(f.Name)] {
+		return shown
+	}
+	if len(f.Params) > 0 {
+		params += ", "
+	}
+	return params + "seed : random) → " + result
 }
 
 // Place is what a path such as gpt2/x leads to.
@@ -37,7 +52,7 @@ type Place struct {
 }
 
 func newReport(files []*syntax.File) *Report {
-	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files), Places: map[string]Place{}, Spare: map[syntax.Pos]bool{}, files: files}
+	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files), Places: map[string]Place{}, Spare: map[syntax.Pos]bool{}, Draws: map[syntax.Pos][]string{}, Seeded: map[string]bool{}, files: files}
 }
 
 // Inferred holds the indices of a call that leaves them out.
@@ -182,6 +197,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 		if t.tracer != nil {
 			clear(t.how)
 		}
+		r.Seeded[r.Homes.Key(f.Name)] = c.draws(f)
 		v, err := c.attempt(f)
 		if !t.changed {
 			if err == nil {
@@ -519,6 +535,9 @@ func (t *sampler) integer(name string) int64 {
 }
 
 func (t *sampler) find(n int64) int64 {
+	if t == nil {
+		return n
+	}
 	for t.same[n] != 0 {
 		n = t.same[n]
 	}

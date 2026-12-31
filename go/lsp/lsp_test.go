@@ -323,10 +323,20 @@ func TestLibrary(t *testing.T) {
 		t.Error(got)
 	}
 	for _, x := range [][3]string{{"hover", "soft‸max{", "softmax(x[(i) ...])"}, {"definition", "soft‸max{", "null"}, {"rename", "soft‸max{", "the standard library needs the name 'softmax'"},
-		{"rename", "ha‸sh(", "'hash' is part of the language"}, {"hover", "ha‸sh(", "hash(seed : int, part : int) → int"},
+		{"rename", "ha‸sh(", "'hash' is part of the language"}, {"rename", "= ra‸nd(", "'rand' is part of the language"}, {"hover", "ha‸sh(", "hash(seed : int, part : int) → int"},
 		{"rename", "f(x[‸i", "newText"}, {"rename", "g(x[‸i", "List the indices of its calls, as in f{letter}(x)"}} {
 		if got := c.ask(x[0], "a.tensy", text, x[1], object{"newName": "letter"}); !strings.Contains(got, x[2]) {
 			t.Errorf("%s at %s gave %s", x[0], x[1], got)
+		}
+	}
+	// Hovering tells which indices have random numbers of their own.
+	text = "noisy(x[...]) = x + normal()\n\nf(x[b])\n    high = for k < 3: rand()\n    (sum{k} high) * noisy(x)\n\ng() = rand()\n\nh() = rand(1)\n"
+	if got := c.open("a.tensy", text); got != "[]" {
+		t.Error(got)
+	}
+	for mark, want := range map[string]string{"k < 3: ra‸nd": "A new number for each `k` in each call.", "+ nor‸mal": "A new number for each `...` in each call.", "g() = ra‸nd": "One number for each call.", "h() = ra‸nd": "rand(seed : int) → float"} {
+		if got := c.ask("hover", "a.tensy", text, mark); !strings.Contains(got, want) || strings.HasPrefix(mark, "h()") && strings.Contains(got, "number for each") {
+			t.Errorf("hover at %s gave %s", mark, got)
 		}
 	}
 	// A file's own function comes first, but only there.
