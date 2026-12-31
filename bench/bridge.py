@@ -67,8 +67,8 @@ def check(name, limit, got, want):
     print(f"{name:34} largest relative difference {far:.1e}")
     assert far < limit, f"{name} differs from JAX"
 
-## Attention in 16 bits on a batch divided between all devices. Without cuDNN, plain functions take its place.
-def fused():
+## Without cuDNN, let plain functions take the place of its attention.
+def stand_in():
     def plain(scale, q, k, v, *extra):
         found = tensy.extras(extra)
         z = scale * jnp.einsum("bnth,bnsh->bnts", q, k, preferred_element_type="f") + found.get("bias", 0)
@@ -78,13 +78,17 @@ def fused():
         *extra, stat, out, d = extra
         inputs = (q, k, v, *extra[-1:]) if trained else (q, k, v)
         return jax.vjp(lambda *x: plain(scale, *x[:3], *(extra[:-1] if trained else extra), *x[3:])[0], *inputs)[1](d)
+    if not tensy.fuses():
+        tensy.fuses, tensy.attention, tensy.attention_back = lambda: True, plain, plain_back
+
+## Attention in 16 bits on a batch divided between all devices.
+def fused():
+    stand_in()
     ## What the program computes. Hidden pairs of the second one lie in the future.
     def heads(q, k, v, z=0, hidden=False):
         scores = jnp.einsum("bthc,bshc->bhts", q, k) / 4 + z
         return jnp.einsum("bhts,bshc->bthc", jax.nn.softmax(jnp.where(hidden, -jnp.inf, scores)), v)
     past = lambda q, k, v, z: heads(q, k, v, z, jnp.arange(q.shape[1])[:, None] < jnp.arange(k.shape[1]))
-    if not tensy.fuses():
-        tensy.fuses, tensy.attention, tensy.attention_back = lambda: True, plain, plain_back
     devices = jax.devices()
     spread = NamedSharding(jax.make_mesh((len(devices),), ("device",)), PartitionSpec("device"))
     with tempfile.TemporaryDirectory() as folder:

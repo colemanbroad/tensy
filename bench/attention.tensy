@@ -1,0 +1,126 @@
+# Attention for `python -m bench.attention`, which checks and times it on a GPU.
+# The first ones read a text. The others read a volume, where a token needs only
+# those near it: `masked`, `near` and `loose` differ in how much they compute.
+index
+    b        : Batch
+    h        : Head
+    g        : Head      # queries of one head that share its keys
+    c        : Channel
+    t s      : Position  # token of a text
+    z y x    : Position  # token of a volume
+    kz ky kx : Position  # token that another one reads
+    gz gy gx : Position  # block of tokens
+    pz py px : Offset    # token of a block
+    wz wy wx : Offset    # token of a block with its margin
+    j                    # query, key and value
+
+# ---- texts ----
+
+open(q[b t h c], k[b s h c], v[b s h c]) → [b t h c]
+    softmax{s}(q *c k / 8) *s v
+
+causal(q[b t h c], k[b s h c], v[b s h c]) → [b t h c]
+    softmax{s}(for b h t s: q *c k / 8 if s ≤ t else -inf) *s v
+
+# Adds a trained number to each score.
+biased(q[b t h c], k[b s h c], v[b s h c], z[h t s]) → [b t h c]
+    softmax{s}(for b h t s: q *c k / 8 + z if s ≤ t else -inf) *s v
+
+# Texts of different lengths, so each has its own mask.
+padded(q[b t h c], k[b s h c], v[b s h c], long[b]int) → [b t h c]
+    softmax{s}(for b h t s: q *c k / 8 if s < long else -inf) *s v
+
+grouped(q[b t h g c], k[b s h c], v[b s h c]) → [b t h g c]
+    softmax{s}(for b h g t s: q *c k / 8 if s ≤ t else -inf) *s v
+
+# ---- volumes ----
+
+# Whether two tokens are at most `reach` apart on each axis.
+close(z : int, y : int, x : int, kz : int, ky : int, kx : int, reach : int)
+    b1 = abs(z - kz) ≤ reach
+    b2 = abs(y - ky) ≤ reach
+    b3 = abs(x - kx) ≤ reach
+    b1 and b2 and b3
+
+# Every token reads all.
+dense(qkv[j b z y x h c]) → [b z y x h c]
+    k = qkv[j=1]{z y x → kz ky kx}
+    v = qkv[j=2]{z y x → kz ky kx}
+    softmax{(kz ky kx)}(qkv[j=0] *c k / 8) *{kz ky kx} v
+
+# Compares each token with all, and reads those at most `reach` away.
+masked(qkv[j b z y x h c], reach : int) → [b z y x h c]
+    k = qkv[j=1]{z y x → kz ky kx}
+    v = qkv[j=2]{z y x → kz ky kx}
+    s = for b h z y x kz ky kx:
+        near = close(z, y, x, kz, ky, kx, reach)
+        qkv[j=0] *c k / 8 if near else -inf
+    softmax{(kz ky kx)}(s) *{kz ky kx} v
+
+# Blocks of a volume with a margin on each side. Outside they repeat its border.
+cut(a[b z y x h c], size : int, margin : int) → [b gz gy gx wz wy wx h c]
+    n = size + 2 * margin
+    for gz < a.z // size, gy < a.y // size, gx < a.x // size, wz < n, wy < n, wx < n:
+        oz = clamp(gz * size + wz - margin, 0, a.z - 1)
+        oy = clamp(gy * size + wy - margin, 0, a.y - 1)
+        ox = clamp(gx * size + wx - margin, 0, a.x - 1)
+        a[z=oz y=oy x=ox]
+
+# Each block reads itself.
+blocks(qkv[j b z y x h c], size : int) → [b z y x h c]
+    q = cut(qkv[j=0], size, 0){wz wy wx → pz py px}
+    k = cut(qkv[j=1], size, 0)
+    v = cut(qkv[j=2], size, 0)
+    y = softmax{(wz wy wx)}(q *c k / 8) *{wz wy wx} v
+    y{(gz pz) (gy py) (gx px) → z y x}
+
+# Each block reads itself and a margin, so tokens read at least `reach` far.
+loose(qkv[j b z y x h c], size : int, reach : int) → [b z y x h c]
+    q = cut(qkv[j=0], size, 0){wz wy wx → pz py px}
+    k = cut(qkv[j=1], size, reach)
+    v = cut(qkv[j=2], size, reach)
+    y = softmax{(wz wy wx)}(q *c k / 8) *{wz wy wx} v
+    y{(gz pz) (gy py) (gx px) → z y x}
+
+# The same as `masked`, but compares tokens only within a block and its margin.
+near(qkv[j b z y x h c], size : int, reach : int) → [b z y x h c]
+    q = cut(qkv[j=0], size, 0){wz wy wx → pz py px}
+    k = cut(qkv[j=1], size, reach)
+    v = cut(qkv[j=2], size, reach)
+    s = for b h gz gy gx pz py px wz wy wx:
+        oz = gz * size + wz - reach
+        oy = gy * size + wy - reach
+        ox = gx * size + wx - reach
+        b1 = close(pz + reach, py + reach, px + reach, wz, wy, wx, reach)
+        b2 = 0 ≤ oz and oz < qkv.z
+        b3 = 0 ≤ oy and oy < qkv.y
+        b4 = 0 ≤ ox and ox < qkv.x
+        q *c k / 8 if b1 and b2 and b3 and b4 else -inf
+    y = softmax{(wz wy wx)}(s) *{wz wy wx} v
+    y{(gz pz) (gy py) (gx px) → z y x}
+
+# Moves a volume by `far` tokens along each axis, in a circle.
+roll(a[z y x ...], far : int) → [z y x ...]
+    for z < a.z, y < a.y, x < a.x:
+        a[z=(z + far) % a.z y=(y + far) % a.y x=(x + far) % a.x]
+
+# Blocks between those of `blocks`, as in Swin. Hides pairs from opposite borders.
+shifted(qkv[j b z y x h c], size : int) → [b z y x h c]
+    far   = size // 2
+    moved = roll(qkv, far)
+    q     = cut(moved[j=0], size, 0){wz wy wx → pz py px}
+    k     = cut(moved[j=1], size, 0)
+    v     = cut(moved[j=2], size, 0)
+    s     = for b h gz gy gx pz py px wz wy wx:
+        b1 = same(gz, pz, wz, size, far, qkv.z)
+        b2 = same(gy, py, wy, size, far, qkv.y)
+        b3 = same(gx, px, wx, size, far, qkv.x)
+        q *c k / 8 if b1 and b2 and b3 else -inf
+    y = softmax{(wz wy wx)}(s) *{wz wy wx} v
+    roll(y{(gz pz) (gy py) (gx px) → z y x}, -far)
+
+# Whether two tokens of a moved block lie on the same side of the border.
+same(g : int, p : int, w : int, size : int, far : int, n : int)
+    a = g * size + p + far < n
+    b = g * size + w + far < n
+    a == b

@@ -506,6 +506,18 @@ func TestRequiredFusion(t *testing.T) {
 	}
 }
 
+// GPUs share out the first axis of fused attention, so it holds the examples and not the blocks that a gather cuts.
+func TestExamplesApart(t *testing.T) {
+	files := load(t, "", "f(q[b t c], k[b t c])\n    q' = for p < 2, u < 4: q[t=4 * p + u]\n    k' = for p < 2, s < 8: k[t=clamp(4 * p + s - 2, 0, 7)]\n    softmax{s}(3 * (q' *c k')) *s k'\n")
+	m, err := compile.Compile(files, "f", compile.Options{Dims: map[string]int64{"b": 6, "t": 8, "c": 8}, Plan: planned(t, "f: bf16; accumulate f32; fused"), CuDNN: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m.MLIR, "@tensy.attention_6x2x4x8x8_") {
+		t.Errorf("the axis with the 6 examples does not come first:\n%s", m.MLIR)
+	}
+}
+
 func planned(t *testing.T, text string) plan.Plan {
 	p, errs := plan.Parse("a.plan", text)
 	if len(errs) > 0 {

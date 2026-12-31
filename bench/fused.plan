@@ -1,0 +1,2 @@
+# Only compile if each function is one call of cuDNN
+*: fused

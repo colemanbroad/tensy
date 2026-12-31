@@ -36,6 +36,7 @@ compare:
 [group('test')]
 bridge: install
     {{python}} bench.bridge
+    {{python}} bench.attention
 
 # Compare functions called through the PyTorch bridge with native PyTorch (no JAX required)
 [group('test')]

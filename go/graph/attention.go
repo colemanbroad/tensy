@@ -30,6 +30,61 @@ func through(x *Node) (*Node, []int) {
 	}
 }
 
+// number gives the value of x if all its entries are the same number, also if that was rounded.
+func number(x *Node) (float64, bool) {
+	for x.Op == "convert" || x.Op == "broadcast" || x.Op == "transpose" {
+		x = x.In[0]
+	}
+	return x.Value()
+}
+
+// picked tells whether axis a of x numbers parts of a longer axis or positions that a gather reads, such as the blocks
+// cut from an image.
+func picked(x *Node, a int) bool {
+	for {
+		from, to := 0, -1 // the axis is axis to of this input
+		switch x.Op {
+		case "gather":
+			batch, k, order := x.Ax[0], x.Ax[1], x.Ax[2:]
+			free := len(x.In[1].Dims) - batch
+			switch {
+			case a < batch:
+				to = order[a]
+			case a < batch+free:
+				return true
+			default:
+				to = order[a-free+k]
+			}
+		case "transpose":
+			to = x.Ax[a]
+		case "reshape":
+			before, have := size(x.Dims[:a]), x.In[0].Dims
+			for to = 0; to < len(have) && (size(have[:to]) < before || have[to] == 1 && x.Dims[a] != 1); to++ {
+			}
+			whole := to < len(have) && size(have[:to]) == before // the axis starts where one of the input does
+			if !whole || have[to] != x.Dims[a] {
+				return !whole || have[to] > x.Dims[a]
+			}
+		case "dot":
+			batchA, batchB, overA, overB := x.dotAxes()
+			freeA := without(seq(0, len(x.In[0].Dims)), slices.Concat(batchA, overA))
+			freeB := without(seq(0, len(x.In[1].Dims)), slices.Concat(batchB, overB))
+			if of := slices.Concat(batchA, freeA); a < len(of) {
+				to = of[a]
+			} else {
+				from, to = 1, freeB[a-len(of)]
+			}
+		default:
+			from = slices.IndexFunc(x.In, func(y *Node) bool { return y.Op != "broadcast" && slices.Equal(y.Dims, x.Dims) })
+			to = a
+		}
+		if from < 0 {
+			return false
+		}
+		x, a = x.In[from], to
+	}
+}
+
 // same tells whether two lists have the same entries in any order.
 func same(a, b []int) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
@@ -75,7 +130,7 @@ func (g *Graph) readings(s scores) (found []scores, why string) {
 		return g.readings(s)
 	case "multiply", "divide":
 		for i := range x.In {
-			c, ok := x.In[1-i].Value()
+			c, ok := number(x.In[1-i])
 			if !ok || x.Op == "divide" && i == 1 {
 				continue
 			}
@@ -244,8 +299,13 @@ func (g *Graph) fit(s scores, v *Node, batch, queries, keys, batchV, overV, free
 		}
 		return out
 	}
-	first := min(b, 1) // GPUs share out the first batch axis, so it stays apart
-	four := func(batch, row, col []int) [][]int { return [][]int{batch[:first], batch[first:], row, col} }
+	// GPUs share out the examples, so their axis stays apart. It is the first one that holds more than positions to read.
+	lead := slices.IndexFunc(batchQ, func(a int) bool { return !picked(q, a) })
+	turn := slices.Concat(seq(max(lead, 0), min(b, 1)), without(seq(0, b), []int{max(lead, 0)}))
+	four := func(batch, row, col []int) [][]int {
+		batch = permute(batch, turn)
+		return [][]int{batch[:min(b, 1)], batch[min(b, 1):], row, col}
+	}
 	forQ, forK := four(batchQ, freeQ, overQ), four(batchK, freeK, overK)
 	forV := four(in(seq(0, b), batch, batchV), in(ofK, keys, overV), freeV)
 	forZ := four(in(seq(0, b), batch, batch), in(ofQ, queries, queries), in(ofK, keys, keys))
@@ -273,9 +333,9 @@ func (g *Graph) fit(s scores, v *Node, batch, queries, keys, batchV, overV, free
 			n.In = append(n.In, g.Convert(g.pack(s.bias, forZ, true), "bf16"))
 		}
 		n.Dims = n.In[0].Dims
-		out := g.Reshape(g.part(g.intern(n), 0), slices.Concat(permute(q.Dims, batchQ), permute(q.Dims, freeQ), permute(v.Dims, freeV)))
+		out := g.Reshape(g.part(g.intern(n), 0), slices.Concat(permute(permute(q.Dims, batchQ), turn), permute(q.Dims, freeQ), permute(v.Dims, freeV)))
 		// Axis i of the result is one of x: the batch, the queries and what v has alone.
-		order := slices.Concat(at(batch), make([]int, len(queries)), seq(b+len(freeQ), len(freeV)))
+		order := slices.Concat(permute(inverse(turn), at(batch)), make([]int, len(queries)), seq(b+len(freeQ), len(freeV)))
 		for i, a := range at(queries) {
 			order[b+i] = b + slices.Index(ofQ, a)
 		}

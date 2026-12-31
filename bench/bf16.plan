@@ -1,0 +1,2 @@
+# Numbers of 16 bits, with sums in 32
+*: storage bf16; compute bf16; accumulate f32
