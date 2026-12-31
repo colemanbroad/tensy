@@ -121,6 +121,15 @@ func seq(from, n int) []int {
 	return out
 }
 
+// within gives new nodes a path, if there is one, until the function it returns is called.
+func (g *Graph) within(loc string) func() {
+	before := g.Loc
+	if loc != "" {
+		g.Loc = loc
+	}
+	return func() { g.Loc = before }
+}
+
 func gradLoc(loc string) string {
 	if loc == "" || strings.HasPrefix(loc, "grad/") {
 		return loc
@@ -130,11 +139,7 @@ func gradLoc(loc string) string {
 
 func (t *tape) rule(n, d *Node) {
 	g := t.g
-	prevLoc := g.Loc
-	if loc := gradLoc(n.Loc); loc != "" {
-		g.Loc = loc
-	}
-	defer func() { g.Loc = prevLoc }()
+	defer g.within(gradLoc(n.Loc))()
 	in := func(i int) *Node { return n.In[i] }
 	mul := func(a, b *Node) *Node { return g.Bin("multiply", a, b) }
 	div := func(a, b *Node) *Node { return g.Bin("divide", a, b) }
@@ -604,12 +609,9 @@ func (t *tape) while(w *Node, d []*Node) {
 	if len(init) == 0 {
 		return
 	}
-	prevLoc := g.Loc
-	if loc := gradLoc(w.Loc); loc != "" {
-		g.Loc = loc
-	}
+	done := g.within(gradLoc(w.Loc))
 	out := g.loop(loop, init)
-	g.Loc = prevLoc
+	done()
 	at = 0
 	for i, x := range w.In[:n] {
 		if carry[i] != nil {
@@ -659,11 +661,7 @@ func (c *copier) copy(n *Node) *Node {
 		return n
 	}
 	var m *Node
-	prevLoc := c.g.Loc
-	if loc := gradLoc(n.Loc); loc != "" {
-		c.g.Loc = loc
-	}
-	defer func() { c.g.Loc = prevLoc }()
+	defer c.g.within(gradLoc(n.Loc))()
 	if n.Blk == b && !c.cheap(n) {
 		m = c.g.At(c.g.save(c.w, n), 0, c.memo[b.Count])
 	} else {
@@ -759,11 +757,7 @@ func (g *Graph) save(w, n *Node) *Node {
 	b := w.Body
 	i, ok := b.saved[n]
 	if !ok {
-		prevLoc := g.Loc
-		if n.Loc != "" {
-			g.Loc = n.Loc
-		}
-		defer func() { g.Loc = prevLoc }()
+		defer g.within(n.Loc)()
 		i = len(w.In)
 		dims := append([]int64{b.N}, n.Dims...)
 		w.In = append(w.In, g.Fill(0, dims, n.DT))

@@ -538,6 +538,11 @@ func TestFusedAttention(t *testing.T) {
 			if n := strings.Count(p.MLIR, "func.call @tensy.attention"); n != c.calls {
 				t.Errorf("%s: %d calls for the gradient of %s, want %d", c.name, n, arg, c.calls)
 			}
+			for _, call := range regexp.MustCompile(`func\.call @tensy\.attention.*loc\((#loc\d+)\)`).FindAllStringSubmatch(p.MLIR, -1) {
+				if path := regexp.MustCompile(call[1] + ` = loc\("(.*)"\)`).FindStringSubmatch(p.MLIR); !strings.Contains(path[1]+"/", "/y/") {
+					t.Errorf("%s: a call for the gradient of %s has the path %s", c.name, arg, path[1])
+				}
+			}
 			got := run(t, p, in)
 			for i := range want {
 				off, size := 0.0, 0.0

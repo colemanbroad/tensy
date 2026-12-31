@@ -122,11 +122,8 @@ def operations(module):
     return {o.name: o for o in ops.values()}
 
 ## The bytes of working memory that each operation holds, where each byte counts for the largest value ever stored there.
-def workspace(compiled, ops):
-    held, by_id = collections.Counter(), {o.id: o for o in ops.values()}
-    stats = compiled.memory_analysis()
-    plan = fields(getattr(stats, "serialized_buffer_assignment_proto", None) or b"")
-    buffers = {}
+def workspace(plan, ops):
+    held, by_id, buffers = collections.Counter(), {o.id: o for o in ops.values()}, {}
     for b in map(fields, plan[1]):
         o = buffers[first(b, 1, 0)] = by_id.get(first(fields(first(b, 3)), 4, 0))
         if o:
@@ -144,7 +141,17 @@ def workspace(compiled, ops):
                 heapq.heappop(live)
             if live:
                 held[buffers.get(live[0][2])] += end - start
-    return held, stats
+    return held
+
+## Where XLA puts the values of a program in memory, from a trace. JAX itself only tells that on a CPU.
+def layout(data, ops):
+    plane = next(p for p in map(fields, fields(data)[1]) if first(p, 2) == b"/host:metadata")
+    for stat in (fields(s) for entry in plane[4] for s in fields(first(fields(entry), 2))[5]):
+        program = fields(first(stat, 6))
+        made = (fields(i) for body in fields(first(program, 1))[3] for i in fields(body)[2])
+        if {(first(i, 1).decode(), first(i, 35, 0)) for i in made} == {(o.name, o.id) for o in ops.values()}:
+            return fields(first(program, 3))
+    assert False, "the profiler did not say where this program puts its values in memory"
 
 # ---- measuring ----
 
@@ -163,7 +170,7 @@ def shares(events):
             del running[name]
     return took
 
-## The part of the time that each operation takes while a function runs, as a mean over devices.
+## The part of the time that each operation takes while a function runs, as a mean over devices, and what each holds in memory.
 def trace(run, ops, program):
     warnings.filterwarnings("ignore", "builtin type event_stats", DeprecationWarning)
     options = jax.profiler.ProfileOptions()
@@ -171,7 +178,8 @@ def trace(run, ops, program):
     with tempfile.TemporaryDirectory() as folder:
         with jax.profiler.trace(folder, profiler_options=options):
             total = 1e6 * run()
-        planes = list(jax.profiler.ProfileData.from_file(str(next(Path(folder).rglob("*.xplane.pb")))).planes)
+        data = next(Path(folder).rglob("*.xplane.pb")).read_bytes()
+    planes = list(jax.profiler.ProfileData.from_serialized_xspace(data).planes)
     devices = collections.defaultdict(list)
     on_device = [p for p in planes if p.name.startswith("/device:")]
     for plane in on_device or planes:
@@ -185,7 +193,7 @@ def trace(run, ops, program):
     for events in devices.values():
         for name, ns in shares(events).items():
             took[name] += ns / len(devices)
-    return {name: ns / max(total, sum(took.values())) for name, ns in took.items()}
+    return {name: ns / max(total, sum(took.values())) for name, ns in took.items()}, workspace(layout(data, ops), ops)
 
 ## Run a function some times. Returns the milliseconds in all, without those for copies of arguments that it gives away.
 def repeat(compiled, args, times):
@@ -208,8 +216,7 @@ def profile(f, *args):
     module = compiled.runtime_executable().hlo_modules()[0]
     ops = operations(module)
     ms = repeat(compiled, args, times) / times
-    took = trace(lambda: repeat(compiled, args, times), ops, module.name)
-    return Profile(ops, ms, took, *workspace(compiled, ops))
+    return Profile(ops, ms, *trace(lambda: repeat(compiled, args, times), ops, module.name), compiled.memory_analysis())
 
 # ---- showing ----
 

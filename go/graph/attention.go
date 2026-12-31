@@ -398,9 +398,7 @@ func (g *Graph) fuse(x *Node) *Node {
 	if build == nil {
 		return nil
 	}
-	prev := g.Loc
-	defer func() { g.Loc = prev }()
-	g.Loc = x.Loc
+	defer g.within(x.Loc)()
 	return build()
 }
 
@@ -478,6 +476,7 @@ func (g *Graph) plainBack(n *Node, in []*Node) []*Node {
 // attention gives gradients back through an attention, and through its gradient.
 func (t *tape) attention(n *Node, d []*Node) {
 	g := t.g
+	defer g.within(gradLoc(n.Loc))()
 	if n.Op == "attention" {
 		if d[0] == nil {
 			return
