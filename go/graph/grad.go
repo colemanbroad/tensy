@@ -295,7 +295,18 @@ func (t *tape) rule(n, d *Node) {
 				idx[i] = g.Bin("minimum", g.Bin("maximum", idx[i], lim(0)), lim(last))
 			}
 		}
-		t.give(in(0), g.Transpose(g.Scatter("add", g.Fill(0, x.Dims, x.DT), idx, d, batch), inverse(order)))
+		dt := x.DT
+		if dt == "bf16" {
+			dt = "f32" // as for a broadcast, since many places can read one entry
+		}
+		var sum *Node
+		if d = g.Convert(d, dt); batch == 0 {
+			sum = g.addUp(d, idx, x.Dims)
+		}
+		if sum == nil {
+			sum = g.Scatter("add", g.Fill(0, x.Dims, dt), idx, d, batch)
+		}
+		t.give(in(0), g.Transpose(g.Convert(sum, x.DT), inverse(order)))
 	case "scatter":
 		t.scatter(n, d)
 	case "at":

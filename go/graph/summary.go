@@ -116,7 +116,7 @@ func (g *Graph) Summarize(outs []*Node, infos []LoopInfo) Summary {
 			s.Ops[op]++
 		}
 		switch n.Op {
-		case "arg", "const", "param", "get", "id", "stop", "iota":
+		case "arg", "const", "param", "get", "id", "stop", "iota", "table":
 		default:
 			if n.Op == "broadcast" && len(n.In) > 0 && n.In[0].Op == "const" {
 				break

@@ -1095,7 +1095,7 @@ func (g *Graph) Residuals(cut int, origArgs, fwdOuts, seeds, bwdOuts []*Node) (u
 			return
 		case isForward(n):
 			switch {
-			case n.Op == "const" || n.Op == "iota":
+			case n.Op == "const" || n.Op == "iota" || n.Op == "table":
 				return
 			case n.Op == "id" || n.Op == "stop":
 				visit(n.In[0])

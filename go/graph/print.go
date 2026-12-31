@@ -179,7 +179,7 @@ func (p *printer) capture(n *Node, b *Block) {
 	}
 }
 
-var simple = map[string]bool{"const": true, "iota": true, "broadcast": true, "add": true, "subtract": true, "multiply": true, "minimum": true,
+var simple = map[string]bool{"const": true, "iota": true, "table": true, "broadcast": true, "add": true, "subtract": true, "multiply": true, "minimum": true,
 	"maximum": true, "compare": true, "and": true, "or": true, "not": true, "reshape": true, "transpose": true}
 
 // cheap values are repeats of a smaller value and integer arithmetic on
@@ -403,6 +403,8 @@ func (p *printer) write(n *Node) {
 		put("stablehlo.constant dense<%s> : %s", text, n.typ())
 	case "iota":
 		put("stablehlo.iota dim = 0 : %s", n.typ())
+	case "table":
+		put("stablehlo.constant dense<[%s]> : %s", list(n.N), n.typ())
 	case "convert", "reshape", "bitcast_convert":
 		put("stablehlo.%s %s : (%s) -> %s", n.Op, in(0), n.In[0].typ(), n.typ())
 	case "erf":

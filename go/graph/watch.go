@@ -325,6 +325,8 @@ func (w *watcher) span(n *Node) (lo, hi float64) {
 		lo, hi = float64(n.I), float64(n.I)
 	case n.Op == "iota":
 		lo, hi = 0, float64(n.Dims[0]-1)
+	case n.Op == "table":
+		lo, hi = float64(slices.Min(n.N)), float64(slices.Max(n.N))
 	case n.Op == "param" && n.Blk.Count == n:
 		lo, hi = 0, float64(n.Blk.N-1)
 	case n.Op == "convert" && !Float(n.In[0].DT), moves[n.Op], n.Op == "slice", n.Op == "gather", n.Op == "at":

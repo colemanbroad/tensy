@@ -30,17 +30,17 @@ func TestWindows(t *testing.T) {
 		{body: "max{k l} for b < x.b, l < 3: (for p < x.p, k < 3: x[p=T] if 0 ≤ T < x.p else -inf)[b=b + l - 1] if 0 ≤ b + l - 1 < x.b else -inf"},
 	} {
 		for _, at := range []string{"p + k - 1", "p + 2 * k - 3", "p - k + 1", "x.p - p + k - 2"} {
-			program := func(at string) *Program {
+			program := func(at, grad string) *Program {
 				src := "f(x[p b], w[p b], z : [k]int)\n    y = " + strings.ReplaceAll(c.body, "T", "("+at+")") + "\n    sum{p b} w * y\n"
-				return compiled(t, load(t, "", src), "f", compile.Options{Float: "f64", Grad: "x", Dims: map[string]int64{"p": 9, "b": 4, "k": 3}})
+				return compiled(t, load(t, "", src), "f", compile.Options{Float: "f64", Grad: grad, Dims: map[string]int64{"p": 9, "b": 4, "k": 3}})
 			}
-			p, hidden := program(at), program(at+" + z")
+			p, hidden := program(at, "x"), program(at+" + z", "x")
 			in := random(p, nil, map[string][]float64{"z": {0, 0, 0}})
 			got, want := run(t, p, in), run(t, hidden, in)
 			if !near(got[0], want[0]) || !near(got[1], want[1]) {
 				t.Errorf("%s with T = %s\n  gives %v\n  want  %v", c.body, at, got, want)
 			}
-			if n := strings.Count(p.MLIR, `stablehlo.gather"`); n > c.gathers || !strings.Contains(p.MLIR, "reduce_window") {
+			if n := strings.Count(program(at, "").MLIR, `stablehlo.gather"`); n > c.gathers || !strings.Contains(p.MLIR, "reduce_window") {
 				t.Errorf("%s with T = %s writes out its windows (%d gathers)\n%s", c.body, at, n, p.MLIR)
 			}
 			if !strings.Contains(hidden.MLIR, `stablehlo.gather"`) {
@@ -135,6 +135,47 @@ func TestProducts(t *testing.T) {
 					t.Errorf("%s with T = %s, %d → %d channels has %d convolutions, not %d", c.body, at, c.c, c.d, n, c.convs)
 				}
 			}
+		}
+	}
+}
+
+// The gradient of a copy reads what each entry went to, along one axis after the other, if the positions are known.
+func TestCopies(t *testing.T) {
+	for _, c := range []struct {
+		body     string // ONE hides a position from the compiler
+		scatters int
+	}{
+		{"for g < 4, w < 6: x[e=ONE * clamp(3 * g + w - 2, 0, x.e - 1)] * (1 + g + 2 * w)", 0},
+		{"for m, w < 6, g < 4: x[e=ONE * clamp(3 * g + w - 2, 0, x.e - 1)] * (1 + g + 2 * w)", 0},
+		{"for g < 6, w < 4, k < 3, l < 2: x[e=ONE * clamp(2 * g + w - 1, 0, 11) m=clamp(k + l - 1, 0, 1)] * (1 + g + 2 * w + 5 * k)", 0},
+		{"for g < 24, k < 4: x[m=ONE * (k // 2) e=g // 2] * (1 + g + 2 * k)", 0},
+		{"for g < 12: x[e=ONE * ((g + 5) % x.e)] * (1 + g)", 0},
+		{"for g < 12: x[e=ONE * ((g - 5) % x.e)] * (1 + g)", 0},
+		{"for g < 12, k < 3: x[e=ONE * ((7 * g) % 12)] * (1 + g + k)", 0},
+		{"for g < 12: x[e=ONE * (g if g % 3 > 0 and not g == 4 else 11 - g)] * (1 + g)", 0},
+		{"for g < 12: x[e=ONE * g m=g % 2] * (1 + g)", 1},            // both positions depend on g
+		{"for g < 12: x[e=ONE * clamp(g - 20, 0, 11)] * (1 + g)", 1}, // all read the same entry
+		{"for g < 2: x[e=ONE * (5 * g + g^2)] * (1 + g)", 1},         // most entries are not read
+		{"for m, q: x[e=ONE * to] * (1 + q)", 1},
+	} {
+		program := func(one string) *Program {
+			src := "f(x[e m], to[q]&e, one : int)\n    r = " + strings.ReplaceAll(c.body, "ONE", one) + "\n    s = r^2\n    total(s)\ntotal(s[(i)]) = sum{i} s\n"
+			return compiled(t, load(t, "", src), "f", compile.Options{Float: "f64", Grad: "x", Dims: map[string]int64{"e": 12, "m": 2, "q": 9}})
+		}
+		known, hidden := program("1"), program("one")
+		in := random(known, map[string]int64{"e": 12, "m": 2}, map[string][]float64{"one": {1}})
+		if n := strings.Count(known.MLIR, `stablehlo.scatter"`); n != c.scatters || strings.Count(hidden.MLIR, `stablehlo.scatter"`) != 1 {
+			t.Errorf("%s has %d scatters, not %d\n%s", c.body, n, c.scatters, known.MLIR)
+		}
+		if got, want := run(t, known, in), run(t, hidden, in); !near(got[0], want[0]) || !near(got[1], want[1]) {
+			t.Errorf("%s\n  gives %v\n  want  %v", c.body, got, want)
+		}
+	}
+	// Sums in 32 bits, though the values have 16.
+	for _, to := range []string{"g // 200", "one * (g // 200)"} {
+		p := compiled(t, load(t, "", "f(x[e], one : int) = sum{g} for g < 800: x[e="+to+"]\n"), "f", compile.Options{Float: "f32", Grad: "x", Dims: map[string]int64{"e": 4}, Plan: planned(t, "*: storage bf16; compute bf16; accumulate f32")})
+		if got := run(t, p, map[string][]float64{"x": {1, 2, 3, 4}, "one": {1}})[1]; !near(got, []float64{200, 200, 200, 200}) {
+			t.Errorf("the gradient of x[e=%s] is %v, want 200", to, got)
 		}
 	}
 }
