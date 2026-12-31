@@ -38,8 +38,10 @@ type Block struct {
 	Results []*Node
 	Remat   bool // the backward pass repeats this body instead of storing its values
 	Back    bool // it has a backward pass
+	Down    bool // the counter stands for steps from the last to the first
 	saved   map[*Node]int
 	kept    []*Node // the next values of the state that Keep adds
+	failed  *Node   // a vector in the state that stops the loop unless it starts with 0
 }
 
 type Graph struct {

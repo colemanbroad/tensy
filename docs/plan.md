@@ -54,6 +54,7 @@ There are two kinds of paths:
 | `plot role=axis ...` | Maps tensor axes to visual roles for rendering | no |
 | `recompute`, `save` | Computes loop steps again in the backward pass, or stores them | no |
 | `fused` | Fails if an attention can't run [as one call on a GPU](#fused-attention-on-a-gpu) | no |
+| `check` | Stops at the first [NaN or overflow](#finding-nan-and-overflow) and names its path | no |
 | `layout i j` | Orders the indices of a result in memory | no |
 | `storage`, `compute`, `accumulate` | [Rounds](#choosing-formats) to a format | yes |
 
@@ -147,6 +148,35 @@ compile-time errors.
 `tensy run` renders plots in the terminal, and `tensy run -o report.html` writes
 a self-contained interactive HTML page with hover readouts, switches for logarithmic
 axes and frame controls. All frames share their limits.
+
+## Finding NaN and overflow
+
+```text
+gpt2: check
+```
+
+This stops the program at the first value at or below `gpt2` that becomes NaN or
+infinite, also in the backward pass, and says where that was:
+
+```text
+the backward pass of loss/gpt2/x/block/mlp is NaN at step 3 of loss/gpt2/x
+```
+
+`*: check` looks at everything, including the inputs. It works with `tensy run` and from
+JAX and PyTorch, inside `jax.jit` as well. A loop stops at the step that went wrong, and no
+results come back. "First" follows the order in which the program computes its values.
+
+Some numbers are bad on purpose, and don't count:
+
+- entries that an `if` leaves out, as `log(x)` in `log(x) if x > 0 else 0`,
+- infinity that comes from an `inf` in the program, as attention uses to hide pairs. NaN
+  counts there too,
+- whole numbers that wrap around inside `hash` and `mix`. Everywhere else, one that needs
+  more than 64 bits stops the program, or more than 32 where JAX takes a result as `int32`.
+
+Only values that leave their path are looked at, so `size = sqrt(x) / n` is one place, not
+two. The check reads each of them once more. On a CPU, small models took 1.6 to 2 times as
+long with it, so leave it out once all is well.
 
 ## Profiling
 

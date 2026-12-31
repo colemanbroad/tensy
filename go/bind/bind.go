@@ -82,7 +82,11 @@ func Generate(m *compile.Module, fn, pkg string) (string, error) {
 	w("// Program is the compiled function. Call Destroy when it is no longer needed.\ntype Program struct{ *pjrt.Program }\n")
 	w("func Compile(client *xla.Client) (Program, error) {\np, err := pjrt.Load(client, &module)\nreturn Program{p}, err\n}\n")
 	w("func (p Program) Call(in In) (out Out, probe Probe, err error) {\nerr = p.Program.Call([]pjrt.Host{%s}, []pjrt.Host{%s})\nreturn\n}\n", in, out)
-	w("var module = compile.Module{Results: %d, Inputs: %#v, Outputs: %#v, MLIR: %q}", m.Results, m.Inputs, m.Outputs, m.MLIR)
+	check := "nil"
+	if m.Check != nil {
+		check = fmt.Sprintf("&%#v", *m.Check)
+	}
+	w("var module = compile.Module{Results: %d, Inputs: %#v, Outputs: %#v, Check: %s, MLIR: %q}", m.Results, m.Inputs, m.Outputs, check, m.MLIR)
 	code, err := format.Source([]byte(b.String()))
 	if err != nil {
 		return "", fmt.Errorf("the generated code does not parse: %w\n%s", err, b.String())

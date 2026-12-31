@@ -424,6 +424,9 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 func (s *scope) body(e *syntax.Call, in *scope) *Val {
 	prevLoc := s.g.Loc
 	s.g.Loc = strings.Join(in.path, "/")
+	if syntax.IsLibrary(in.fn.File) && (in.fn.ID == "hash" || in.fn.ID == "mix") {
+		s.wraps[s.g.Loc] = true
+	}
 	defer func() {
 		s.g.Loc = prevLoc
 		if r := recover(); r != nil {

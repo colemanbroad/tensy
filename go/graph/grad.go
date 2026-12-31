@@ -538,7 +538,7 @@ func (t *tape) while(w *Node, d []*Node) {
 		}
 	}
 	loop := g.open(up, b.N)
-	loop.Remat, b.Back = b.Remat, true
+	loop.Remat, loop.Down, b.Back = b.Remat, !b.Down, true
 	c := &copier{g: g, w: w, to: loop, memo: map[*Node]*Node{}, within: map[*Node]bool{}}
 	c.memo[b.Count] = g.Bin("subtract", g.Int(b.N-1), loop.Count)
 	for i, seed := range parts {
@@ -678,7 +678,7 @@ func (c *copier) copy(n *Node) *Node {
 func (c *copier) body(b *Block) *Block {
 	outside := c.to
 	out := c.g.open(outside, b.N)
-	out.Remat = b.Remat
+	out.Remat, out.Down = b.Remat, b.Down
 	c.to = out
 	defer func() { c.to = outside }()
 	c.memo[b.Count] = out.Count

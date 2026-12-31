@@ -20,6 +20,8 @@ type Compiler struct {
 	files     map[string]*syntax.File
 	constants map[string]*scope
 	plan      *plan.Resolver
+	entry     string // the function being compiled
+	module    *Module
 	host      plan.Mode
 	opts      Options
 	inputs    []Leaf
@@ -30,9 +32,10 @@ type Compiler struct {
 	found     []*found          // for the probes
 	first     map[string]*found // under each name
 	loops     []looped
-	enclosing []string      // active fold/scan loop axes when checking
-	unlogged  *syntax.Error // the first value that cannot be logged as asked
-	sample    *sampler      // set when checking
+	wraps     map[string]bool // paths of calls whose integers lose bits on purpose
+	enclosing []string        // active fold/scan loop axes when checking
+	unlogged  *syntax.Error   // the first value that cannot be logged as asked
+	sample    *sampler        // set when checking
 	report    *Report
 }
 
@@ -72,6 +75,27 @@ type Module struct {
 	Summary  string    // counts of operations, loops and the largest values
 	Backward *Module   // set when Split is true
 	Fused    bool      // the plan wants attention to run as one call of cuDNN
+	Check    *Failures // of what an output behind all others says
+}
+
+// Failures explains a vector that tells which value went wrong first: the place of a message, counted from 1,
+// and the steps that its %d stand for. It starts with 0 if all is well.
+type Failures struct {
+	Leaf
+	Messages []string
+}
+
+// Failure is what such a vector says, or nil if all is well.
+func (c *Failures) Failure(code []float64) error {
+	if code[0] == 0 {
+		return nil
+	}
+	text := c.Messages[int(code[0])-1]
+	var steps []any
+	for _, x := range code[1:][:strings.Count(text, "%d")] {
+		steps = append(steps, int(x))
+	}
+	return fmt.Errorf(text, steps...)
 }
 
 // Inspection records numerical choices for the editor.
@@ -89,7 +113,7 @@ type Binding struct {
 
 func newCompiler(files []*syntax.File) *Compiler {
 	c := &Compiler{g: graph.New(), homes: syntax.FindHomes(files), funcs: map[string]*syntax.Func{}, records: map[string]*syntax.Record{}, files: map[string]*syntax.File{},
-		constants: map[string]*scope{}, lengths: map[string]int64{}, first: map[string]*found{}, plan: plan.Plan(nil).Resolver(), host: plan.Uniform("f32")}
+		constants: map[string]*scope{}, lengths: map[string]int64{}, first: map[string]*found{}, wraps: map[string]bool{}, plan: plan.Plan(nil).Resolver(), host: plan.Uniform("f32")}
 	for _, f := range files {
 		c.files[f.Path] = f
 		for _, fn := range f.Funcs {
@@ -142,6 +166,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 	if err != nil {
 		return nil, err
 	}
+	c.entry = f.ID
 	if opts.Grad != "" {
 		f = differentiated(f, opts.Grad)
 	}
@@ -163,6 +188,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		}
 	}
 	v := c.enter(f)
+	c.g.Loc = c.entry // of what brings the results into their formats
 	if c.unlogged != nil {
 		return nil, c.unlogged
 	}
@@ -172,6 +198,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		}
 	}
 	m = &Module{}
+	c.module = m
 	var outs []*graph.Node
 	output := func(path string, x *Val) {
 		if graph.Float(x.Node.DT) {
@@ -283,14 +310,50 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		loopInfos = append(loopInfos, graph.LoopInfo{Path: l.path, Body: l.body})
 	}
 	m.Summary = c.g.Summarize(outs, loopInfos).Format()
+	outs = c.watch(m, c.args, outs)
 	m.MLIR = c.g.Module(c.args, outs)
 	return m, nil
+}
+
+// watch adds an output that tells which value goes wrong first, where the plan wants to know.
+func (c *Compiler) watch(m *Module, args, outs []*graph.Node) []*graph.Node {
+	if !c.plan.Checks {
+		return outs
+	}
+	inputs := map[*graph.Node]string{} // the forward pass has checked what it hands to the backward one
+	for i, a := range args {
+		path := m.Inputs[i].Path
+		param, _, _ := strings.Cut(path, ".")
+		if result, ok := strings.CutPrefix(path, "ct."); ok && c.plan.Check([]string{c.entry}) {
+			inputs[a] = "the gradient given for " + result
+		} else if inputs[a] = ""; m == c.module && c.plan.Check([]string{c.entry, param}) {
+			inputs[a] = "the input " + path
+		}
+	}
+	code, messages := c.g.Watch(inputs, outs, func(path string) bool {
+		steps := strings.Split(strings.TrimPrefix(path, "grad/"), "/")
+		for i := range steps {
+			if c.wraps[strings.Join(steps[:i+1], "/")] {
+				return false
+			}
+		}
+		return c.plan.Check(steps)
+	})
+	if code == nil {
+		return outs
+	}
+	if c.opts.Short {
+		code = c.g.Convert(code, "i32")
+	}
+	m.Check = &Failures{Leaf{Path: "check", Dims: code.Dims, DType: code.DT}, messages}
+	return append(outs, code)
 }
 
 // splitPull builds the backward pass as a separate module and appends any saved
 // forward intermediates ("res.0", …) to the forward outputs.
 func (c *Compiler) splitPull(m *Module, fwdOuts []*graph.Node) []*graph.Node {
 	cut := c.g.Mark()
+	c.g.Loc = "grad/" + c.entry
 	origInputs, origArgs := slices.Clone(c.inputs), slices.Clone(c.args)
 	results, resLeaves := fwdOuts[:m.Results], m.Outputs[:m.Results]
 	var from, seeds, wrt []*graph.Node
@@ -364,8 +427,9 @@ func (c *Compiler) splitPull(m *Module, fwdOuts []*graph.Node) []*graph.Node {
 		bwdArgs = append(bwdArgs, s)
 		bwd.Inputs = append(bwd.Inputs, seedLeaves[s])
 	}
-	bwd.MLIR = c.g.ModuleWithCasts(bwdArgs, bwdOuts, cast)
 	m.Backward = bwd
+	bwdOuts = c.watch(bwd, bwdArgs, bwdOuts)
+	bwd.MLIR = c.g.ModuleWithCasts(bwdArgs, bwdOuts, cast)
 	return fwdOuts
 }
 

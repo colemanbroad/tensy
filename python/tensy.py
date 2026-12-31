@@ -163,7 +163,9 @@ class Program:
         out_list = info["Out"] or []
         self.results = [x["Path"] for x in out_list[:info["Results"]]]
         self.probes = [x["Path"] for x in out_list[info["Results"]:] if x["Path"].startswith("probe:")]
-        ins, outs = tuple(self.ins.values()), tuple(self.outs.values())
+        self.check = info.get("Check")
+        code = [jax.core.ShapedArray(tuple(x["Dims"]), TYPES[x["DType"]]) for x in [self.check] if x]
+        ins, outs = tuple(self.ins.values()), (*self.outs.values(), *code)
         # JAX has no official way to load a program that it did not make, so this fills in all fields of an exported one.
         self.exported = export.Exported(
             fun_name=name, in_tree=jax.tree.structure((ins, {})), in_avals=ins, out_tree=jax.tree.structure(outs), out_avals=outs,
@@ -178,7 +180,15 @@ class Program:
 
     def __call__(self, arrays):
         inputs = [arrays[k].astype(x.dtype) for k, x in self.ins.items()]
-        return dict(zip(self.outs, call_fused.bind(*inputs, exported=self.exported) if self.fused else self.exported.call(*inputs)))
+        outs = call_fused.bind(*inputs, exported=self.exported) if self.fused else self.exported.call(*inputs)
+        if self.check:
+            jax.debug.callback(self.watch, outs[-1])
+        return dict(zip(self.outs, outs))
+
+    ## Stop if a plan's check found a number that went wrong. The code holds the place of a message, from 1, and its steps.
+    def watch(self, code):
+        text = ["", *self.check["Messages"]][code[0]]
+        assert not text, text % tuple(code[1:1 + text.count("%d")])
 
 class Function:
     def __init__(self, file, plans, name, types, log=None, probes=()):

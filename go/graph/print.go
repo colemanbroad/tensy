@@ -321,6 +321,7 @@ func (p *printer) branch(n *Node, b *Block) bool {
 		}
 		picks = []*Node{n}
 	}
+	p.need(n.when(), b) // first, since it can write other branches, and with them what their sides need
 	arms := []map[*Node]bool{p.only(picks, 1), p.only(picks, 2)}
 	work := false
 	for _, arm := range arms {
@@ -331,7 +332,6 @@ func (p *printer) branch(n *Node, b *Block) bool {
 	if !work {
 		return false
 	}
-	p.need(n.when(), b)
 	for side, arm := range arms {
 		for _, m := range picks {
 			if !arm[m.In[side+1]] {
@@ -701,6 +701,14 @@ func (p *printer) while(n *Node, out string) {
 	more := p.fresh()
 	p.line("^bb0(%s):", args)
 	p.line("  %s = stablehlo.compare LT, %s, %s, SIGNED : (tensor<i64>, tensor<i64>) -> tensor<i1>", more, name(args), last)
+	if i := slices.Index(b.Params, b.failed); i >= 0 {
+		vec, first, code, fine, both := name(strings.Split(args, ", ")[i+1]), p.fresh(), p.fresh(), p.fresh(), p.fresh()
+		p.line("  %s = stablehlo.slice %s [0:1] : (%s) -> tensor<1xi64>", first, vec, b.failed.typ())
+		p.line("  %s = stablehlo.reshape %s : (tensor<1xi64>) -> tensor<i64>", code, first)
+		p.line("  %s = stablehlo.compare EQ, %s, %s, SIGNED : (tensor<i64>, tensor<i64>) -> tensor<i1>", fine, code, zero)
+		p.line("  %s = stablehlo.and %s, %s : tensor<i1>", both, more, fine)
+		more = both
+	}
 	p.line("  stablehlo.return %s : tensor<i1>", more)
 	p.line("}, {")
 	args = head()

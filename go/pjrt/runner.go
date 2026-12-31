@@ -178,13 +178,21 @@ func (p *Program) execute(put func(i int, l compile.Leaf) (*pjrt.Buffer, error),
 		}
 		bufs = append(bufs, b)
 	}
-	n := len(bufs)
 	outs, err := p.exec.Execute(bufs...).Done()
 	if err != nil {
 		return err
 	}
 	bufs = append(bufs, outs...)
-	for i, b := range bufs[n:] {
+	if p.Check != nil {
+		code, err := Download(outs[len(p.Outputs)], p.Check.DType)
+		if err == nil {
+			err = p.Check.Failure(code)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for i, b := range outs[:len(p.Outputs)] {
 		if err := get(i, b); err != nil {
 			return err
 		}

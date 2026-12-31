@@ -243,6 +243,9 @@ func TestPrograms(t *testing.T) {
 		{name: "a branch that is not taken costs nothing", dims: "k=3 m=2 n=2", ops: map[string]int{"if": 1}, in: in{"x": {1, 2, 3, 4}, "on": {1, 0, 1}},
 			src:  "type P\n    a b : [n]float\npair(x[m n], k)\n    y = sum{m} (x + k)^2\n    P(a=y, b=y * y)\nf(x[m n], on : [k]int) = total(run(x, on))\ntotal(p : P) = sum{n} (p.a + p.b)\nrun(x[m n], on : [k]int)\n    fold k with p = 0:\n        p + pair(x, k + 1) if on > 0 else p\n",
 			want: [][]float64{{9916}}},
+		{name: "a branch picks the result of an earlier one", dims: "i=2 j=2", ops: map[string]int{"if": 2}, in: in{"x": {0, 0}, "y": {1, 2, 3, 4}, "s": {-1}},
+			src:  "f(x[i], y[i j], s)\n    a = 1 if s > 0 else sum{i j} y * exp(x)\n    a if a > 0.5 else sum{i j} y^2 + a\n",
+			want: [][]float64{{10}}},
 		{name: "its gradient", dims: "k=3 m=2 n=2", in: in{"x": {1, 2, 3, 4}, "on": {1, 0, 1}}, grad: "x",
 			src:  "type P\n    a b : [n]float\npair(x[m n], k)\n    y = sum{m} (x + k)^2\n    P(a=y, b=y * y)\nf(x[m n], on : [k]int) = total(run(x, on))\ntotal(p : P) = sum{n} (p.a + p.b)\nrun(x[m n], on : [k]int)\n    fold k with p = 0:\n        p + pair(x, k + 1) if on > 0 else p\n",
 			want: [][]float64{{9916}, {1004, 1904, 1588, 2776}}},
@@ -556,6 +559,111 @@ func planned(t *testing.T, text string) plan.Plan {
 		t.Fatal(errs[0])
 	}
 	return p
+}
+
+// A check names the first value that goes wrong and its step, and is silent about what the program leaves out or means.
+func TestChecks(t *testing.T) {
+	src := `index
+    d e : Channel
+
+size(x[i]) = sqrt(sum{i} x^2)
+loss(x[i]) = size(x) + sum{i} x
+steps(x[i])
+    y = fold s < 3 with y = x:
+        z = fold r < 4 with z = y: z / (4 * s + r - 6)
+        z + 1
+    sum{i} y
+grow(x[i]) = sum{i} fold s < 9 with y = x: exp(y)
+count(n : int) = fold s < 60 with k = n: 3 * k
+total(k[i]int) = sum{i} k
+wide(k[i]int) = k * 65536 * 65536
+draw(n : int) = sum{i} for i < 4: rand(hash(n, i))
+hidden(x[i]) = sum{i} (log(x) + 1 / x if x > 0 else 0)
+branch(x[i], n) = sum{i} (inner(x, n) if n > 0 else x)
+inner(x[i], n) = sum{i} (x / n) + x
+masked(q[t d], k[s d], v[s d]) = sum{t d} attn_masked(q, k, v, for t < q.t, s < k.s: s ≤ t)
+best(x[i])
+    fold i with m = -inf: x[i=i] if x[i=i] > m else m
+largest(x[i]) = max{i} (x if x > 0 else -inf)
+`
+	files := load(t, "", src)
+	for _, c := range []struct {
+		fn, plan, grad string
+		x              []float64
+		want           string
+	}{
+		{"loss", "*: check", "", []float64{3, 4}, ""},
+		{"loss", "*: check", "", []float64{3, math.NaN()}, "the input x is NaN"},
+		{"loss", "size: check", "", []float64{3, math.NaN()}, "loss/size is NaN"},
+		{"loss", "*: check", "", []float64{1e30, 1}, "loss/size is infinite"},
+		{"loss", "*: check", "x", []float64{3, 4}, ""},
+		{"loss", "*: check", "x", []float64{0, 0}, "the backward pass of loss/size is NaN"},
+		{"steps", "*: check", "", []float64{1, 1}, "steps/y/z is infinite at step 1 of steps/y and at step 2 of steps/y/z"},
+		{"steps", "steps: check; recompute", "x", []float64{1, 1}, "steps/y/z is infinite at step 1 of steps/y and at step 2 of steps/y/z"},
+		{"grow", "*: check", "", []float64{1, 1}, "grow is infinite at step 3 of grow"},
+		{"grow", "*: check", "x", []float64{-90, -90}, "grow is infinite at step 5 of grow"},
+		{"count", "*: check", "", []float64{1}, "count needs more than 64 bits at step 39 of count"},
+		{"total", "*: check", "", []float64{1 << 30, 1 << 30}, ""},
+		{"total", "*: check", "", []float64{1 << 62, 1 << 62}, "total needs more than 64 bits"},
+		{"wide", "*: check", "", []float64{1 << 20, 1}, ""},
+		{"wide", "*: check", "", []float64{1 << 40, 1}, "wide needs more than 64 bits"},
+		{"draw", "*: check", "", []float64{1 << 40}, ""},
+		{"hidden", "*: check", "", []float64{0, 2}, ""},
+		{"hidden", "*: check", "x", []float64{-1, 2}, ""},
+		{"branch", "*: check", "", []float64{0, 2}, ""},
+		{"masked", "*: check", "", []float64{0.5, 2}, ""},
+		{"masked", "*: check", "v", []float64{0.5, 2}, ""},
+		{"best", "*: check", "", []float64{0.5, 2}, ""},
+		{"largest", "*: check", "", []float64{-0.5, 2}, ""},
+	} {
+		dims := map[string]int64{"i": 2, "t": 3, "s": 3, "d": 2}
+		if c.plan = c.plan + "\n"; c.fn == "count" || c.fn == "draw" {
+			dims = map[string]int64{}
+		}
+		p := compiled(t, files, c.fn, compile.Options{Dims: dims, Grad: c.grad, Plan: planned(t, c.plan)})
+		in := map[string][]float64{}
+		for _, l := range p.Inputs {
+			n := int64(1)
+			for _, d := range l.Dims {
+				n *= d
+			}
+			for i := range int(n) {
+				in[l.Path] = append(in[l.Path], c.x[i%len(c.x)])
+			}
+		}
+		_, err := p.Run(in)
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("%s with %q and gradient %q says %q, want %q", c.fn, c.plan, c.grad, got, c.want)
+		}
+	}
+	// The JAX bridge asks for integers of 32 bits and for the backward pass as a program of its own.
+	short := compiled(t, files, "total", compile.Options{Dims: map[string]int64{"i": 2}, Short: true, Plan: planned(t, "*: check")})
+	if _, err := short.Run(map[string][]float64{"k": {1 << 30, 1 << 30}}); err == nil || err.Error() != "total needs more than 32 bits" {
+		t.Errorf("a result outside 32 bits says %v", err)
+	}
+	split := compiled(t, files, "loss", compile.Options{Dims: map[string]int64{"i": 2}, Split: true, Short: true, Plan: planned(t, "*: check")})
+	out, err := split.Run(map[string][]float64{"x": {0, 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := &Program{Module: split.Backward, client: split.client}
+	if back.exec, err = CompileStableHLO(back.client, back.MLIR); err != nil {
+		t.Fatal(err)
+	}
+	defer back.Destroy()
+	for seed, want := range map[float64]string{1: "the backward pass of loss/size is NaN", math.Inf(1): "the gradient given for out is infinite"} {
+		in := map[string][]float64{"x": {0, 0}, "ct.out": {seed}}
+		for i, l := range split.Outputs {
+			in[l.Path] = out[i]
+		}
+		if _, err := back.Run(in); err == nil || err.Error() != want {
+			t.Errorf("the backward program says %v, want %q", err, want)
+		}
+	}
 }
 
 // Logs, loops and layouts leave the results alone, and formats only round them.

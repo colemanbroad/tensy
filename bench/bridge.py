@@ -107,6 +107,25 @@ def fused():
             check(name, 2e-2, ours(*x), theirs(*x))
             check(f"gradient of {name}", 5e-2, loss(ours)(*x), loss(theirs)(*x))
 
+## A check in a plan stops a jitted step, and leaves the gradient alone if all is well.
+def failures():
+    source = "steps(x[i])\n    y = fold s < 3 with y = x:\n        log(y)\n    sum{i} y\nroot(x[i]) = sqrt(sum{i} x^2)\n"
+    with tempfile.TemporaryDirectory() as folder:
+        file, plan = Path(folder) / "f.tensy", Path(folder) / "f.plan"
+        file.write_text(source)
+        plan.write_text("*: check\n")
+        module, plain = tensy.load(file, plan), tensy.load(file)
+        for f, g, x, want in [(module.steps, plain.steps, [30.0, 20.0], None), (module.steps, plain.steps, [3.0, 2.0], "steps/y is NaN at step 2 of steps/y"),
+                              (module.root, plain.root, [3.0, 4.0], None), (module.root, plain.root, [0.0, 0.0], "the backward pass of root is NaN")]:
+            x, said = jnp.array(x), None
+            try:
+                got = jax.block_until_ready(jax.jit(jax.value_and_grad(f))(x))
+                assert want or worst(got, jax.value_and_grad(g)(x)) < 1e-6, "a check changes the gradient"
+            except (AssertionError, jax.errors.JaxRuntimeError) as e:
+                said = str(e)
+            assert said is None if want is None else said and want in said, f"a check says {said}, not {want}"
+    print("a check stops at the first NaN and names it")
+
 ## Run all checks with numbers of 64 or 32 bits.
 def compare(wide):
     jax.config.update("jax_enable_x64", wide)
@@ -241,6 +260,7 @@ def main():
     compare(wide=True)
     compare(wide=False)
     fused()
+    failures()
 
 if __name__ == "__main__":
     main()

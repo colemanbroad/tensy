@@ -228,12 +228,13 @@ type bundle struct {
 	Out      []compile.Leaf
 	Results  int
 	MLIR     string
-	Fused    bool    `json:",omitempty"` // the plan wants attention to run as one call of cuDNN
-	Backward *bundle `json:",omitempty"`
+	Fused    bool              `json:",omitempty"` // the plan wants attention to run as one call of cuDNN
+	Check    *compile.Failures `json:",omitempty"` // what an output behind all others says
+	Backward *bundle           `json:",omitempty"`
 }
 
 func toBundle(m *compile.Module) *bundle {
-	b := &bundle{In: m.Inputs, Out: m.Outputs, Results: m.Results, MLIR: m.MLIR, Fused: m.Fused}
+	b := &bundle{In: m.Inputs, Out: m.Outputs, Results: m.Results, MLIR: m.MLIR, Fused: m.Fused, Check: m.Check}
 	if m.Backward != nil {
 		b.Backward = toBundle(m.Backward)
 	}
