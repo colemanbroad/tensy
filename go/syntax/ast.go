@@ -311,6 +311,44 @@ type Index struct {
 	Tag Name // its ID is "" if the file gives none
 }
 
+// Bound is an index in the header of a loop. Limit are the tokens of its limit such as `< 3`, if it has one.
+type Bound struct {
+	Name  Token
+	Limit []Token
+}
+
+// Headers lists what each `for`, `fold` and `scan` goes through.
+func Headers(tokens []Token) (out [][]Bound) {
+	for i, t := range tokens {
+		if t.Kind != "name" || !slices.Contains([]string{"for", "fold", "scan"}, t.Text) {
+			continue
+		}
+		var items []Bound
+		depth, open := 0, false // whether a limit has started
+		for _, t := range tokens[i+1:] {
+			if depth == 0 && slices.Contains([]string{":", ",", "with"}, t.Text) {
+				if open = false; t.Text != "," {
+					break
+				}
+				continue
+			}
+			if strings.Contains("([{", t.Text) {
+				depth++
+			} else if strings.Contains(")]}", t.Text) {
+				depth--
+			}
+			if open = open || t.Text == "<"; open && len(items) > 0 {
+				last := &items[len(items)-1]
+				last.Limit = append(last.Limit, t)
+			} else if t.Kind == "name" {
+				items = append(items, Bound{Name: t})
+			}
+		}
+		out = append(out, items)
+	}
+	return out
+}
+
 type File struct {
 	Path    string
 	Extra   bool // nobody named it, but another file uses it

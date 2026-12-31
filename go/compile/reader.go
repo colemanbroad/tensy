@@ -9,7 +9,8 @@ import (
 // reader looks for an array that the body of a `for` or loop reads along its index, which says how long the index is.
 type reader struct {
 	index string
-	size  int64 // or -1
+	want  int64 // a length to look for, or -1 for any
+	size  int64 // the length found, or -1
 }
 
 func (r *reader) block(s *scope, b *syntax.Block) {
@@ -28,7 +29,7 @@ func (r *reader) block(s *scope, b *syntax.Block) {
 }
 
 func (r *reader) expr(s *scope, e syntax.Expr) {
-	if r.size >= 0 {
+	if r.size >= 0 && (r.want < 0 || r.size == r.want) {
 		return
 	}
 	free := func(over ...string) bool { return !slices.Contains(over, r.index) } // an operation along the index reads all of it
@@ -48,9 +49,10 @@ func (r *reader) expr(s *scope, e syntax.Expr) {
 			}
 			return
 		}
+		s = s.without(e.Over)
 	case *syntax.For:
 		if free(e.Over...) {
-			in := s.child()
+			in := s.without(e.Over).child()
 			for _, n := range e.Over {
 				delete(in.vars, n)
 			}
@@ -62,7 +64,7 @@ func (r *reader) expr(s *scope, e syntax.Expr) {
 			r.expr(s, x)
 		}
 		if free(e.Over) {
-			in := s.child()
+			in := s.without([]string{e.Over}).child()
 			for _, n := range e.Vars {
 				delete(in.vars, n.ID)
 			}
@@ -74,31 +76,35 @@ func (r *reader) expr(s *scope, e syntax.Expr) {
 		if !free(e.Over...) {
 			return
 		}
+		s = s.without(e.Over)
 	case *syntax.Reduce:
 		if !free(e.Over...) {
 			return
 		}
+		s = s.without(e.Over)
 	case *syntax.Gather:
-		all := true
+		all, over := true, []string{}
 		for _, it := range e.Items {
 			n, same := it.X.(*syntax.Name) // x[l=l] is what x means in `for l`
 			all = all && (free(it.Index) || same && n.ID == r.index)
+			over = append(over, it.Index)
 			r.expr(s, it.X)
 		}
 		if all {
-			r.expr(s, e.X)
+			r.expr(s.without(over), e.X)
 		}
 		return
 	case *syntax.Rename:
-		all := true
+		all, over := true, []string{}
 		for _, it := range e.Items {
 			all = all && free(it.Old...)
+			over = append(over, it.Old...)
 			if !free(it.New...) && still(e.X) {
 				r.see(s, e)
 			}
 		}
 		if all {
-			r.expr(s, e.X)
+			r.expr(s.without(over), e.X)
 		}
 		return
 	}
@@ -116,8 +122,10 @@ func (r *reader) see(s *scope, e syntax.Expr) {
 			}
 		}
 	}()
-	if v := s.value(e); r.size < 0 && v.has(r.index) {
-		r.size = v.dim(r.index)
+	if v := s.value(e); v.has(r.index) {
+		if n := v.dim(r.index); r.size < 0 || n == r.want {
+			r.size = n
+		}
 	}
 }
 

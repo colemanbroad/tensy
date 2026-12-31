@@ -446,17 +446,19 @@ func (t *sampler) split(n int64, known ...int64) (size int64, ok bool) {
 // ---- what a signature says ----
 
 // trace evaluates f a third time and remembers how its lengths follow from each other.
-func trace(files []*syntax.File, f *syntax.Func, earlier *sampler) (*sampler, *syntax.Error) {
+func (r *Report) trace(f *syntax.Func, earlier *sampler) (*sampler, *syntax.Error) {
 	t := newSampler(earlier)
 	t.tracer = &tracer{how: map[int64][]*formula{}, stated: map[string]bool{}}
-	return t, newReport(files).fitted(files, f, t)
+	quiet := newReport(r.files)
+	quiet.Spare = r.Spare // this round tells min(k, x.p) from k
+	return t, quiet.fitted(r.files, f, t)
 }
 
 // rules lists what callers cannot see from the indices: how long those are that only the
 // result has, and what has to hold for the others.
 // The first `own` of them are about the result.
-func rules(files []*syntax.File, f *syntax.Func, rounds ...*sampler) (out []*formula, own int) {
-	t, err := trace(files, f, rounds[1])
+func (r *Report) rules(f *syntax.Func, rounds ...*sampler) (out []*formula, own int) {
+	t, err := r.trace(f, rounds[1])
 	if err != nil {
 		return nil, 0
 	}

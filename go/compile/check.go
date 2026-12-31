@@ -21,6 +21,7 @@ type Report struct {
 	Homes  syntax.Homes
 	Uses   map[string]map[string][]Use // of each index of a function, by the function's Key
 	Places map[string]Place            // where each path leads, from every function
+	Spare  map[syntax.Pos]bool         // for the limit of each loop, whether its length is clear without it
 	files  []*syntax.File
 }
 
@@ -36,7 +37,7 @@ type Place struct {
 }
 
 func newReport(files []*syntax.File) *Report {
-	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files), Places: map[string]Place{}, files: files}
+	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files), Places: map[string]Place{}, Spare: map[syntax.Pos]bool{}, files: files}
 }
 
 // Inferred holds the indices of a call that leaves them out.
@@ -126,7 +127,7 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 	if err := r.fitted(files, f, second); err != nil {
 		return err
 	}
-	laws, own := rules(files, f, first, second)
+	laws, own := r.rules(f, first, second)
 	r.Shown[r.Homes.Key(f.Name)] += where(laws, own)
 	if err := untrue(f, laws, first, second); err != nil {
 		return err

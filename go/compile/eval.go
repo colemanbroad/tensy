@@ -719,23 +719,69 @@ func (s *scope) whole(e syntax.Expr, index string) int64 {
 }
 
 // size is how long the index of a `for` or loop is: as the source says, or as the arrays that the body reads along it.
+// If it reads none, all arrays here that have the index have to agree.
 func (s *scope) size(at syntax.Pos, word, index string, given syntax.Expr, body *syntax.Block) int64 {
 	if s.groups[index] != nil {
 		s.fail(at, "'%s' can stand for several indices, so it has no coordinate. Declare it without parentheses to use one", index)
 	}
 	if given != nil {
-		return s.whole(given, index)
+		n := s.whole(given, index)
+		s.spare(given.At(), index, n, body)
+		return n
 	}
+	if n := s.read(index, -1, body); n >= 0 {
+		return n
+	}
+	n, from := s.around(index)
+	switch len(from) {
+	case 0:
+		s.fail(at, "no array here has an index '%s', so its length is unknown. Write it, as in `%s %[1]s < 3`", index, word)
+	case 2:
+		s.fail(at, "'%s' could be as long as in %s or in %s. Write which, as in `%s %[1]s < %[2]s.%[1]s`", index, from[0], from[1], word)
+	}
+	s.used(at, word+" "+index, index)
+	return n
+}
+
+// read is how long an index is in the arrays that a body reads along it, or -1. If several do, it prefers a length.
+func (s *scope) read(index string, prefer int64, body *syntax.Block) int64 {
 	quiet := *s.Compiler
 	quiet.report, quiet.probes = nil, nil
 	in := s.child()
 	in.Compiler, in.trail = &quiet, nil
 	delete(in.coords, index)
-	r := &reader{index, -1}
-	if r.block(in, body); r.size < 0 {
-		s.fail(at, "nothing here is read along '%s', so its length is unknown. Write it, as in `%s %[1]s < 3`", index, word)
-	}
+	r := &reader{index, prefer, -1}
+	r.block(in, body)
 	return r.size
+}
+
+// around is how long an index is in the variables that have it, with the name of one. If two differ, it names both.
+func (s *scope) around(index string) (n int64, from []string) {
+	for _, name := range slices.Sorted(maps.Keys(s.vars)) {
+		for _, x := range s.settled(s.vars[name]).leaves() {
+			if i := slices.Index(x.Axes, index); i >= 0 && from == nil {
+				n, from = x.Node.Dims[i], []string{name}
+			} else if i >= 0 && x.Node.Dims[i] != n {
+				return -1, append(from, name)
+			}
+		}
+	}
+	return n, from
+}
+
+// spare notes whether a loop would be as long without its limit. That has to hold each time it is checked.
+func (s *scope) spare(limit syntax.Pos, index string, n int64, body *syntax.Block) {
+	if s.report == nil || len(s.calls) > 1 {
+		return
+	}
+	found := s.read(index, n, body)
+	if found < 0 {
+		if m, from := s.around(index); len(from) == 1 {
+			found = m
+		}
+	}
+	old, seen := s.report.Spare[limit]
+	s.report.Spare[limit] = found == n && (old || !seen)
 }
 
 // each is `for i j: body`. The named axes lead the result.

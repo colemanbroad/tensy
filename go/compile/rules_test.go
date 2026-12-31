@@ -86,10 +86,10 @@ func TestRulesHold(t *testing.T) {
 			newReport(files).fitted(files, fn, a)
 			b := newSampler(a)
 			newReport(files).fitted(files, fn, b)
-			if _, err := trace(files, fn, b); err != nil {
+			if _, err := newReport(files).trace(fn, b); err != nil {
 				t.Errorf("%s: %v", fn.ID, err)
 			}
-			rules, own := rules(files, fn, a, b)
+			rules, own := newReport(files).rules(fn, a, b)
 			// Every axis of every array gets another length, so there have to be more lengths than axes.
 			random := func() int64 { return int64(1+rnd.Intn(40+len(a.value))) * []int64{1, 2, 16, 48}[rnd.Intn(4)] }
 			for range 3 {

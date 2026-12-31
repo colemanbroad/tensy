@@ -1,6 +1,8 @@
 package compile
 
 import (
+	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -58,6 +60,63 @@ func TestLengthsOfTypes(t *testing.T) {
 	} {
 		if got := with(text, c.dims); got != c.want {
 			t.Errorf("%v gives %q, want %q", c.dims, got, c.want)
+		}
+	}
+}
+
+// A loop that reads nothing along its index is as long as the variables that have it. Limits that say the same are spare.
+func TestLimits(t *testing.T) {
+	for _, c := range []struct {
+		text  string
+		dims  map[string]int64
+		spare []string // the limits that can go
+		want  string
+	}{
+		{"f(x[p]) = for p: x[p=p + 1]", map[string]int64{"p": 3}, nil, ""},
+		{"f(x[p]) = for p < x.p: x[p=p + 1]", map[string]int64{"p": 3}, []string{"< x.p"}, ""},
+		{"f(x[p q], n : int)\n    a = for r < n: r\n    for r < n, q < x.q: r * q + n", map[string]int64{"p": 3, "q": 2}, []string{"< n", "< x.q"}, ""},
+		{"f(x[p q]) = fold q < x.q with s = 0: s + q", map[string]int64{"p": 3, "q": 2}, []string{"< x.q"}, ""},
+		// These say more.
+		{"f(x[p]) = for p < 3: x", map[string]int64{"p": 3}, nil, ""},
+		{"f(x[p]) = for p < x.p // 2: x[p=2 * p]", map[string]int64{"p": 4}, nil, ""},
+		{"f(x[p], y[p]) = for p < y.p: p + mean{p} x", map[string]int64{"x.p": 4, "y.p": 2}, nil, ""},
+		{"f(x[p]) = for p' < x.p: p' + mean{p} x", map[string]int64{"p": 4}, nil, ""},
+		{"f(x[p], most : int)\n    a = smallest(x, most){i' → q}\n    for q < most: a", map[string]int64{"p": 9}, nil, ""}, // at most x.p
+		{"f(x[p], y[p]) = for p: p", nil, nil, "'p' could be as long as in x or in y. Write which, as in `for p < x.p`"},
+		{"f(x[p]) = fold q with s = 0: s + q", nil, nil, "no array here has an index 'q', so its length is unknown. Write it, as in `fold q < 3`"},
+	} {
+		own := syntax.Parse("a", c.text+"\n")
+		files := syntax.Complete([]*syntax.File{own}, os.ReadFile)
+		r := Check(files)
+		if len(r.Errors) > 0 {
+			if r.Errors[0].Msg != c.want {
+				t.Errorf("%s\n  gives %q", c.text, r.Errors[0].Msg)
+			}
+			continue
+		} else if c.want != "" {
+			t.Errorf("accepted: %s", c.text)
+			continue
+		}
+		var spare []string
+		for _, x := range slices.Concat(syntax.Headers(own.Tokens)...) {
+			for _, l := range x.Limit {
+				if r.Spare[l.Pos] {
+					spare = append(spare, "< "+strings.Split(c.text, "\n")[l.Line-1][x.Limit[1].Col:x.Limit[len(x.Limit)-1].End])
+				}
+			}
+		}
+		if !slices.Equal(spare, c.spare) {
+			t.Errorf("%s\n  has the spare limits %q, want %q", c.text, spare, c.spare)
+		}
+		if _, err := Compile(files, "f", Options{Float: "f32", Dims: c.dims, Static: map[string]int64{"n": 5, "most": 4}}); err != nil {
+			t.Errorf("%s\n  %v", c.text, err)
+		}
+	}
+	// Looking for the length of h does not read x along the t outside.
+	for _, body := range []string{"sum{t} x", "x[t=0]", "x *t k", "x{t → s}"} {
+		text := "f(x[t h], k[t]) = for t < 3: (for h: " + body + ")"
+		if got := with(text, map[string]int64{"t": 5, "h": 4}); got != "" {
+			t.Errorf("%s\n  gives %s", text, got)
 		}
 	}
 }
