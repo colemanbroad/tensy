@@ -46,6 +46,7 @@ type Options struct {
 	Inspection *Inspection
 	Split      bool // also make a module that turns a gradient for each result into one for each parameter
 	Short      bool // integers have 32 bits outside, as in JAX
+	Plot       bool // also return the values that plots take as coordinates
 	GPU        bool
 	CuDNN      bool // write attention in 16 bits as calls of functions, which cuDNN has a faster version of
 }
@@ -59,12 +60,13 @@ type Leaf struct {
 	Index string              `json:",omitempty"` // i for positions of type &i
 	View  map[string]string   `json:",omitempty"` // visual role -> original index name, from plan plot
 	Ticks map[string][2]int64 `json:",omitempty"` // axis -> [start, step] when sliced by a plan pick
+	Coord map[string]string   `json:",omitempty"` // axis -> path of the output that says where its entries lie, before slicing
 }
 
 type Module struct {
 	MLIR     string
 	Inputs   []Leaf
-	Outputs  []Leaf    // results, then probes, then what the backward module needs
+	Outputs  []Leaf    // results, then probes, then coordinates for plots, then what the backward module needs
 	Results  int       // how many outputs are results
 	Plan     plan.Plan // the layouts and loops that the compiler chose
 	Summary  string    // counts of operations, loops and the largest values
@@ -184,12 +186,33 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		m.Outputs = append(m.Outputs, leaf)
 	}
 	var plotErr *syntax.Error
-	attachView := func(leaf *Leaf, rule plan.Rule, label string) {
-		if err := validateView(rule, label, leaf.Axes, leaf.Dims); err != nil && plotErr == nil {
-			plotErr = err
-			return
+	var sources []source
+	for _, f := range c.found {
+		if f.probe == nil {
+			sources = append(sources, source{strings.Split(strings.TrimPrefix(f.name, "coord:"), "/"), plain(f.v.Axes[0]), f})
 		}
-		leaf.View = maps.Clone(rule.View)
+	}
+	read := map[string]*Val{} // the coordinates that plots need
+	attachView := func(leaf *Leaf, rule plan.Rule, label string, whole map[string]int64) {
+		view, from, err := viewed(rule, label, leaf.Axes, leaf.Dims, sources)
+		if opts.Plot && len(from) > 0 {
+			leaf.Coord = map[string]string{}
+		}
+		for axis, x := range from {
+			n, picked := whole[axis]
+			if !picked {
+				n = leaf.Dims[slices.Index(leaf.Axes, axis)]
+			}
+			if have := x.f.v.Node.Dims[0]; err == nil && have != n {
+				err = rule.Fail("'%s' has %d entries along '%s', but '%s' has %d", strings.Join(x.path, "/"), have, axis, label, n)
+			}
+			if opts.Plot {
+				leaf.Coord[axis], read[x.f.name] = x.f.name, x.f.v
+			}
+		}
+		if leaf.View = view; plotErr == nil {
+			plotErr = err
+		}
 	}
 	var usual []string
 	if opts.Grad == "" {
@@ -207,11 +230,14 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		}
 		output(path, c.order(x, want, dims))
 		if rule, ok := c.plan.Plot(path); ok {
-			attachView(&m.Outputs[len(m.Outputs)-1], rule, path)
+			attachView(&m.Outputs[len(m.Outputs)-1], rule, path, nil)
 		}
 	})
 	m.Results = len(outs)
 	for _, f := range c.found {
+		if f.probe == nil {
+			continue
+		}
 		start := len(m.Outputs)
 		f.v.paths(f.name, output)
 		for i := start; i < len(m.Outputs); i++ {
@@ -219,12 +245,15 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 				m.Outputs[i].Ticks = maps.Clone(f.ticks)
 			}
 			if f.viewRule.View != nil {
-				attachView(&m.Outputs[i], f.viewRule, strings.TrimPrefix(m.Outputs[i].Path, "probe:"))
+				attachView(&m.Outputs[i], f.viewRule, strings.TrimPrefix(m.Outputs[i].Path, "probe:"), f.sizes)
 			}
 		}
 	}
 	if plotErr != nil {
 		return nil, plotErr
+	}
+	for _, name := range slices.Sorted(maps.Keys(read)) {
+		output(name, read[name])
 	}
 	if unused := c.plan.Unused(c.homes.PathHint); len(unused) > 0 {
 		return nil, unused[0]
@@ -553,44 +582,84 @@ func measure(files []*syntax.File, rule plan.Rule) (*syntax.Func, *syntax.Error)
 	return f, nil
 }
 
-// validateView checks that every role in a plot rule refers to an existing axis, fixed-size roles match,
-// and no axis of the tensor is left unmapped.
-func validateView(rule plan.Rule, label string, axes []string, dims []int64) *syntax.Error {
-	mapped := map[string]bool{}
+// source is a value that a plot can take as coordinates, since it has just one index.
+type source struct {
+	path []string
+	axis string
+	f    *found // nil when checking
+}
+
+// viewed finds the index behind each role of a plot, and the values that say where the entries of an index lie.
+// Every index needs a role. Without lengths, it only looks for a way to read the plot.
+func viewed(rule plan.Rule, label string, axes []string, dims []int64, sources []source) (view map[string]string, from map[string]source, err *syntax.Error) {
+	view, from = map[string]string{}, map[string]source{}
+	roles, named := map[string]string{}, map[string]bool{} // of each index, and whether the plan names it
+	for _, name := range rule.View {
+		named[name] = true
+	}
 	for _, role := range plan.PlotRoles {
-		axis, ok := rule.View[role]
+		name, ok := rule.View[role]
 		if !ok {
 			continue
 		}
-		i := slices.Index(axes, axis)
-		if i < 0 {
-			if len(axes) == 0 {
-				return rule.Fail("'%s' is a scalar and has no index '%s' to plot", label, axis)
+		axis, index := name, slices.Contains(axes, name)
+		var fits, free []source
+		for _, x := range sources {
+			b1 := slices.Contains(plan.Places, role) && slices.Contains(axes, x.axis)
+			if b1 && (!index || x.axis == name) && plan.Match(strings.Split(name, "/"), x.path) {
+				fits = append(fits, x)
+				if !named[x.axis] && roles[x.axis] == "" {
+					free = append(free, x)
+				}
 			}
-			return rule.Fail("'%s' has no index '%s' to plot (it has %s)", label, axis, strings.Join(axes, ", "))
 		}
-		mapped[axis] = true
-		if dims != nil {
-			if role == "rgb" && dims[i] != 3 {
-				return rule.Fail("plot role 'rgb' needs length 3, but '%s' has %d", axis, dims[i])
+		if len(free) > 0 {
+			fits = free
+		}
+		switch exact := dims != nil; {
+		case index && exact && len(fits) > 0:
+			path := strings.Join(fits[0].path, "/")
+			return nil, nil, rule.Fail("'%s' is an index of '%s' and also the value %s. Write %s=%s for the value, or rename one of them", name, label, path, role, path)
+		case index:
+		case len(fits) == 0 && len(axes) == 0:
+			return nil, nil, rule.Fail("'%s' is a scalar and has no index '%s' to plot", label, name)
+		case len(fits) == 0:
+			return nil, nil, rule.Fail("'%s' has no index '%s' to plot (it has %s), and no value '%s' has numbers along just one of them", label, name, strings.Join(axes, ", "), name)
+		case len(fits) > 1 && exact:
+			one, two := strings.Join(fits[0].path, "/"), strings.Join(fits[1].path, "/")
+			if one == two {
+				return nil, nil, fits[1].f.twice(fits[0].f, one)
 			}
-			if role == "band" && dims[i] != 3 {
-				return rule.Fail("plot role 'band' needs length 3 (low, middle, high), but '%s' has %d", axis, dims[i])
-			}
-			if role == "xy" && dims[i] != 2 {
-				return rule.Fail("plot role 'xy' needs length 2, but '%s' has %d", axis, dims[i])
-			}
+			return nil, nil, rule.Fail("'%s' can be %s or %s here. Write more of its path", name, one, two)
+		default:
+			axis = fits[0].axis
+			from[axis] = fits[0]
+		}
+		if other := roles[axis]; other != "" {
+			return nil, nil, rule.Fail("index '%s' of '%s' cannot be both '%s' and '%s'", axis, label, other, role)
+		}
+		view[role], roles[axis] = axis, role
+		if dims == nil {
+			continue
+		}
+		switch n := dims[slices.Index(axes, axis)]; {
+		case role == "rgb" && n != 3:
+			return nil, nil, rule.Fail("plot role 'rgb' needs length 3, but '%s' has %d", axis, n)
+		case role == "band" && n != 3:
+			return nil, nil, rule.Fail("plot role 'band' needs length 3 (low, middle, high), but '%s' has %d", axis, n)
+		case role == "xy" && n != 2:
+			return nil, nil, rule.Fail("plot role 'xy' needs length 2, but '%s' has %d", axis, n)
 		}
 	}
 	for _, axis := range axes {
-		if !mapped[axis] {
-			return rule.Fail("index '%s' of '%s' has no role in plot. Map it or pick one entry with [%s=0]", axis, label, axis)
+		if roles[axis] == "" {
+			return nil, nil, rule.Fail("index '%s' of '%s' has no role in plot. Map it or pick one entry with [%s=0]", axis, label, axis)
 		}
 	}
-	return nil
+	return view, from, nil
 }
 
-// found is a value that a probe returns.
+// found is a value that a probe returns, or without one a value that plots may take as coordinates.
 type found struct {
 	*probe
 	name     string
@@ -602,6 +671,7 @@ type found struct {
 	calls    []syntax.Name       // that led to it
 	viewRule plan.Rule           // optional plot rule attached to this logged value
 	ticks    map[string][2]int64 // axis -> [start, step] for non-trivial picks
+	sizes    map[string]int64    // of the indices to pick from
 }
 
 // noteTick records non-default start/step for a sliced probe axis.
@@ -624,6 +694,10 @@ func (s *scope) entries(p *found, axis string, size int64) plan.Pick {
 	}
 	delete(p.rest, axis)
 	p.picked[axis] = true
+	if p.sizes == nil {
+		p.sizes = map[string]int64{}
+	}
+	p.sizes[axis] = size
 	return x
 }
 
@@ -646,6 +720,12 @@ func pickKey(pick map[string]plan.Pick) string {
 func (s *scope) probe(path []string, at syntax.Pos, v *Val) {
 	if len(s.calls) == 0 || s.probes == nil {
 		return // in a constant, or in a function that measures another value
+	}
+	if v.Node != nil && v.Node.DT != "i1" && len(v.Axes)+len(s.enclosing) == 1 && s.plan.Reads(path) {
+		f := &found{name: "coord:" + strings.Join(path, "/"), whole: v, v: v, pos: at, calls: s.calls}
+		if old := s.first[f.name]; old == nil || !slices.Equal(old.whole.nodes(), v.nodes()) {
+			s.first[f.name], s.found = f, append(s.found, f)
+		}
 	}
 	var logged []*found
 	for _, i := range s.plan.Logs(path) {

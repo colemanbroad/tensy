@@ -793,3 +793,101 @@ main()
 		}
 	}
 }
+
+// A name in a plot is an index, or else a value with numbers along just one index of what is drawn.
+func TestPlotCoordinates(t *testing.T) {
+	files := []*syntax.File{syntax.Parse("a.tensy", `half(x[r]) → [r]
+    scale = for r: x + 1
+    scale / 2
+other(x[c]) → [c]
+    mix = for c: x + 1
+    mix / 2
+main()
+    rate  = for r < 4: 0.1 * r
+    mix   = rate + 1
+    wide  = for r < 4, c < 3: r + c
+    good  = rate > 0.1
+    lr    = for lr < 4: 10.0^(-lr)
+    short = for r < 3: 2 * r
+    a     = half(rate)
+    b     = half(a)
+    both  = for lr < 4: 2.0 * lr
+    walk  = scan step < 9 with s = 0.0:
+        time = 0.5 * step
+        s + time
+    a, both, walk
+`)}
+	report := Check(files)
+	if len(report.Errors) > 0 {
+		t.Fatal(report.Errors)
+	}
+	none := "to plot (it has r), and no value '%' has numbers along just one of them"
+	for _, c := range []struct {
+		rule, checked, run string
+		coord              map[string]string // of the output that the rule draws
+	}{
+		{"out_0: plot x=r", "", "", nil},
+		{"out_0: plot x=rate", "", "", map[string]string{"r": "coord:main/rate"}},
+		{"out_0: plot x=b/half/scale", "", "", map[string]string{"r": "coord:main/b/half/scale"}},
+		{"out_1: plot x=main/lr", "", "", map[string]string{"lr": "coord:main/lr"}},
+		{"out_2: plot x=time", "", "", map[string]string{"step": "coord:main/walk/time"}},
+		{"time[step=1::4]: log; plot x=walk", "", "", map[string]string{"step": "coord:main/walk"}},
+		{"wide: log; plot y=c x=rate", "", "", map[string]string{"r": "coord:main/rate"}},
+		{"wide: log; plot x=mix hue=c", "", "", map[string]string{"r": "coord:main/mix"}}, // not the one in other
+		{"wide[c=0]: log; plot x=rate", "", "", map[string]string{"r": "coord:main/rate"}},
+		{"wide[r=1:3]: log; plot x=rate hue=c", "", "", map[string]string{"r": "coord:main/rate"}},
+		{"out_0: plot x=nope", none, none, nil},
+		{"out_0: plot x=wide", none, none, nil},
+		{"out_0: plot x=time", none, none, nil},
+		{"wide[r=1]: log; plot x=rate", "(it has c)", "(it has c)", nil},
+		{"wide: log; plot x=rate hue=r", "cannot be both 'x' and 'hue'", "cannot be both 'x' and 'hue'", nil},
+		{"wide: log; plot x=rate y=short hue=c", "cannot be both 'x' and 'y'", "cannot be both 'x' and 'y'", nil},
+		// These need lengths, or to know which function runs.
+		{"out_0: plot x=good", "", none, nil},
+		{"out_0: plot x=short", "", "'main/short' has 3 entries along 'r', but 'out_0' has 4", nil},
+		{"wide[r=:2]: log; plot x=short hue=c", "", "'main/short' has 3 entries along 'r', but 'main/wide[r=:2]' has 4", nil},
+		{"out_0: plot x=scale", "", "'scale' can be main/a/half/scale or main/b/half/scale here. Write more of its path", nil},
+		{"out_1: plot x=lr", "", "'lr' is an index of 'out_1' and also the value main/lr. Write x=main/lr for the value, or rename one of them", nil},
+	} {
+		name, _, _ := strings.Cut(c.rule[strings.LastIndex(c.rule, "x=")+2:], " ")
+		p := planned(t, c.rule)
+		m, err := Compile(files, "main", Options{Plan: p, Plot: true})
+		var checked error
+		if errs := report.Plan(p); len(errs) > 0 {
+			checked = errs[0]
+		}
+		for _, x := range []struct {
+			err  error
+			want string
+		}{{err, c.run}, {checked, c.checked}} {
+			want := strings.ReplaceAll(x.want, "%", name)
+			if (want == "") != (x.err == nil) || x.err != nil && !strings.Contains(x.err.Error(), want) {
+				t.Errorf("%q gives %v, not %q", c.rule, x.err, want)
+			}
+		}
+		if err != nil {
+			continue
+		}
+		var coord map[string]string
+		outputs := map[string][]int64{}
+		for _, l := range m.Outputs {
+			outputs[l.Path] = l.Dims
+			if l.Coord != nil {
+				coord = l.Coord
+			}
+		}
+		if !maps.Equal(coord, c.coord) {
+			t.Errorf("%q reads %v, not %v", c.rule, coord, c.coord)
+		}
+		for _, path := range coord {
+			if len(outputs[path]) != 1 {
+				t.Errorf("%q does not return %s, only %v", c.rule, path, outputs)
+			}
+		}
+		// Only what draws the plot gets the coordinates.
+		quiet, err := Compile(files, "main", Options{Plan: p})
+		if err != nil || len(quiet.Outputs) != len(m.Outputs)-len(coord) {
+			t.Errorf("%q returns coordinates without drawing (%v)", c.rule, err)
+		}
+	}
+}

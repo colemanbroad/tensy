@@ -26,7 +26,7 @@ type Rule struct {
 	Pick map[string]Pick // entries of indices, for log or plot
 	Key  string
 	Args []string
-	View map[string]string // visual role -> index name, for plot
+	View map[string]string // visual role -> an index, or a value with coordinates along one, for plot
 	mode Mode              // for formats
 }
 
@@ -38,9 +38,12 @@ type Setting struct{ Key, Args, Text string }
 
 var PlotRoles = []string{"x", "y", "xy", "point", "rgb", "hue", "band", "row", "col", "frame"}
 
+// Places are the roles that show where an entry lies. They also take a value, as in x=lr.
+var Places = []string{"x", "y", "hue", "row", "col", "frame"}
+
 var Settings = []Setting{
 	{"log", "[FUNCTION]", "Also return this value, or what a function of one argument makes of it. It does not change the results."},
-	{"plot", "ROLES", "Draw a result or logged value by mapping visual roles (`x`, `y`, `xy`, `point`, `rgb`, `hue`, `band`, `row`, `col`, `frame`) to indices, as in `plot x=step hue=lr`. Does not imply log."},
+	{"plot", "ROLES", "Draw a result or logged value by mapping visual roles (`x`, `y`, `xy`, `point`, `rgb`, `hue`, `band`, `row`, `col`, `frame`) to indices, as in `plot x=step hue=c`. `x=lr` can also be a value with one of the indices, and shows its numbers instead of positions. Does not imply log."},
 	{"recompute", "", "Repeat the steps of the loops at or below this path in the backward pass, instead of storing their values. It does not change the results."},
 	{"save", "", "Store what the backward pass needs from the loops at or below this path, which is the default. It does not change the results."},
 	{"layout", "INDICES", "Order of the indices of a result in memory, such as `out: layout b i`. It does not change the results."},
@@ -461,22 +464,16 @@ func (r *Resolver) Plot(result string) (rule Rule, ok bool) {
 	return rule, ok
 }
 
-// PlotMatch marks any result plot rule whose mapped axes match indices.
-func (r *Resolver) PlotMatch(result string, indices []string) {
-	have := slices.Sorted(slices.Values(indices))
-	for i, x := range r.rules {
-		if x.Key != "plot" || !x.IsResult() || !Match(x.Path, []string{result}) {
-			continue
-		}
-		var want []string
-		for _, axis := range x.View {
-			want = append(want, axis)
-		}
-		slices.Sort(want)
-		if slices.Equal(want, have) {
-			r.used[i] = true
+// Reads tells whether a plot may take the value at a path as coordinates.
+func (r *Resolver) Reads(path []string) bool {
+	for _, rule := range r.rules {
+		for role, name := range rule.View {
+			if slices.Contains(Places, role) && Match(strings.Split(name, "/"), path) {
+				return true
+			}
 		}
 	}
+	return false
 }
 
 // Unused reports the rules that fit nothing, so that a new name in the program cannot silently switch one off.

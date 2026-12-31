@@ -107,6 +107,7 @@ value and never changes the computation.
 ```text
 out:               plot x=step hue=lr band=spread
 out_1:             plot frame=frame y=row x=col rgb=rgb
+out_2:             plot x=rate
 g/loss[step=::10]: log; plot x=step
 ```
 
@@ -121,6 +122,20 @@ g/loss[step=::10]: log; plot x=step
 | `row`, `col` | Small-multiple facet grid (`col` wraps automatically when `row` is omitted) |
 | `frame` | Animation axis (terminal playback or HTML play/scrubber controls) |
 
+**Values instead of positions.** In the third line above, the result has an index `r`
+but none called `rate`, so `rate` is a value of the program: the one learning rate for
+each `r`. The axis then shows those numbers instead of the positions 0, 1, 2, …. This works
+for `x`, `y`, `hue`, `row`, `col` and `frame`, with any value that has numbers along
+just one index of what is drawn. `out: plot y=height x=across` names the rows and columns
+of an image this way, and `x=time` can take a number that every step of a loop computes.
+
+- The plan only points to the value, and Tensy computes it. It needs no `log`, because
+  `tensy run` reads it for the plot alone and neither prints nor saves it.
+- If two values fit, write more of the path, as in `x=main/rate`. An index and a value
+  with the same name are an error too, so that a new name can't change a plot unnoticed.
+- A curve has its points where the numbers say, on a logarithmic axis if they are spaced
+  like 1, 10, 100. An image keeps its rows and columns where they are, evenly spread.
+
 Plots perform no math: just as `rgb` expects a length-3 axis built in Tensy,
 `band` expects a length-3 `[low, mid, high]` axis computed in your program
 (for example `[spread: m - s, m, m + s]` in `examples/band.tensy`). Every axis
@@ -129,8 +144,8 @@ such as `[batch=0]`; unmapped axes and wrong lengths (`rgb`, `band`, `xy`) are
 compile-time errors.
 
 `tensy run` renders plots in the terminal, and `tensy run -o report.html` writes
-a self-contained interactive HTML page with hover readouts, log-Y toggles and
-frame controls.
+a self-contained interactive HTML page with hover readouts, switches for logarithmic
+axes and frame controls. All frames share their limits.
 
 ## Profiling
 

@@ -1,8 +1,10 @@
 package data
 
 import (
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -114,5 +116,77 @@ func TestPlotTerminalAndHTML(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("HTML missing %q", want)
 		}
+	}
+}
+
+// Values on an axis place the entries, and name them wherever a position would stand.
+func TestPlotCoordinates(t *testing.T) {
+	nan := math.NaN()
+	for _, c := range []struct {
+		at   []float64
+		want bool
+	}{
+		{[]float64{1e-3, 1e-2, 1e-1, 1}, true},
+		{[]float64{3, 0.1, 0.01, 1, 0.03, nan}, true}, // in any order
+		{[]float64{1, 2, 5, 10, 20, 50}, true},
+		{[]float64{1, 1.1, 1.21}, false}, // too close to matter
+		{[]float64{0, 1, 10, 100}, false},
+		{[]float64{0.01, 100}, false},
+		{nil, false},
+	} {
+		if geometric(c.at) != c.want {
+			t.Errorf("geometric(%v) is not %v", c.at, c.want)
+		}
+	}
+	time := make([]float64, 5000) // steps of equal size, though they span a factor of 5000
+	for i := range time {
+		time[i] = 0.05 * float64(i+1)
+	}
+	if geometric(time) {
+		t.Error("equal steps in time are drawn on a logarithmic axis")
+	}
+
+	scr := Screen{Width: 80, Height: 24, Colors: 1 << 24}
+	p := Plot{
+		Array: Array{Dims: []int64{2, 3}, Data: []float64{0, 1, 2, 3, 4, 5}, DType: "f32"},
+		Title: "loss",
+		Axes:  []string{"k", "r"},
+		View:  map[string]string{"hue": "k", "x": "r"},
+		Ticks: map[string][2]int64{"r": {1, 2}}, // entries 1, 3 and 5
+		Coord: map[string]Coord{"r": {"lr", []float64{9, 1, 9, 10, 9, 1000}}, "k": {"decay", []float64{0.5, 0.25}}},
+	}
+	at, _ := p.along("r")
+	if want := []float64{0, 1. / 3, 1}; !slices.EqualFunc(at, want, func(a, b float64) bool { return math.Abs(a-b) < 1e-12 }) {
+		t.Errorf("entries lie at %v, not %v", at, want)
+	}
+	out := p.String(scr)
+	for _, want := range []string{"decay=0.5", "decay=0.25", "x=lr (1..1000, log)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the curves lack %q:\n%s", want, out)
+		}
+	}
+	p.View = map[string]string{"y": "k", "x": "r"}
+	if out := p.String(scr); !strings.Contains(out, "axes: y=decay (2, 0.5..0.25), x=lr (3, 1..1000)") {
+		t.Errorf("the image names its axes wrongly:\n%s", out)
+	}
+	p.View = map[string]string{"col": "k", "x": "r"}
+	if out := p.String(scr); !strings.Contains(out, "[decay=0.25]") {
+		t.Errorf("the panels lack their values:\n%s", out)
+	}
+	// The same value everywhere, or none that is a number, leaves nothing to divide by.
+	p.Coord["r"] = Coord{"lr", []float64{2, 2, 2, 2, 2, 2}}
+	if at, _ := p.along("r"); !slices.Equal(at, []float64{0.5, 0.5, 0.5}) {
+		t.Errorf("equal values lie at %v", at)
+	}
+	p.Coord["r"] = Coord{"lr", []float64{nan, nan, nan, nan, nan, nan}}
+	p.String(scr)
+
+	path := filepath.Join(t.TempDir(), "out.html")
+	if err := WriteHTML(path, []Plot{p}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), `"coord":{"k":{"name":"decay"`) {
+		t.Errorf("the page lacks the values (%v)", err)
 	}
 }

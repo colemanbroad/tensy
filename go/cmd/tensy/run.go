@@ -70,7 +70,7 @@ func run(args []string) {
 	if err != nil {
 		fatal(fmt.Errorf("%s: %w", strings.Join(paths, ", "), err))
 	}
-	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}, Plan: planned(plans, *probe)}
+	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}, Plan: planned(plans, *probe), Plot: true}
 	for _, p := range main.Params {
 		for _, path := range fields(report.Homes, p.ID, p.Type) {
 			a, ok := in[path]
@@ -112,14 +112,26 @@ func run(args []string) {
 	var arrays []data.Array
 	var plots []data.Plot
 	out := screen()
+	coords := map[string]data.Coord{} // of plots, by the path of their output
+	shown := 0
 	for i, l := range m.Outputs {
+		if path, ok := strings.CutPrefix(l.Path, "coord:"); ok {
+			coords[l.Path] = data.Coord{Name: path[strings.LastIndex(path, "/")+1:], At: results[i]}
+		} else {
+			shown++
+		}
+	}
+	for i, l := range m.Outputs[:shown] {
 		a := data.Array{Dims: l.Dims, Data: results[i], DType: l.DType}
 		names, arrays = append(names, title(main, l.Path)), append(arrays, a)
-		plot := data.Plot{Array: a, Title: names[i], Axes: l.Axes, View: l.View, Ticks: l.Ticks}
+		plot := data.Plot{Array: a, Title: names[i], Axes: l.Axes, View: l.View, Ticks: l.Ticks, Coord: map[string]data.Coord{}}
+		for axis, path := range l.Coord {
+			plot.Coord[axis] = coords[path]
+		}
 		plots = append(plots, plot)
-		if len(m.Outputs) > 1 && len(l.Dims) == 0 {
+		if shown > 1 && len(l.Dims) == 0 {
 			fmt.Print(names[i], " ")
-		} else if len(m.Outputs) > 1 {
+		} else if shown > 1 {
 			shape := make([]string, len(l.Dims))
 			for j, d := range l.Dims {
 				shape[j] = fmt.Sprintf("%s=%d", l.Axes[j], d)

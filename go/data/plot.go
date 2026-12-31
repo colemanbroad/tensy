@@ -20,6 +20,13 @@ type Plot struct {
 	Axes  []string
 	View  map[string]string // role -> axis
 	Ticks map[string][2]int64
+	Coord map[string]Coord // of the axes that show values instead of positions
+}
+
+// Coord is a value that says where each entry of an axis lies, before the plan picked a slice.
+type Coord struct {
+	Name string
+	At   []float64
 }
 
 // palette holds distinct categorical colors (Tableau-10 inspired) for hue series in terminal and HTML.
@@ -114,16 +121,85 @@ func DefaultView(axes []string, dims []int64) map[string]string {
 	return v
 }
 
-// tick is the position of an entry before the plan picked a slice.
-func (p Plot) tick(axis string, i int64) string {
+// place is where an entry lies on its axis: the value that the plot reads there, or its position before the plan picked a slice.
+func (p Plot) place(axis string, i int64) float64 {
 	if t, ok := p.Ticks[axis]; ok {
 		i = t[0] + i*t[1]
 	}
-	return fmt.Sprint(i)
+	if c, ok := p.Coord[axis]; ok {
+		return c.At[i]
+	}
+	return float64(i)
 }
 
-// entry names an entry of an axis, as in step=30.
-func (p Plot) entry(axis string, i int64) string { return axis + "=" + p.tick(axis, i) }
+// tick writes the place of an entry.
+func (p Plot) tick(axis string, i int64) string {
+	if _, ok := p.Coord[axis]; ok {
+		return fmt.Sprintf("%.4g", p.place(axis, i))
+	}
+	return fmt.Sprintf("%.0f", p.place(axis, i))
+}
+
+// name is what an axis shows.
+func (p Plot) name(axis string) string {
+	if c, ok := p.Coord[axis]; ok {
+		return c.Name
+	}
+	return axis
+}
+
+// entry names an entry of an axis, as in step=30 or lr=0.01.
+func (p Plot) entry(axis string, i int64) string { return p.name(axis) + "=" + p.tick(axis, i) }
+
+// places are where the entries of an axis lie.
+func (p Plot) places(axis string) (at []float64) {
+	for i := range p.Dims[slices.Index(p.Axes, axis)] {
+		at = append(at, p.place(axis, i))
+	}
+	return at
+}
+
+// geometric tells whether numbers are spaced like 1 10 100 rather than 1 2 3: their median is closer to the middle of a logarithmic scale.
+func geometric(xs []float64) bool {
+	xs = slices.DeleteFunc(slices.Clone(xs), func(x float64) bool { return !finite(x) })
+	if slices.Sort(xs); len(xs) == 0 || xs[0] <= 0 || xs[len(xs)-1] < 10*xs[0] {
+		return false
+	}
+	lo, mid, hi := xs[0], (xs[(len(xs)-1)/2]+xs[len(xs)/2])/2, xs[len(xs)-1]
+	return math.Abs(math.Log(mid/lo)/math.Log(hi/lo)-0.5) < math.Abs((mid-lo)/(hi-lo)-0.5)
+}
+
+// along spreads the entries of an axis from 0 to 1 by their places, and describes the axis.
+func (p Plot) along(axis string) (at []float64, note string) {
+	at = p.places(axis)
+	c, values := p.Coord[axis]
+	if n := len(at); !values {
+		return even(n), fmt.Sprintf("%s (%s..%s)", axis, p.tick(axis, 0), p.tick(axis, int64(max(0, n-1))))
+	}
+	lo, hi := finiteRange(at)
+	note = fmt.Sprintf("%s (%.4g..%.4g)", c.Name, lo, hi)
+	if geometric(at) {
+		note = fmt.Sprintf("%s (%.4g..%.4g, log)", c.Name, lo, hi)
+		for i, x := range at {
+			at[i] = math.Log(x)
+		}
+		lo, hi = math.Log(lo), math.Log(hi)
+	}
+	for i, x := range at {
+		if at[i] = (x - lo) / (hi - lo); lo == hi && finite(x) {
+			at[i] = 0.5
+		}
+	}
+	return at, note
+}
+
+// reach describes an axis of an image, whose rows and columns stay evenly spread.
+func (p Plot) reach(axis string, n int64) string {
+	if _, ok := p.Coord[axis]; ok && n > 0 {
+		return fmt.Sprintf("%s (%d, %s..%s)", p.name(axis), n, p.tick(axis, 0), p.tick(axis, n-1))
+	}
+	return fmt.Sprintf("%s (%d)", axis, n)
+}
 
 // span is the range of the finite ones among some numbers.
 type span struct{ lo, hi float64 }
@@ -266,7 +342,7 @@ func (p Plot) image(facets []string, screen Screen, y span) string {
 	if !hasRGB {
 		out.WriteString(screen.scale(y.lo, y.hi))
 	}
-	fmt.Fprintf(&out, "axes: y=%s (%d), x=%s (%d)\n", yAx, rows, xAx, cols)
+	fmt.Fprintf(&out, "axes: y=%s, x=%s\n", p.reach(yAx, rows), p.reach(xAx, cols))
 	return out.String()
 }
 
@@ -299,6 +375,7 @@ func (p Plot) curves(facets []string, screen Screen, y span) string {
 	}
 	nX := all.Dims[at]
 	panelStride := nHue * nBand * nX
+	places, note := p.along(xAx)
 	var out strings.Builder
 	for _, idx := range ends(nPanels, 8) {
 		if idx < 0 {
@@ -320,7 +397,7 @@ func (p Plot) curves(facets []string, screen Screen, y span) string {
 				series = append(series, curveSeries{hue: int(h), ys: all.Data[base : base+nX]})
 			}
 		}
-		out.WriteString(screen.multiCurve(series, y.lo, y.hi))
+		out.WriteString(screen.multiCurve(series, places, y.lo, y.hi))
 	}
 	if hasHue {
 		var legend []string
@@ -333,11 +410,10 @@ func (p Plot) curves(facets []string, screen Screen, y span) string {
 		}
 		out.WriteString(strings.Join(legend, "  ") + "\n")
 	}
-	note := fmt.Sprintf("x=%s (%s..%s)", xAx, p.tick(xAx, 0), p.tick(xAx, max(0, nX-1)))
 	if hasBand {
 		note += fmt.Sprintf("  |  band=%s (low, mid, high)", bandAx)
 	}
-	out.WriteString(note + "\n")
+	out.WriteString("x=" + note + "\n")
 	return out.String()
 }
 
@@ -414,9 +490,9 @@ type curveSeries struct {
 	ys    []float64
 }
 
-func (s Screen) multiCurve(series []curveSeries, lo, hi float64) string {
+func (s Screen) multiCurve(series []curveSeries, at []float64, lo, hi float64) string {
 	if len(series) == 1 && len(series[0].ys) > 1 && lo < hi {
-		return s.curve(series[0].ys, lo, hi)
+		return s.curve(series[0].ys, at, lo, hi)
 	}
 	if !(lo < hi) {
 		lo, hi = lo-1, hi+1
@@ -435,13 +511,12 @@ func (s Screen) multiCurve(series []curveSeries, lo, hi float64) string {
 			continue
 		}
 		var x0, y0 float64
+		joined := false
 		for i, v := range ser.ys {
-			x := 0.0
-			if len(ser.ys) > 1 {
-				x = float64(i) / float64(len(ser.ys)-1) * float64(cols-1)
-			}
+			x := at[i] * float64(cols-1)
 			y := (height(hi) - height(v)) / (height(hi) - height(lo)) * float64(rows-1)
-			if finite(v) {
+			drawn := finite(v) && finite(x)
+			if drawn {
 				if ser.faint {
 					r := min(max(int64(y+0.5), 0), rows-1)
 					c := min(max(int64(x+0.5), 0), cols-1)
@@ -449,7 +524,7 @@ func (s Screen) multiCurve(series []curveSeries, lo, hi float64) string {
 						grid[r*cols+c] = ser.hue
 					}
 				} else {
-					if i == 0 || !finite(ser.ys[i-1]) {
+					if !joined {
 						x0, y0 = x, y
 					}
 					n := math.Ceil(max(math.Abs(x-x0), math.Abs(y-y0), 1))
@@ -461,7 +536,7 @@ func (s Screen) multiCurve(series []curveSeries, lo, hi float64) string {
 					}
 				}
 			}
-			x0, y0 = x, y
+			x0, y0, joined = x, y, drawn
 		}
 	}
 	return s.brailleColored(rows, cols, grid, lo, hi)
@@ -540,6 +615,11 @@ func encodeFloat32B64(xs []float64) string {
 
 // WriteHTML writes a self-contained interactive HTML canvas viewer with binary float32 payloads.
 func WriteHTML(path string, plots []Plot) error {
+	type wireCoord struct {
+		Name    string `json:"name"`
+		DataB64 string `json:"data_b64"`
+		Log     bool   `json:"log"`
+	}
 	type wirePlot struct {
 		Title   string              `json:"title"`
 		DataB64 string              `json:"data_b64"`
@@ -548,6 +628,8 @@ func WriteHTML(path string, plots []Plot) error {
 		Axes    []string            `json:"axes"`
 		View    map[string]string   `json:"view"`
 		Ticks   map[string][2]int64 `json:"ticks,omitempty"`
+
+		Coord map[string]wireCoord `json:"coord,omitempty"`
 	}
 	wire := make([]wirePlot, len(plots))
 	for i, p := range plots {
@@ -563,6 +645,10 @@ func WriteHTML(path string, plots []Plot) error {
 		if dims == nil {
 			dims = []int64{}
 		}
+		coord := map[string]wireCoord{}
+		for axis, c := range p.Coord {
+			coord[axis] = wireCoord{c.Name, encodeFloat32B64(c.At), geometric(p.places(axis))}
+		}
 		wire[i] = wirePlot{
 			Title:   p.Title,
 			DataB64: encodeFloat32B64(p.Data),
@@ -571,6 +657,7 @@ func WriteHTML(path string, plots []Plot) error {
 			Axes:    axes,
 			View:    view,
 			Ticks:   p.Ticks,
+			Coord:   coord,
 		}
 	}
 	raw, err := json.Marshal(wire)
@@ -650,7 +737,7 @@ function heatRGB(v, lo, hi) {
 
 function fmt(x) {
   if (!Number.isFinite(x)) return 'NaN';
-  return Math.abs(x) >= 1e4 || (Math.abs(x) > 0 && Math.abs(x) < 1e-3) ? x.toExponential(3) : Number(x.toPrecision(4)).toString();
+  return Math.abs(x) >= 1e4 || (Math.abs(x) > 0 && Math.abs(x) < 1e-3) ? x.toExponential(3).replace(/\.?0+e/, 'e') : Number(x.toPrecision(4)).toString();
 }
 
 function makeIndexer(plot) {
@@ -661,11 +748,19 @@ function makeIndexer(plot) {
   for (let i = dims.length - 2; i >= 0; i--) strides[i] = strides[i+1] * dims[i+1];
   const axisPos = {};
   axes.forEach((a, i) => axisPos[a] = i);
-  const ticks = plot.ticks || {};
+  const ticks = plot.ticks || {}, coord = {};
+  for (const [a, c] of Object.entries(plot.coord || {})) coord[a] = { name: c.name, at: decodeF32(c.data_b64), log: c.log };
+  const position = (a, i) => ticks[a] ? ticks[a][0] + i * ticks[a][1] : i;
+  // The value that the plot reads for an entry, or its position before the plan picked a slice.
+  const place = (a, i) => coord[a] ? coord[a].at[position(a, i)] : position(a, i);
   return {
     data,
+    place,
+    isValue: a => a in coord,
+    isLog: a => a in coord && coord[a].log,  // spaced like 1 10 100
+    name: a => coord[a] ? coord[a].name : a,
     dim: a => dims[axisPos[a]],
-    tick: (a, i) => ticks[a] ? ticks[a][0] + i * ticks[a][1] : i,
+    tick: (a, i) => coord[a] ? fmt(place(a, i)) : position(a, i),
     at: coords => {
       let off = 0;
       for (const [a, v] of Object.entries(coords)) off += v * strides[axisPos[a]];
@@ -693,7 +788,7 @@ function renderPlot(plot) {
   const head = document.createElement('div');
   head.className = 'head';
   const shapeStr = axes.map((a, i) => a + '=' + dims[i]).join(' ');
-  const viewStr = plot.view ? Object.entries(plot.view).map(([r, a]) => r + '=' + a).join(' ') : '';
+  const viewStr = plot.view ? Object.entries(plot.view).map(([r, a]) => r + '=' + idx.name(a)).join(' ') : '';
   head.innerHTML = '<div class="title">' + plot.title + '</div><div class="meta">' + (shapeStr ? '[' + shapeStr + ']' : 'scalar') + (viewStr ? '  ·  ' + viewStr : '') + '</div>';
   card.appendChild(head);
 
@@ -708,7 +803,7 @@ function renderPlot(plot) {
   const v = plot.view;
   const frameAx = v.frame || null;
   const nFrames = frameAx ? idx.dim(frameAx) : 1;
-  let frame = 0, playing = false, timer = null, logY = false;
+  let frame = 0, playing = false, timer = null, logY = false, logX = false;
 
   const controls = document.createElement('div');
   controls.className = 'controls';
@@ -721,13 +816,20 @@ function renderPlot(plot) {
     frameLabel = document.createElement('span');
     controls.append(playBtn, slider, frameLabel);
   }
-  if (v.x && !v.y && !v.xy) {
+  const toggle = (text, on, set) => {
     const lbl = document.createElement('label');
     const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.onchange = () => { logY = cb.checked; draw(); };
-    lbl.append(cb, ' Log Y');
+    cb.type = 'checkbox'; cb.checked = on;
+    cb.onchange = () => { set(cb.checked); draw(); };
+    lbl.append(cb, ' ' + text);
     controls.appendChild(lbl);
+  };
+  const xs = [];  // where the entries of a curve lie
+  if (v.x && !v.y && !v.xy) {
+    toggle('Log Y', false, on => logY = on);
+    for (let i = 0; i < idx.dim(v.x); i++) xs.push(idx.place(v.x, i));
+    logX = idx.isLog(v.x);
+    if (idx.isValue(v.x) && !xs.some(x => x <= 0)) toggle('Log X', logX, on => logX = on);
   }
   if (controls.childNodes.length) card.appendChild(controls);
 
@@ -759,17 +861,17 @@ function renderPlot(plot) {
     gridCols = nC;
     grid.style.gridTemplateColumns = 'repeat(' + nC + ', minmax(0, 1fr))';
     for (let r = 0; r < nR; r++) for (let c = 0; c < nC; c++) {
-      panels.push({ coords: { [v.row]: r, [v.col]: c }, label: v.row + '=' + idx.tick(v.row, r) + ' ' + v.col + '=' + idx.tick(v.col, c) });
+      panels.push({ coords: { [v.row]: r, [v.col]: c }, label: idx.name(v.row) + '=' + idx.tick(v.row, r) + ' ' + idx.name(v.col) + '=' + idx.tick(v.col, c) });
     }
   } else if (v.col) {
     const nC = idx.dim(v.col);
     gridCols = Math.min(nC, nC <= 4 ? nC : Math.ceil(Math.sqrt(nC)));
     grid.style.gridTemplateColumns = 'repeat(' + gridCols + ', minmax(0, 1fr))';
-    for (let c = 0; c < nC; c++) panels.push({ coords: { [v.col]: c }, label: v.col + '=' + idx.tick(v.col, c) });
+    for (let c = 0; c < nC; c++) panels.push({ coords: { [v.col]: c }, label: idx.name(v.col) + '=' + idx.tick(v.col, c) });
   } else if (v.row) {
     const nR = idx.dim(v.row);
     grid.style.gridTemplateColumns = 'minmax(0, 1fr)';
-    for (let r = 0; r < nR; r++) panels.push({ coords: { [v.row]: r }, label: v.row + '=' + idx.tick(v.row, r) });
+    for (let r = 0; r < nR; r++) panels.push({ coords: { [v.row]: r }, label: idx.name(v.row) + '=' + idx.tick(v.row, r) });
   } else {
     grid.style.gridTemplateColumns = 'minmax(0, 1fr)';
     panels.push({ coords: {}, label: '' });
@@ -819,11 +921,13 @@ function renderPlot(plot) {
     const nH = idx.dim(v.hue);
     for (let h = 0; h < Math.min(nH, 16); h++) {
       const item = document.createElement('span');
-      item.innerHTML = '<span class="swatch" style="background:' + PALETTE[h % PALETTE.length] + '"></span>' + v.hue + '=' + idx.tick(v.hue, h);
+      item.innerHTML = '<span class="swatch" style="background:' + PALETTE[h % PALETTE.length] + '"></span>' + idx.name(v.hue) + '=' + idx.tick(v.hue, h);
       legend.appendChild(item);
     }
     if (nH > 16) legend.appendChild(document.createTextNode('… (' + nH + ' total)'));
   }
+  // An image keeps its rows and columns evenly spread, so its values are named by the first and the last.
+  const reach = a => idx.name(a) + (idx.isValue(a) ? ' (' + idx.tick(a, 0) + '..' + idx.tick(a, idx.dim(a) - 1) + ')' : '');
   if (v.band) {
     const note = document.createElement('span');
     note.textContent = 'band: ' + v.band + ' (low, mid, high)';
@@ -831,16 +935,16 @@ function renderPlot(plot) {
   }
   if (v.y && v.x && !v.rgb) {
     const note = document.createElement('span');
-    note.textContent = 'scale: ' + fmt(gLo) + ' .. ' + fmt(gHi) + '  |  y=' + v.y + ', x=' + v.x;
+    note.textContent = 'scale: ' + fmt(gLo) + ' .. ' + fmt(gHi) + '  |  y=' + reach(v.y) + ', x=' + reach(v.x);
     legend.appendChild(note);
   } else if (v.y && v.x && v.rgb) {
     const note = document.createElement('span');
-    note.textContent = 'rgb=' + v.rgb + '  |  y=' + v.y + ', x=' + v.x;
+    note.textContent = 'rgb=' + v.rgb + '  |  y=' + reach(v.y) + ', x=' + reach(v.x);
     legend.appendChild(note);
   }
 
   function draw() {
-    if (frameLabel) frameLabel.textContent = frameAx + ' = ' + idx.tick(frameAx, frame) + ' / ' + idx.tick(frameAx, Math.max(0, nFrames - 1));
+    if (frameLabel) frameLabel.textContent = idx.name(frameAx) + ' = ' + idx.tick(frameAx, frame) + ' / ' + idx.tick(frameAx, Math.max(0, nFrames - 1));
     for (const { p, cv } of canvases) {
       const base = Object.assign({}, p.coords, frameAx ? { [frameAx]: frame } : {});
       if (v.xy) drawScatter(cv, base, p.label);
@@ -886,10 +990,10 @@ function renderPlot(plot) {
         const R = idx.at({ ...base, [v.y]: r, [v.x]: c, [v.rgb]: 0 });
         const G = idx.at({ ...base, [v.y]: r, [v.x]: c, [v.rgb]: 1 });
         const B = idx.at({ ...base, [v.y]: r, [v.x]: c, [v.rgb]: 2 });
-        readout.textContent = (plabel ? plabel + '  ' : '') + v.y + '=' + idx.tick(v.y, r) + ', ' + v.x + '=' + idx.tick(v.x, c) + ' → rgb(' + fmt(R) + ', ' + fmt(G) + ', ' + fmt(B) + ')';
+        readout.textContent = (plabel ? plabel + '  ' : '') + idx.name(v.y) + '=' + idx.tick(v.y, r) + ', ' + idx.name(v.x) + '=' + idx.tick(v.x, c) + ' → rgb(' + fmt(R) + ', ' + fmt(G) + ', ' + fmt(B) + ')';
       } else {
         const val = idx.at({ ...base, [v.y]: r, [v.x]: c });
-        readout.textContent = (plabel ? plabel + '  ' : '') + v.y + '=' + idx.tick(v.y, r) + ', ' + v.x + '=' + idx.tick(v.x, c) + ' → ' + fmt(val);
+        readout.textContent = (plabel ? plabel + '  ' : '') + idx.name(v.y) + '=' + idx.tick(v.y, r) + ', ' + idx.name(v.x) + '=' + idx.tick(v.x, c) + ' → ' + fmt(val);
       }
     };
   }
@@ -930,7 +1034,12 @@ function renderPlot(plot) {
       const a = logY ? Math.log10(Math.max(y, 1e-12)) : y;
       return padT + (yMax - a) / Math.max(yMax - yMin, 1e-12) * plotH;
     };
-    const mapX = x => padL + (nX > 1 ? x / (nX - 1) : 0.5) * plotW;
+    // Entries lie by their place along x, which is even for positions.
+    const flat = x => logX ? Math.log10(x) : x, back = x => logX ? Math.pow(10, x) : x;
+    const placed = xs.filter(Number.isFinite).map(flat);
+    const xMin = placed.reduce((a, b) => Math.min(a, b), Infinity), xMax = placed.reduce((a, b) => Math.max(a, b), -Infinity);
+    const mapPlace = x => padL + (xMax > xMin ? (flat(x) - xMin) / (xMax - xMin) : 0.5) * plotW;
+    const mapX = i => mapPlace(xs[i]);
 
     const borderCol = getComputedStyle(document.body).getPropertyValue('--border');
     const mutedCol = getComputedStyle(document.body).getPropertyValue('--muted');
@@ -958,11 +1067,17 @@ function renderPlot(plot) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     const xTicks = Math.min(nX, 5);
-    for (let k = 0; k < xTicks; k++) {
+    if (idx.isValue(v.x)) {
+      // Powers of ten on a logarithmic axis with several, otherwise five even places.
+      const from = Math.ceil(xMin - 1e-6), powers = Math.floor(xMax + 1e-6) - from;
+      let marks = xMax > xMin ? [0, 1, 2, 3, 4].map(k => xMin + k / 4 * (xMax - xMin)) : [xMin];
+      if (logX && powers >= 1) marks = Array.from({ length: powers + 1 }, (_, k) => from + k).filter((_, k) => k % Math.ceil(powers / 6) === 0);
+      for (const m of marks) ctx.fillText(fmt(back(m)), mapPlace(back(m)), padT + plotH + 6);
+    } else for (let k = 0; k < xTicks; k++) {
       const xi = xTicks > 1 ? Math.round(k * (nX - 1) / (xTicks - 1)) : 0;
       ctx.fillText(String(idx.tick(v.x, xi)), mapX(xi), padT + plotH + 6);
     }
-    ctx.fillText(v.x, padL + plotW / 2, H - 14);
+    ctx.fillText(idx.name(v.x), padL + plotW / 2, H - 14);
 
     // Clip plotted geometry strictly inside the axes box.
     ctx.save();
@@ -976,17 +1091,17 @@ function renderPlot(plot) {
         ctx.fillStyle = col + '33';
         ctx.beginPath();
         let any = false;
-        for (let x = 0; x < nX; x++) if (Number.isFinite(high[x])) {
+        for (let x = 0; x < nX; x++) if (Number.isFinite(high[x]) && Number.isFinite(xs[x])) {
           const px = mapX(x), py = mapY(high[x]);
           if (!any) { ctx.moveTo(px, py); any = true; } else ctx.lineTo(px, py);
         }
-        for (let x = nX - 1; x >= 0; x--) if (Number.isFinite(low[x])) ctx.lineTo(mapX(x), mapY(low[x]));
+        for (let x = nX - 1; x >= 0; x--) if (Number.isFinite(low[x]) && Number.isFinite(xs[x])) ctx.lineTo(mapX(x), mapY(low[x]));
         if (any) { ctx.closePath(); ctx.fill(); }
       }
       ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
       let started = false;
       for (let x = 0; x < nX; x++) {
-        if (!Number.isFinite(mid[x]) || (logY && mid[x] <= 0)) { started = false; continue; }
+        if (!Number.isFinite(mid[x]) || !Number.isFinite(xs[x]) || (logY && mid[x] <= 0)) { started = false; continue; }
         const px = mapX(x), py = mapY(mid[x]);
         if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
       }
@@ -996,13 +1111,14 @@ function renderPlot(plot) {
 
     cv.onmousemove = ev => {
       const rect = cv.getBoundingClientRect();
-      const rel = ((ev.clientX - rect.left) / rect.width * W - padL) / plotW;
-      const x = Math.min(nX - 1, Math.max(0, Math.round(rel * Math.max(0, nX - 1))));
+      const px = (ev.clientX - rect.left) / rect.width * W;
+      let x = 0;
+      for (let i = 1; i < nX; i++) if (Math.abs(mapX(i) - px) < Math.abs(mapX(x) - px) || !Number.isFinite(xs[x])) x = i;
       const vals = series.slice(0, 8).map((s, h) => {
-        const pre = v.hue ? v.hue + '=' + idx.tick(v.hue, h) + ':' : '';
+        const pre = v.hue ? idx.name(v.hue) + '=' + idx.tick(v.hue, h) + ':' : '';
         return v.band ? pre + fmt(s.mid[x]) + ' [' + fmt(s.low[x]) + '..' + fmt(s.high[x]) + ']' : pre + fmt(s.mid[x]);
       }).join('  ');
-      readout.textContent = (plabel ? plabel + '  ' : '') + v.x + '=' + idx.tick(v.x, x) + ' → ' + vals;
+      readout.textContent = (plabel ? plabel + '  ' : '') + idx.name(v.x) + '=' + idx.tick(v.x, x) + ' → ' + vals;
     };
   }
 

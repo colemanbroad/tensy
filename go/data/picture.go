@@ -155,9 +155,18 @@ func (s Screen) scale(lo, hi float64) string {
 	return fmt.Sprintf("%.3g %s %.3g\n", lo, strings.TrimSuffix(bar, "\n"), hi)
 }
 
-// curve draws a list from left to right, between its smallest and its largest number.
+// even spreads n places from 0 to 1.
+func even(n int) []float64 {
+	at := make([]float64, n)
+	for i := range at {
+		at[i] = float64(i) / float64(max(n-1, 1))
+	}
+	return at
+}
+
+// curve draws a list between its smallest and its largest number, with each entry at its place from the left at 0 to the right at 1.
 // The scale is logarithmic if they are positive and more than a factor of 1000 apart.
-func (s Screen) curve(list []float64, lo, hi float64) string {
+func (s Screen) curve(list, at []float64, lo, hi float64) string {
 	labels := [8]string{0: fmt.Sprintf("%.3g", hi), 7: fmt.Sprintf("%.3g", lo)}
 	height := func(x float64) float64 { return x }
 	if lo > 0 && hi > 1000*lo {
@@ -167,20 +176,22 @@ func (s Screen) curve(list []float64, lo, hi float64) string {
 	p := picture{rows: 4 * int64(len(labels)), cols: 2 * int64(max(8, min(72, s.Width-side-1))), parts: 1}
 	p.data = make([]float64, p.rows*p.cols)
 	var x0, y0 float64
+	joined := false
 	for i, v := range list {
-		x := float64(i) / float64(len(list)-1) * float64(p.cols-1)
+		x := at[i] * float64(p.cols-1)
 		y := (height(hi) - height(v)) / (height(hi) - height(lo)) * float64(p.rows-1)
-		if finite(v) {
-			if i == 0 || !finite(list[i-1]) {
+		drawn := finite(v) && finite(x)
+		if drawn {
+			if !joined {
 				x0, y0 = x, y
 			}
-			n := math.Ceil(max(x-x0, math.Abs(y-y0), 1))
+			n := math.Ceil(max(math.Abs(x-x0), math.Abs(y-y0), 1))
 			for k := range int(n) + 1 { // a line from the last point
 				t := float64(k) / n
 				p.data[int64(y0+t*(y-y0)+0.5)*p.cols+int64(x0+t*(x-x0)+0.5)] = 1
 			}
 		}
-		x0, y0 = x, y
+		x0, y0, joined = x, y, drawn
 	}
 	var out strings.Builder
 	for i, line := range strings.Split(strings.TrimSuffix(p.dots(), "\n"), "\n") {

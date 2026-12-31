@@ -333,7 +333,7 @@ func (a Array) pages(axes []string, screen Screen) (n int64, drawn bool, page fu
 	return n, drawn, func(i int64) string {
 		var out strings.Builder
 		if len(a.Dims) == 1 && cols > most && !condition && screen.Colors > 0 && lo < hi {
-			out.WriteString(screen.curve(a.Data, lo, hi))
+			out.WriteString(screen.curve(a.Data, even(len(a.Data)), lo, hi))
 		}
 		at, left := "", i
 		for k, d := range slices.Backward(outer) {

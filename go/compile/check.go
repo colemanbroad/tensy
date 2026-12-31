@@ -264,11 +264,19 @@ func (r *Report) Plan(p plan.Plan) (errs []*syntax.Error) {
 	mismatch := make([]*syntax.Error, len(p))
 	mismatchCount := make([]int, len(p))
 
+	var sources []source
+	for _, x := range r.Places {
+		b1 := x.Kind == "variable" || x.Kind == "function"
+		if b1 && len(x.Path) > 1 && len(x.Leaves) == 1 && len(x.Leaves[0]) == 1 {
+			sources = append(sources, source{path: x.Path, axis: x.Leaves[0][0]})
+		}
+	}
 	checkView := func(rule plan.Rule, label string, axes []string) *syntax.Error {
 		if slices.Contains(axes, "...") {
 			return nil
 		}
-		return validateView(rule, label, axes, nil)
+		_, _, err := viewed(rule, label, axes, nil, sources)
+		return err
 	}
 
 	for _, x := range r.Places {

@@ -1,5 +1,5 @@
 # Trains the network of spiral.tensy with eight learning rates at once.
-# Run it with `tensy run sweep.tensy`.
+# Run it with `tensy run sweep.tensy`, or draw the losses with `tensy run sweep.tensy sweep.plan`.
 
 index
     r             # learning rate

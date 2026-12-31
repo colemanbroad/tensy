@@ -106,6 +106,12 @@ func TestPlotRules(t *testing.T) {
 	if !p[0].IsResult() || p[2].IsResult() {
 		t.Fatalf("IsResult wrong: p[0]=%v p[2]=%v", p[0].IsResult(), p[2].IsResult())
 	}
+	r := parse(t, "out: plot x=main/lr hue=c").Resolver()
+	for path, want := range map[string]bool{"main/lr": true, "main/net/main/lr": true, "net/lr": false, "main/c": true, "main/d": false} {
+		if r.Reads(strings.Split(path, "/")) != want {
+			t.Errorf("a plot reads coordinates from %s: %v", path, !want)
+		}
+	}
 	for line, want := range map[string]string{
 		"out: plot":                "plot needs role=index pairs",
 		"out: plot x":              "write plot roles as role=index",

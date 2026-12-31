@@ -718,6 +718,15 @@ The output keeps the axis `r`, so entry `r` is the final loss for
 `lr[r]`. The prefix `spiral.` refers to definitions in the adjacent
 file [spiral.tensy](examples/spiral.tensy).
 
+[`sweep.plan`](examples/sweep.plan) draws these losses against the learning
+rates, instead of the positions 0 to 7:
+
+```text
+out_1: plot x=lr
+```
+
+![The loss after training as a falling curve over learning rates from 0.001 to 3.162](docs/pictures/sweep.svg)
+
 ## Logging, memory and precision
 
 A `.plan` file is a list of rules of the form `<path>: <settings>`. Each
