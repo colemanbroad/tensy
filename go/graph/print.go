@@ -477,14 +477,9 @@ func (p *printer) write(n *Node) {
 			exact = ", precision = [HIGHEST, HIGHEST]"
 		}
 		a, b, typA, typB := in(0), in(1), n.In[0].typ(), n.In[1].typ()
-		if !p.gpu && n.In[0].DT != n.DT { // XLA's CPU backend cannot add up products of bf16 in f32
-			wide := func(x *Node, name string) (string, string) {
-				out, typ := p.fresh(), Type(x.Dims, n.DT)
-				p.line("%s = stablehlo.convert %s : (%s) -> %s%s", out, name, x.typ(), typ, p.loc(n))
-				return out, typ
-			}
-			a, typA = wide(n.In[0], a)
-			b, typB = wide(n.In[1], b)
+		if !p.gpu { // XLA's CPU backend cannot add up products of bf16 in f32
+			a, typA = p.wide(n, 0)
+			b, typB = p.wide(n, 1)
 		}
 		put("stablehlo.dot_general %s, %s, %scontracting_dims = [%s] x [%s]%s : (%s, %s) -> %s",
 			a, b, batch, list(overA), list(overB), exact, typA, typB, n.typ())
@@ -499,8 +494,10 @@ func (p *printer) write(n *Node) {
 		if n.exact() {
 			exact = ", precision_config = [#stablehlo<precision HIGHEST>, #stablehlo<precision HIGHEST>]"
 		}
+		a, typA := p.wide(n, 0) // StableHLO has no convolution of bf16 that adds up in f32
+		b, typB := p.wide(n, 1)
 		put("stablehlo.convolution(%s, %s) dim_numbers = [b, %s, f]x[%s, i, o]->[b, %s, f], window = {stride = [%s], pad = [%s], lhs_dilate = [%s], rhs_dilate = [%s]} {batch_group_count = 1 : i64, feature_group_count = 1 : i64%s} : (%s, %s) -> %s",
-			in(0), in(1), space, space, space, list(c.Stride), strings.Join(pads, ", "), list(c.DilA), list(c.DilB), exact, n.In[0].typ(), n.In[1].typ(), n.typ())
+			a, b, space, space, space, list(c.Stride), strings.Join(pads, ", "), list(c.DilA), list(c.DilB), exact, typA, typB, n.typ())
 	case "attention", "attention_back":
 		p.call(n, out)
 	case "at", "put":
@@ -534,6 +531,17 @@ func (p *printer) write(n *Node) {
 		}
 		put("stablehlo.%s %s : %s", n.Op, strings.Join(names, ", "), n.typ())
 	}
+}
+
+// wide gives operand i of n the format of its result, and returns its name and type.
+func (p *printer) wide(n *Node, i int) (name, typ string) {
+	x := n.In[i]
+	if x.DT == n.DT {
+		return p.names[x], x.typ()
+	}
+	name, typ = p.fresh(), Type(x.Dims, n.DT)
+	p.line("%s = stablehlo.convert %s : (%s) -> %s%s", name, p.names[x], x.typ(), typ, p.loc(n))
+	return name, typ
 }
 
 func (p *printer) call(n *Node, out string) {

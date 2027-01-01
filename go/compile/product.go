@@ -524,12 +524,16 @@ func (s *scope) convolve(at syntax.Pos, fs []*Val, over []string, dt string) *Va
 	batchDims, batchAll := lens(x, batch)
 	inDims, inAll := lens(x, in)
 	outDims, outAll := lens(w, out)
-	wide := func(n *graph.Node) *graph.Node {
-		return s.g.Convert(s.g.Convert(n, dt), s.mode.Accumulate)
+	sum := s.mode.Accumulate
+	operand := func(n *graph.Node) *graph.Node {
+		if n = s.g.Convert(n, dt); dt == "bf16" && sum == "f32" {
+			return n // as for products
+		}
+		return s.g.Convert(n, sum)
 	}
 	size := y.Node.Dims[:k]
 	n := s.arrange(y, slices.Concat(batch, space, in), slices.Concat(batchDims, size, inDims))
-	n = s.g.Reshape(wide(n), slices.Concat([]int64{batchAll}, size, []int64{inAll}))
+	n = s.g.Reshape(n, slices.Concat([]int64{batchAll}, size, []int64{inAll}))
 	step := func(t int, a string) int64 { return steps[t][slices.Index(free, a)] }
 	for i, w := range kernels {
 		one := graph.Conv{DilA: slices.Repeat([]int64{1}, k), Stride: slices.Repeat([]int64{1}, k), DilB: slices.Repeat([]int64{1}, k), Lo: make([]int64, k), Hi: make([]int64, k)}
@@ -550,8 +554,8 @@ func (s *scope) convolve(at syntax.Pos, fs []*Val, over []string, dt string) *Va
 		}
 		ownDims, _ := lens(w, own)
 		kernel := s.arrange(w, slices.Concat(own, in, out), slices.Concat(ownDims, inDims, outDims))
-		kernel = s.g.Reshape(wide(kernel), slices.Concat(shape, []int64{inAll, outAll}))
-		n = s.g.Convolve(n, s.g.Reverse(kernel, turned), one, s.mode.Coarse)
+		kernel = s.g.Reshape(operand(kernel), slices.Concat(shape, []int64{inAll, outAll}))
+		n = s.g.Convolve(operand(n), s.g.Reverse(kernel, turned), one, sum, s.mode.Coarse)
 	}
 	var turned []int
 	for t, a := range places {

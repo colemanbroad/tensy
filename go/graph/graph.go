@@ -773,7 +773,8 @@ type Conv struct{ Stride, Lo, Hi, DilA, DilB []int64 }
 
 func spread(n, gap int64) int64 { return max(0, (n-1)*gap+1) }
 
-func (g *Graph) Convolve(a, b *Node, c Conv, coarse string) *Node {
+// Convolve adds up in the format dt, which can be wider than that of a and b, as in Dot.
+func (g *Graph) Convolve(a, b *Node, c Conv, dt, coarse string) *Node {
 	k := len(c.Stride)
 	dims := []int64{a.Dims[0]}
 	for i := range k {
@@ -782,9 +783,36 @@ func (g *Graph) Convolve(a, b *Node, c Conv, coarse string) *Node {
 	}
 	dims = append(dims, b.Dims[k+1])
 	if !g.GPU && k == 1 && c.short(b) && b.Dims[1] >= many*b.Dims[0] {
-		return g.product(a, b, c, coarse)
+		return g.product(a, b, c, dt, coarse)
 	}
-	return g.intern(&Node{Op: "conv", S: coarse, In: []*Node{a, b}, Dims: dims, DT: a.DT, Conv: &c})
+	return g.intern(&Node{Op: "conv", S: coarse, In: []*Node{a, b}, Dims: dims, DT: dt, Conv: &c})
+}
+
+// Store rounds x to a format, and nothing may use x otherwise. Convolutions of bf16 on a GPU then round their sums themselves, which is faster.
+func (g *Graph) Store(x *Node, dt string) *Node {
+	if g.GPU && dt == "bf16" {
+		if y := g.rounded(x); y != nil {
+			return y
+		}
+	}
+	return g.Convert(x, dt)
+}
+
+// rounded returns x in bf16 if it is a convolution of bf16 that adds up in f32, perhaps in another layout, or nil.
+func (g *Graph) rounded(x *Node) *Node {
+	switch x.Op {
+	case "conv":
+		if x.DT == "f32" && x.In[0].DT == "bf16" {
+			defer g.within(x.Loc)()
+			return g.Convolve(x.In[0], x.In[1], *x.Conv, "bf16", x.S)
+		}
+	case "reshape", "transpose", "reverse":
+		if y := g.rounded(x.In[0]); y != nil {
+			defer g.within(x.Loc)()
+			return g.intern(&Node{Op: x.Op, In: []*Node{y}, Dims: x.Dims, DT: y.DT, Ax: x.Ax})
+		}
+	}
+	return nil
 }
 
 // many channels make a product of matrices faster than a convolution on a CPU.
@@ -797,7 +825,7 @@ func (c Conv) short(b *Node) bool {
 }
 
 // product is a convolution as one product of matrices, with the entries under the kernel side by side.
-func (g *Graph) product(a, b *Node, c Conv, coarse string) *Node {
+func (g *Graph) product(a, b *Node, c Conv, dt, coarse string) *Node {
 	k := len(c.Stride)
 	var under []*Node
 	for entry := range size(b.Dims[:k]) {
@@ -810,7 +838,7 @@ func (g *Graph) product(a, b *Node, c Conv, coarse string) *Node {
 		under = append(under, g.Pad(a, 0, lo, hi, make([]int64, k+2)))
 	}
 	w := g.Reshape(b, []int64{size(b.Dims[:k+1]), b.Dims[k+1]})
-	return g.Dot(g.Concat(under, k+1), w, nil, nil, []int{k + 1}, []int{0}, a.DT, coarse)
+	return g.Dot(g.Concat(under, k+1), w, nil, nil, []int{k + 1}, []int{0}, dt, coarse)
 }
 
 // ---- indexing ----

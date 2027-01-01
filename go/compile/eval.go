@@ -995,7 +995,7 @@ func (s *scope) store(v *Val) *Val {
 	return v.each(func(x *Val) *Val {
 		out := *x
 		if graph.Float(x.Node.DT) {
-			out.Node = s.g.Convert(x.Node, s.mode.Storage)
+			out.Node = s.g.Store(x.Node, s.mode.Storage)
 		}
 		return &out
 	})

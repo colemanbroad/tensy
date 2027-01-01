@@ -266,12 +266,14 @@ alone sets what the program starts with.
 
 The backward pass uses the formats of the values that it differentiates.
 
-The compiler emits StableHLO conversions. For native convolutions and dots
-other than BF16 to FP32, it converts compute operands to the accumulation
-format before the operation. Choosing a narrower accumulator can therefore
-round operands again. On a CPU, it also widens the operands of dots from BF16 to
-FP32, which doesn't change what they return. The backend controls physical buffers, fusion and
-instruction selection. Measure memory and speed on the intended device.
+The compiler emits StableHLO conversions. Products of matrices and convolutions can
+multiply in BF16 and add up in FP32. For other pairs of formats, it converts compute
+operands to the accumulation format before the operation. Choosing a narrower
+accumulator can therefore round operands again. A GPU rounds the sums of a BF16
+convolution to BF16 by itself, so the compiler asks for that if only the rounded sums
+are needed, as with `storage bf16`. On a CPU, it widens the operands from BF16 to
+FP32 first, which doesn't change what they return. The backend controls physical buffers,
+fusion and instruction selection. Measure memory and speed on the intended device.
 
 ## f32 on a GPU
 

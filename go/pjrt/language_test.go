@@ -736,6 +736,49 @@ largest(x[i]) = max{i} (x if x > 0 else -inf)
 	}
 }
 
+// A convolution multiplies in 16 bits where a plan asks for that. On a GPU it also rounds its sums, if only the rounded ones are needed.
+func TestConvolutionFormats(t *testing.T) {
+	files := load(t, "", "f(x[p c], w[u c c']) = sum{p c'} conv(x, w)^2\n")
+	in := map[string][]float64{"x": {1, 2, 0, -1, 1, 1, 2, 0}, "w": {1, 0, 0, 1, 1, 1, -1, 0, 2, 0, 0, 1}}
+	types := regexp.MustCompile(`stablehlo.convolution.*: \(tensor<[0-9x]*x(\w+)>, tensor<[0-9x]*x(\w+)>\) -> tensor<[0-9x]*x(\w+)>`)
+	half, full, double := "bf16 bf16 bf16", "f32 f32 f32", "f64 f64 f64"
+	for _, c := range []struct {
+		rule        string
+		there, back string // the formats on a GPU, forward and backward
+		cpu         string
+		exact       bool // whether they ask for all bits of f32
+	}{
+		{"*: storage bf16; compute bf16; accumulate f32", half, half, full, false},
+		{"*: compute bf16; accumulate f32", full, half, full, false}, // the result of conv keeps its bits
+		{"*: bf16", half, half, half, false},
+		{"*: bf16; accumulate f64", double, double, double, false},
+		{"*: storage bf16", full, full, full, true},
+	} {
+		for _, arg := range []string{"x", "w"} {
+			o := compile.Options{Float: "f64", Grad: arg, Dims: map[string]int64{"p": 4, "c": 2, "u": 3, "c'": 2}}
+			want := run(t, compiled(t, files, "f", o), in)
+			o.Float, o.Plan = "f32", planned(t, c.rule)
+			for _, o.GPU = range []bool{false, true} {
+				p := compiled(t, files, "f", o)
+				var got []string
+				for _, m := range types.FindAllStringSubmatch(p.MLIR, -1) {
+					got = append(got, strings.Join(m[1:], " "))
+				}
+				formats := []string{c.cpu, c.cpu}
+				if o.GPU {
+					formats = []string{c.there, c.back}
+				}
+				if !slices.Equal(got, formats) || strings.Contains(p.MLIR, "HIGHEST") != c.exact {
+					t.Errorf("%s, gradient of %s, GPU %v: convolutions in %q, want %q", c.rule, arg, o.GPU, got, formats)
+				}
+				if outs := run(t, p, in); !slices.EqualFunc(outs, want, near) {
+					t.Errorf("%s, gradient of %s, GPU %v: %v, want %v", c.rule, arg, o.GPU, outs, want)
+				}
+			}
+		}
+	}
+}
+
 // Logs, loops and layouts leave the results alone, and formats only round them.
 func TestOptions(t *testing.T) {
 	files := load(t, "", "f(x[b i], w[i o])\n    h = x *i w\n    y = act(h)\n    fold i < x.i with s = 0:\n        s + sum{b o} y^2\nact(h[...])\n    z = tanh(h)\n    z + 1\ng(x[b i]) = x * 2\nfirst(x[i]) = x[i=0]\n")

@@ -357,7 +357,7 @@ func (t *tape) conv(n, d *Node) {
 	a, b, k := n.In[0], n.In[1], len(n.Conv.Stride)
 	if !g.GPU && c.short(b) && min(b.Dims[k], b.Dims[k+1]) >= many {
 		x, w := g.Alias(a), g.Alias(b)
-		for i, p := range g.VJP([]*Node{g.product(x, w, *c, n.S)}, []*Node{d}, []*Node{x, w}) {
+		for i, p := range g.VJP([]*Node{g.product(x, w, *c, n.DT, n.S)}, []*Node{d}, []*Node{x, w}) {
 			t.give(n.In[i], p)
 		}
 		return
@@ -374,7 +374,8 @@ func (t *tape) conv(n, d *Node) {
 			hi[i] = wideA + wideB - 1 - wideOut - lo[i]
 		}
 		flipped := g.Transpose(g.Reverse(b, space), append(seq(0, k), k+1, k))
-		t.give(a, g.Convolve(d, flipped, Conv{c.DilA, slices.Clone(lo), slices.Clone(hi), c.Stride, c.DilB}, n.S))
+		p := g.Convolve(g.Convert(d, b.DT), flipped, Conv{c.DilA, slices.Clone(lo), slices.Clone(hi), c.Stride, c.DilB}, n.DT, n.S)
+		t.give(a, g.Store(p, a.DT))
 	}
 	if t.active[b] {
 		for i := range k {
@@ -383,9 +384,9 @@ func (t *tape) conv(n, d *Node) {
 			hi[i] = wideOut - wideA + wideB - lo[i] - 1
 		}
 		swap := slices.Concat([]int{k + 1}, seq(1, k), []int{0})
-		kernel := g.Transpose(d, slices.Concat(seq(1, k), []int{0, k + 1}))
-		p := g.Convolve(g.Transpose(a, swap), kernel, Conv{c.DilB, slices.Clone(lo), slices.Clone(hi), c.DilA, c.Stride}, n.S)
-		t.give(b, g.Transpose(p, slices.Concat(seq(1, k), []int{0, k + 1})))
+		kernel := g.Transpose(g.Convert(d, a.DT), slices.Concat(seq(1, k), []int{0, k + 1}))
+		p := g.Convolve(g.Transpose(a, swap), kernel, Conv{c.DilB, slices.Clone(lo), slices.Clone(hi), c.DilA, c.Stride}, n.DT, n.S)
+		t.give(b, g.Store(g.Transpose(p, slices.Concat(seq(1, k), []int{0, k + 1})), b.DT))
 	}
 }
 
