@@ -320,7 +320,7 @@ lists every attention of a program with the same answers.
 | cuDNN takes | |
 | --- | --- |
 | Formats | Queries, keys, weights, values, bias and result in BF16 |
-| Channels | The same number for queries, keys and values: a multiple of 8, and at most 128 |
+| Channels | The same number for queries, keys and values: a multiple of 8, and at most 120 |
 | Scores | A product, times a number, plus a bias, with or without a mask |
 | With a mask or bias | An even number of queries and an even number of keys |
 
@@ -330,6 +330,15 @@ attention in FP32, runs as written. Weights that you log are computed besides, a
 change the result. cuDNN keeps more bits between the two products than the plan asks for,
 so the results differ a little from those of a CPU. Where a mask hides every key of a
 query, cuDNN returns meaningless numbers instead of NaN.
+
+cuDNN's gradient of the queries can be far off by itself. It rounds the gradient of the
+scores to BF16, which then no longer adds up to 0 over the keys, so the mean key leaks
+in ([arXiv 2609.34272](https://arxiv.org/abs/2609.34272)). In a trained 3D vision
+transformer, that gradient was off by up to 3.4 times its size in the deeper blocks, with
+cuDNN 9.24 and 9.29, and with PyTorch's other fused kernels too. Tensy repairs it: it
+centers the keys, measures the leak in an extra channel and takes it out with the mean key.
+That brought the error to 0.3 %, below the 1 to 6 % of attention written out in BF16. The
+extra channel is why heads can have at most 120 channels.
 
 cuDNN looks at all pairs that it gets, also hidden ones. To save work with attention to near
 neighbors, cut the array into blocks, let each block read itself and a margin, and hide

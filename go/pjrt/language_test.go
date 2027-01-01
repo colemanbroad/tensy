@@ -571,7 +571,7 @@ func TestRequiredFusion(t *testing.T) {
 		{"f", "*: storage bf16; compute bf16; accumulate f32\nf/y: storage f32\n**: fused", map[string]int64{"t": 5, "s": 7, "d": 8, "e": 8}, "a.plan:3:1: 'f/y/attn' is not one call of cuDNN: its queries, keys, weights and values have to be stored and computed in bf16"},
 		{"f", "attn: compute bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8, "e": 8}, "a.plan:1:1: 'f/y/attn' is not one call of cuDNN: its queries, keys, weights and values have to be stored and computed in bf16"},
 		{"f", "f: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8, "e": 16}, "a.plan:1:1: 'f/y/attn' is not one call of cuDNN: its values have 16 channels, and its queries and keys 8"},
-		{"f", "f: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 12, "e": 12}, "a.plan:1:1: 'f/y/attn' is not one call of cuDNN: its queries and keys have 12 channels, and cuDNN takes a multiple of 8 up to 128"},
+		{"f", "f: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 12, "e": 12}, "a.plan:1:1: 'f/y/attn' is not one call of cuDNN: its queries and keys have 12 channels, and cuDNN takes a multiple of 8 up to 120"},
 		{"g", "g: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8}, "a.plan:1:1: 'g' is not one call of cuDNN: its scores go through 'tanh', and may only be a product times a number, plus a bias, with a mask"},
 		{"h", "h: bf16; accumulate f32; fused", map[string]int64{"t": 5, "s": 7, "d": 8}, "a.plan:1:1: 'h' is not one call of cuDNN: its mask has to give hidden pairs a score of -inf"},
 		{"main", "main: bf16\nmean: fused", map[string]int64{"t": 5, "d": 8}, "a.plan:2:1: 'mean' matches no attention"},

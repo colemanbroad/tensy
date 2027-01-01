@@ -11,10 +11,10 @@ import (
 
 // cuDNN computes softmax(scale * q·k + bias) · v on NVIDIA GPUs without storing the weights of all pairs, and leaves
 // out the pairs that a mask hides. The operation "attention" does that for [b n t h] queries and [b n s h] keys and
-// values. A mask or bias follows them as [b n t s], where b and n are 1 if it is the same for all. Its results are the
-// [b n t h] output and a number per query that "attention_back" reads, which turns the gradient of the output into those
-// of q, k and v, and of the bias if S says so. Both are written as calls of functions with plain operations inside,
-// which the caller may replace by cuDNN's.
+// values. A mask or bias follows them as [b n t s], where b and n are 1 if it is the same for all. Its result is the
+// [b n t h] output. "attention_back" turns the gradient of the output into those of q, k and v, and of the bias if S says
+// so. Both are written as calls of functions with plain operations inside, which the caller may replace by cuDNN's. The
+// caller repairs cuDNN's gradient of the queries with an extra channel, which leaves room for 120.
 
 // through follows x back over rounding and transposes. Axis i of x is axis ax[i] of the result.
 func through(x *Node) (*Node, []int) {
@@ -312,8 +312,8 @@ func (g *Graph) fit(s scores, v *Node, batch, queries, keys, batchV, overV, free
 	length := func(x *Node, axes []int) int64 { return size(permute(x.Dims, axes)) }
 	rows, cols, h := length(q, freeQ), length(k, freeK), length(q, overQ)
 	switch {
-	case h%8 != 0 || h > 128:
-		return fmt.Sprintf("its queries and keys have %d channels, and cuDNN takes a multiple of 8 up to 128", h), nil
+	case h%8 != 0 || h > 120:
+		return fmt.Sprintf("its queries and keys have %d channels, and cuDNN takes a multiple of 8 up to 120", h), nil
 	case h != length(v, freeV):
 		return fmt.Sprintf("its values have %d channels, and its queries and keys %d", length(v, freeV), h), nil
 	case (s.mask != nil || s.bias != nil) && (rows%2 != 0 || cols%2 != 0):
@@ -406,7 +406,7 @@ func (g *Graph) fuse(x *Node) *Node {
 func (n *Node) extras() (mask, bias *Node) {
 	end := len(n.In)
 	if n.Op == "attention_back" {
-		end -= 3
+		end -= 2
 	}
 	for _, x := range n.In[3:end] {
 		if x.DT == "i1" {
@@ -425,15 +425,13 @@ func (g *Graph) part(n *Node, i int) *Node {
 		_, like = n.extras()
 	} else if n.Op == "attention_back" {
 		like = n.In[i]
-	} else if i == 1 {
-		like = &Node{Dims: n.Dims[:3], DT: "f32"}
 	}
 	return g.intern(&Node{Op: "get", In: []*Node{n}, I: int64(i), Dims: like.Dims, DT: like.DT})
 }
 
 // attentionBack turns the gradient d of the output into those of the inputs. S names the bias if it needs one too.
 func (g *Graph) attentionBack(n, d *Node, bias bool) *Node {
-	back := &Node{Op: "attention_back", In: slices.Concat(n.In, []*Node{g.part(n, 1), g.part(n, 0), d}), Dims: n.Dims, DT: n.DT, F: n.F}
+	back := &Node{Op: "attention_back", In: slices.Concat(n.In, []*Node{g.part(n, 0), d}), Dims: n.Dims, DT: n.DT, F: n.F}
 	if bias {
 		back.S = "bias"
 	}
@@ -493,7 +491,7 @@ func (t *tape) attention(n *Node, d []*Node) {
 	}
 	in, wrt := slices.Clone(n.In), []int{}
 	for i, x := range in {
-		if Float(x.DT) && i != len(in)-3 && i != len(in)-2 { // the gradient is computed from the inputs here, and not from the results
+		if Float(x.DT) && i != len(in)-2 { // the gradient is computed from the inputs here, and not from the output
 			in[i], wrt = g.Alias(x), append(wrt, i)
 		}
 	}
@@ -529,7 +527,7 @@ func (n *Node) function() (name string, write func() string) {
 		}
 		if n.Op == "attention" {
 			mask, bias := (&Node{Op: n.Op, In: x}).extras()
-			return g.printer().function("private @"+name, x, []*Node{g.plain(x[0], x[1], x[2], mask, bias, n.F), g.Fill(0, q[:3], "f32")}, nil)
+			return g.printer().function("private @"+name, x, []*Node{g.plain(x[0], x[1], x[2], mask, bias, n.F)}, nil)
 		}
 		return g.printer().function("private @"+name, x, g.plainBack(n, x), nil)
 	}

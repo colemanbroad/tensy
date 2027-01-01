@@ -549,7 +549,7 @@ func (p *printer) call(n *Node, out string) {
 	for _, x := range n.In {
 		in, from = append(in, p.names[x]), append(from, x.typ())
 	}
-	to := []string{n.typ(), Type(n.Dims[:3], "f32")}
+	to := []string{n.typ()}
 	if n.Op == "attention_back" {
 		to = from[:3:3]
 		if _, bias := n.extras(); n.S == "bias" {

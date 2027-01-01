@@ -107,18 +107,31 @@ def extras(arrays):
         found["bias"] = jnp.maximum(found["bias"], cudnn.get_large_negative_number(found["bias"].dtype))
     return found
 
-## softmax(scale * q·k + bias) · v for q, k and v in Batch Head Tok Channel, and what the gradient needs of it.
-def attention(scale, q, k, v, *extra):
-    return cudnn.dot_product_attention(q, k, v, **extras(extra), scale=scale, qkv_layout="BNTH", return_residual=True)
+## softmax(scale * q·k + bias) · v for q, k and v in Batch Head Tok Channel. With stats, also a number per query that kernel_back reads.
+def attention(scale, q, k, v, *extra, stats=False):
+    return cudnn.dot_product_attention(q, k, v, **extras(extra), scale=scale, qkv_layout="BNTH", return_residual=stats)
 
-## The gradients of q, k and v from the one of the result, and that of the bias if it is trained.
-def attention_back(scale, q, k, v, *extra, trained=False):
+## cuDNN's gradients of q, k and v from the one of the result, and that of the bias if it is trained.
+def kernel_back(scale, q, k, v, *extra, trained=False):
     *extra, stat, out, d = extra
     found, unused, layout = extras(extra), jnp.zeros(0, q.dtype), cudnn.AttentionLayout.BNTH.value
     bias = cudnn.combine_bias_and_mask(found.get("bias"), found.get("mask"), q.dtype)
     saved = (q, k, v, unused if bias is None else bias, *[unused] * 6, (), stat, out)
     uses = (bias is not None, trained)
     return cudnn._dot_product_attention_bwd_rule(scale, 42, 0.0, uses, cudnn.MaskType.NO_MASK, layout, None, None, cudnn.check_cudnn_version(), False, saved, d)[:3 + trained]
+
+## The gradients, with that of the queries repaired. cuDNN rounds the gradient of the scores to bf16, which then no longer adds up
+## to 0 over the keys, and the mean key leaks into the gradient of the queries (arXiv 2609.34272). In a trained 3D ViT that was
+## off by up to 3.4 times its size. An extra channel, 0 in the queries and 1 in the keys, returns the leak, and the mean key that
+## the weights give takes it out again. Centered keys make it smaller first. They leave the weights alone.
+def attention_back(scale, q, k, v, *extra, trained=False):
+    *extra, out, d = extra
+    h, k = q.shape[-1], (k.astype("f") - k.astype("f").mean(2, keepdims=True)).astype(k.dtype)
+    more = lambda x, one=0: jnp.concatenate([x, jnp.full((*x.shape[:-1], 1), one, x.dtype), jnp.zeros((*x.shape[:-1], 7), x.dtype)], -1)
+    mean, stat = attention(scale, more(q), more(k, 1), more(k), *extra, stats=True)
+    dq, dk, dv, *dz = kernel_back(scale, more(q), more(k, 1), more(v), *extra, stat, more(out), more(d), trained=trained)
+    dq = dq[..., :h].astype("f") - dq[..., h:h + 1].astype("f") * mean[..., :h].astype("f")
+    return dq.astype(q.dtype), dk[..., :h], dv[..., :h], *dz
 
 ## Put cuDNN's attention into the functions that Tensy wrote for it. JAX knows how to divide it over GPUs, and XLA doesn't.
 def fuse(ctx, *args, exported):

@@ -1,5 +1,6 @@
 """Check the Python bridge against JAX, inside jit, grad and scan. Run with just bridge."""
 
+import functools
 import json
 import os
 import sys
@@ -72,19 +73,26 @@ def check(name, limit, got, want):
     print(f"{name:34} largest relative difference {far:.1e}")
     assert far < limit, f"{name} differs from JAX"
 
-## Without cuDNN, let plain functions take the place of its attention.
+## Without cuDNN, let plain functions take the place of its kernels. They round the gradient of the scores as cuDNN does.
 def stand_in():
-    def plain(scale, q, k, v, *extra):
+    f = functools.partial(jnp.einsum, preferred_element_type="f")
+    def weights(scale, q, k, extra):
         found = tensy.extras(extra)
-        z = scale * jnp.einsum("bnth,bnsh->bnts", q, k, preferred_element_type="f") + found.get("bias", 0)
-        p = jax.nn.softmax(jnp.where(found.get("mask", True), z, -jnp.inf))
-        return jnp.einsum("bnts,bnsh->bnth", p, v, preferred_element_type="f").astype(q.dtype), jnp.zeros(q.shape[:3], "f")
+        z = scale * f("bnth,bnsh->bnts", q, k) + found.get("bias", 0)
+        return jax.nn.softmax(jnp.where(found.get("mask", True), z, -jnp.inf))
+    def plain(scale, q, k, v, *extra, stats=False):
+        y = f("bnts,bnsh->bnth", weights(scale, q, k, extra), v).astype(q.dtype)
+        return (y, jnp.zeros(q.shape[:3], "f")) if stats else y
     def plain_back(scale, q, k, v, *extra, trained=False):
         *extra, stat, out, d = extra
-        inputs = (q, k, v, *extra[-1:]) if trained else (q, k, v)
-        return jax.vjp(lambda *x: plain(scale, *x[:3], *(extra[:-1] if trained else extra), *x[3:])[0], *inputs)[1](d)
+        p = weights(scale, q, k, extra)
+        t = (p * (f("bnth,bnsh->bnts", d, v) - f("bnth,bnth->bnt", d, out)[..., None])).astype(q.dtype)
+        grads = [scale * f("bnts,bnsh->bnth", t, k), scale * f("bnts,bnth->bnsh", t, q), f("bnts,bnth->bnsh", p.astype(q.dtype), d)]
+        if trained:
+            grads.append(t.astype("f").sum([i for i in (0, 1) if extra[-1].shape[i] == 1], keepdims=True))
+        return [g.astype(x.dtype) for g, x in zip(grads, (q, k, v, *extra[-1:]))]
     if not tensy.fuses():
-        tensy.fuses, tensy.attention, tensy.attention_back = lambda: True, plain, plain_back
+        tensy.fuses, tensy.attention, tensy.kernel_back = lambda: True, plain, plain_back
 
 ## Attention in 16 bits on a batch divided between all devices.
 def fused():
@@ -101,8 +109,12 @@ def fused():
         file.write_text(ATTENTION)
         plan.write_text("*: storage bf16; compute bf16; accumulate f32; fused\n")
         module = tensy.load(file, plan)
-        for name, ours, theirs, (t, s) in (("fused attention", module.heads, heads, (5, 7)), ("fused attention, masked", module.past, past, (6, 8))):
+        cases = ("fused attention", module.heads, heads, (5, 7)), ("fused attention, masked", module.past, past, (6, 8)), ("fused attention, keys far from 0", module.heads, heads, (16, 64))
+        for name, ours, theirs, (t, s) in cases:
             x = [jax.device_put(jax.random.normal(jax.random.key(i), (2 * len(devices), n, 3, 16)), spread) for i, n in enumerate((t, s, s))]
+            if "far" in name:  # as in a trained vision transformer. The gradient of the queries needs the repair in tensy.attention_back.
+                x[1] = x[1] / 4 + 8 * jax.random.normal(jax.random.key(4), (16,))
+                x = [y.astype(jnp.bfloat16).astype("f") for y in x]  # so that only the kernels round
             if theirs is past:
                 x.append(jax.random.normal(jax.random.key(3), (3, t, s)))  # a trained bias, the same for the whole batch
             loss = lambda f: jax.jit(jax.value_and_grad(lambda *x: ((f(*x) + 1) ** 2).mean(), tuple(range(len(x)))))
