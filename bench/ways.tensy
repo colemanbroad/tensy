@@ -1,0 +1,63 @@
+# The same operations written in several ways, to compare their speed. See ways.py.
+
+index
+    b   : Batch
+    p s : Position
+    c d : Channel
+    h   : Head
+    u   : Offset
+    n  # sample
+    i  # bin
+
+# ---- a convolution ----
+
+conv_library(x[b p c], w[u c d]) → [b p d] = conv(x, w)
+
+conv_steps(x[b p c], w[u c d]) → [b p d]
+    r    = w.u // 2
+    near = for p u: x[p=p + u - r] if 0 ≤ p + u - r < x.p else 0
+    each = near *c w
+    sum{u} each
+
+# ---- attention ----
+
+attn_library(q[b h p d], k[b h s d], v[b h s d]) → [b h p d] = attn(q, k, v)
+
+attn_turned(q[b h p d], k[b h s d], v[b h s d]) → [b h p d]
+    weight = for p: softmax{s}(q *d k / sqrt(q.d))
+    v *s weight
+
+# Not recognized: without the maximum, large scores would overflow.
+attn_by_hand(q[b h p d], k[b h s d], v[b h s d]) → [b h p d]
+    z = exp(q *d k / sqrt(q.d))
+    (z *s v) / sum{s} z
+
+# ---- a histogram ----
+
+hist_compare(y[n], x[n]&i, k : int) → [i] = for i < k: sum{n} (y if x == i else 0)
+
+# Not recognized: this reads rows of a table with k x k entries.
+hist_table(y[n], x[n]&i, k : int) → [i]
+    table = for i < k, i' < k: 1 if i == i' else 0
+    (sum{n} y * table[i=x]){i' → i}
+
+# ---- a loop ----
+
+steps(x[p c], w[c d]) = fold t < 50 with x = x: tanh(x *c w){d → c}
+
+loop_once(x[p c], w[c d])
+    y = steps(x, w)
+    (sum{p c} y^2) + sum{p c} y^3
+
+loop_twice(x[p c], w[c d]) = (sum{p c} steps(x, w)^2) + sum{p c} steps(x, w)^3
+
+# ---- an order of axes, which an extra `for` changes ----
+
+mixer(x[p c b], w[c d], r[d c]) → [p c b]
+    y = znorm{c}(x, 1e-5)
+    x + gelu(y *c w) *d r
+
+mixer_around(x[p c b], w[c d], r[d c]) → [p c b]
+    y = for b: znorm{c}(x, 1e-5)
+    z = for p: gelu(y *c w)
+    for b: x + z *d r
