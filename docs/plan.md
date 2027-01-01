@@ -261,6 +261,9 @@ unpacked tuple only controls storage, because it has no expression of its own. I
 `[j: q, k, v] = z *dim w`, the line for `q` also governs the product. A `*`
 alone sets what the program starts with.
 
+A named value that becomes part of a convolution or of fused attention is never stored,
+so its `storage` does not round it. Elsewhere, a name in 16 bits is also a place to round.
+
 The backward pass uses the formats of the values that it differentiates.
 
 The compiler emits StableHLO conversions. Products of matrices and convolutions can

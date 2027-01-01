@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"fmt"
 	"math"
 	"slices"
 
@@ -110,7 +111,7 @@ func (s *scope) sum(at syntax.Pos, vs []*Val, over []string, sizes []int64) *Val
 		}
 	}
 	var in, out, down []*Val
-	split := func(guards bool) {
+	split := func(vs []*Val, over []string, guards bool) {
 		in, out, down = nil, nil, nil
 		for _, v := range vs {
 			up, d := s.factors(v, over, guards)
@@ -124,10 +125,14 @@ func (s *scope) sum(at syntax.Pos, vs []*Val, over []string, sizes []int64) *Val
 			}
 		}
 	}
-	split(true)
+	split(vs, over, true)
 	r := s.special(at, in, over, dt)
+	if inner, all := s.opened(vs, over); r == nil && len(all) > len(over) {
+		split(inner, all, true)
+		r = s.special(at, in, all, dt)
+	}
 	if r == nil {
-		split(false)
+		split(vs, over, false)
 	}
 	// An axis that no factor has repeats the same term.
 	count := int64(1)
@@ -156,6 +161,39 @@ func (s *scope) sum(at syntax.Pos, vs []*Val, over []string, sizes []int64) *Val
 		r = s.both(at, "divide", r, &Val{Node: s.g.Convert(d.Node, dt), Axes: d.Axes})
 	}
 	return s.restore(r, over, vs...)
+}
+
+// opened writes sum{u} (a *c b) as the sum over u and c of a * b, if a and b share u. It returns the factors and what to sum over.
+func (s *scope) opened(vs []*Val, over []string) (out []*Val, all []string) {
+	all = slices.Clone(over)
+	for _, v := range vs {
+		v = s.strip(v)
+		if x := v.Node; x.Op == "convert" && graph.Float(x.In[0].DT) {
+			v = s.strip(&Val{Node: x.In[0], Axes: v.Axes}) // a part of a larger operation is not kept, so nothing rounds it
+		}
+		if v.Node.Op != "dot" || disjoint(v.Axes[:v.Node.Ax[0]], over) {
+			out = append(out, v)
+			continue
+		}
+		batchA, batchB, overA, overB := v.Node.DotAxes()
+		shared, free := slices.Clone(v.Axes[:len(batchA)]), v.Axes[len(batchA):]
+		for range overA {
+			all = append(all, fmt.Sprintf("product#%d", len(all)))
+			shared = append(shared, all[len(all)-1])
+		}
+		for i, at := range [][]int{slices.Concat(batchA, overA), slices.Concat(batchB, overB)} {
+			x := &Val{Node: v.Node.In[i]}
+			for j := range x.Node.Dims {
+				if k := slices.Index(at, j); k >= 0 {
+					x.Axes = append(x.Axes, shared[k])
+				} else {
+					x.Axes, free = append(x.Axes, free[0]), free[1:]
+				}
+			}
+			out = append(out, x)
+		}
+	}
+	return out, all
 }
 
 // restore repeats r along the axes that only broadcasts in vs had, since strip drops them.

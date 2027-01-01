@@ -328,7 +328,7 @@ func (t *tape) rule(n, d *Node) {
 
 func (t *tape) dot(n, d *Node) {
 	g := t.g
-	batchA, batchB, overA, overB := n.dotAxes()
+	batchA, batchB, overA, overB := n.DotAxes()
 	a, b := n.In[0], n.In[1]
 	freeA := without(seq(0, len(a.Dims)), slices.Concat(batchA, overA))
 	freeB := without(seq(0, len(b.Dims)), slices.Concat(batchB, overB))

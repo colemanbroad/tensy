@@ -66,7 +66,7 @@ func picked(x *Node, a int) bool {
 				return !whole || have[to] > x.Dims[a]
 			}
 		case "dot":
-			batchA, batchB, overA, overB := x.dotAxes()
+			batchA, batchB, overA, overB := x.DotAxes()
 			freeA := without(seq(0, len(x.In[0].Dims)), slices.Concat(batchA, overA))
 			freeB := without(seq(0, len(x.In[1].Dims)), slices.Concat(batchB, overB))
 			if of := slices.Concat(batchA, freeA); a < len(of) {
@@ -200,7 +200,7 @@ func weighs(x *Node) bool {
 	if x.Op != "dot" {
 		return false
 	}
-	_, _, overA, overB := x.dotAxes()
+	_, _, overA, overB := x.DotAxes()
 	for i, over := range [][]int{overA, overB} {
 		p, toP := through(x.In[i])
 		if p.Op != "divide" || p.In[1].Op != "broadcast" {
@@ -231,10 +231,22 @@ func (g *Graph) attention(x *Node) (is bool, why string, build func() *Node) {
 	last, sum := x.In[0], x.In[1]
 	v := last.In[1]
 	e, toE := through(last.In[0])
+	if other, _ := through(v); e.Op != "exponential" && other.Op == "exponential" {
+		// The values come first in this product. Turn it around.
+		batchA, batchB, overA, overB := last.DotAxes()
+		b, t := len(batchA), len(last.In[0].Dims)-len(batchA)-len(overA)
+		turn := slices.Concat(seq(0, b), seq(b+t, len(x.Dims)-b-t), seq(b, t))
+		turned := g.Bin("divide", g.Dot(v, last.In[0], batchB, batchA, overB, overA, last.DT, last.S), g.Transpose(sum, turn))
+		is, why, back := g.attention(turned)
+		if back == nil {
+			return is, why, nil
+		}
+		return is, why, func() *Node { return g.Transpose(back(), inverse(turn)) }
+	}
 	if e.Op != "exponential" || e.In[0].Op != "subtract" {
 		return false, "", nil
 	}
-	batchE, batchV, overE, overV := last.dotAxes()
+	batchE, batchV, overE, overV := last.DotAxes()
 	freeE := without(seq(0, len(toE)), slices.Concat(batchE, overE))
 	freeV := without(seq(0, len(v.Dims)), slices.Concat(batchV, overV))
 	batchE, freeE, overE = permute(toE, batchE), permute(toE, freeE), permute(toE, overE) // as axes of e
@@ -280,7 +292,7 @@ func (g *Graph) fit(s scores, v *Node, batch, queries, keys, batchV, overV, free
 	}
 	// Axes of q·k are [batch, free q, free k].
 	at := func(axes []int) []int { return permute(s.ax, axes) }
-	batchQ, batchK, overQ, overK := s.dot.dotAxes()
+	batchQ, batchK, overQ, overK := s.dot.DotAxes()
 	freeQ := without(seq(0, len(q.Dims)), slices.Concat(batchQ, overQ))
 	freeK := without(seq(0, len(k.Dims)), slices.Concat(batchK, overK))
 	b, t := len(batchQ), len(freeQ)
@@ -392,6 +404,12 @@ func (g *Graph) narrow(x *Node) *Node {
 // fuse returns the attention that x computes for a result in 16 bits, or nil.
 func (g *Graph) fuse(x *Node) *Node {
 	if !g.CuDNN {
+		return nil
+	}
+	if x.Op == "transpose" {
+		if y := g.fuse(x.In[0]); y != nil {
+			return g.Transpose(y, x.Ax)
+		}
 		return nil
 	}
 	_, _, build := g.attention(x)
@@ -555,7 +573,8 @@ func (g *Graph) Attentions(outs []*Node) (found []Attention) {
 			}
 		}
 		if n.Op == "convert" && n.DT == "bf16" {
-			rounded[n.In[0]] = true
+			x, _ := through(n.In[0])
+			rounded[x] = true
 		}
 		order = append(order, n)
 	}

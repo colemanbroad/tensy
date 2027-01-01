@@ -42,11 +42,16 @@ var client = sync.OnceValues(func() (*pjrt.Client, error) { return NewClient("cp
 
 func compiled(t *testing.T, files []*syntax.File, fn string, o compile.Options) *Program {
 	t.Helper()
-	c, err := client()
+	m, err := compile.Compile(files, fn, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := compile.Compile(files, fn, o)
+	return loaded(t, m)
+}
+
+func loaded(t *testing.T, m *compile.Module) *Program {
+	t.Helper()
+	c, err := client()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +130,7 @@ func repeat(n int, xs ...float64) []float64 {
 	return out
 }
 
-const vitDims = " b=2 ch=1 vz=4 vy=4 vx=4 pz=2 py=2 px=2 gz=2 gy=2 gx=2 dim=12 h=2 c=4 f=8 l=2 reg=2"
+const vitDims = " b=2 ch=1 vz=4 vy=4 vx=4 pz=2 py=2 px=2 gz=2 gy=2 gx=2 dim=12 h=2 c=8 f=8 l=2 reg=2"
 
 const jemDims = vitDims + " hid=6 hid'=5 bot=4 proto=5 sdim=4 tgt=2 str=2"
 
@@ -190,10 +195,10 @@ func unetrShapes(m, h, c, s int64) map[string][]int64 {
 var square = map[string][]float64{"x": {0, 0, 1, 0, 0, 1, 1, 1}, "node": {0, 1, 2, 1, 3, 2}, "fixed": {1, 1, 0, 0}, "value": {0, 0.5, 0, 0}}
 
 var examples = []example{
-	{files: "gpt2", fn: "loss", grad: "p", dims: "b=2 pos=5 dim=8 h=2 c=4 f=12 vo=7 l=2"},
+	{files: "gpt2", fn: "loss", grad: "p", dims: "b=2 pos=5 dim=8 h=2 c=8 f=12 vo=7 l=2"},
 	{files: "gpt2", fn: "train", dims: "s=2 b=2 pos=3 dim=4 h=2 c=2 f=6 vo=5 l=2"},
 	{files: "unet", fn: "loss", grad: "w", shapes: unetShapes(16, 2, 3)},
-	{files: "unetr", fn: "loss", grad: "w", shapes: unetrShapes(4, 2, 2, 1)},
+	{files: "unetr", fn: "loss", grad: "w", shapes: unetrShapes(4, 2, 8, 1)},
 	{files: "graph", fn: "gcn_loss", grad: "w", dims: "v=5 m=3 m'=4 e=9"},
 	{files: "graph", fn: "gat_loss", grad: "w", dims: "v=5 m=3 m'=4 e=9"},
 	{files: "graph", fn: "egnn_loss", grad: "w", dims: "v=5 m=3 m'=3 k=2 e=9 j=4"},
@@ -208,7 +213,7 @@ var examples = []example{
 	{files: "sequences", fn: "pool_loss", grad: "q", dims: "b=3 t=4 d=2", given: map[string][]float64{"lengths": {1, 4, 2}}},
 	{files: "sequences", fn: "rnn_loss", grad: "u", dims: "b=3 t=4 d=2 h=3 h'=3", given: map[string][]float64{"lengths": {1, 4, 2}}},
 	{files: "lejepa", fn: "lejepa", grad: "x", dims: "v=2 b=7 d=5 r=11", given: map[string][]float64{"mix": {0.15}}},
-	{files: "attention", fn: "attention_loss", grad: "key", dims: "b=2 h=3 t=5 k=4 v=6",
+	{files: "attention", fn: "attention_loss", grad: "key", dims: "b=2 h=3 t=5 k=8 v=8",
 		extra: "attention_loss(q[b h t k], key[b h t k], value[b h t v], step[b h t v], rate[k v], keep[b h t k], erase[b h t k], write[b h t v])\n    kept = attention.softmax_attention(q, key, value) * attention.linear_attention(q, key, value)\n    sum{b h t v} (kept + attention.mamba(q, key, value, step, rate) + attention.delta2(q, key, value, keep, erase, write))^2\n"},
 	{files: "sequences", fn: "mean_and_last", grad: "x", dims: "b=3 t=4 d=2", given: map[string][]float64{"lengths": {1, 4, 2}},
 		extra: "mean_and_last(x[b t d], lengths : [b]int) = sum{b d} sequences.masked_mean(x, lengths) * sequences.last_step(x, lengths)\n"},

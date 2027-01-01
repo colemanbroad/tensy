@@ -45,19 +45,20 @@ type Block struct {
 }
 
 type Graph struct {
-	seen map[string]*Node
-	top  *Block
-	cur  *Block
-	next int
-	GPU  bool // keep convolutions, which only CPUs run faster as products of matrices
-	Loc  string
+	seen  map[string]*Node
+	loops map[string][]*Node // the results of each loop, by its text
+	top   *Block
+	cur   *Block
+	next  int
+	GPU   bool // keep convolutions, which only CPUs run faster as products of matrices
+	Loc   string
 
 	CuDNN bool // write attention in 16 bits as calls of functions
 }
 
 func New() *Graph {
 	b := &Block{}
-	return &Graph{seen: map[string]*Node{}, top: b, cur: b}
+	return &Graph{seen: map[string]*Node{}, loops: map[string][]*Node{}, top: b, cur: b}
 }
 
 func Float(dt string) bool { return dt == "f32" || dt == "f64" || dt == "bf16" }
@@ -85,7 +86,21 @@ func (g *Graph) add(n *Node) *Node {
 
 // intern returns the existing equal node if there is one.
 func (g *Graph) intern(n *Node) *Node {
-	k := fmt.Appendf(make([]byte, 0, 128), "%s %s %s", n.Op, n.DT, n.S)
+	k := string(n.text(make([]byte, 0, 128), func(x *Node) int { return x.id }))
+	if old := g.seen[k]; old != nil {
+		return old
+	}
+	g.seen[k] = n
+	return g.add(n)
+}
+
+// text appends all that tells an operation from others, with a number for each input.
+func (n *Node) text(k []byte, number func(*Node) int) []byte {
+	in := make([]int, len(n.In))
+	for i, x := range n.In {
+		in[i] = number(x)
+	}
+	k = fmt.Appendf(k, "%s %s %s", n.Op, n.DT, n.S)
 	list := func(xs []int64) {
 		k = append(k, '|')
 		for _, x := range xs {
@@ -104,14 +119,10 @@ func (g *Graph) intern(n *Node) *Node {
 		}
 	}
 	k = append(k, '<')
-	for _, x := range n.In {
-		k = append(strconv.AppendInt(k, int64(x.id), 10), ' ')
+	for _, x := range in {
+		k = append(strconv.AppendInt(k, int64(x), 10), ' ')
 	}
-	if old := g.seen[string(k)]; old != nil {
-		return old
-	}
-	g.seen[string(k)] = n
-	return g.add(n)
+	return k
 }
 
 // ---- leaves ----
@@ -148,6 +159,20 @@ func (g *Graph) Iota(n int64) *Node { return g.intern(&Node{Op: "iota", Dims: []
 // Alias is a distinct node with the value of x, so a gradient can single it out.
 func (g *Graph) Alias(x *Node) *Node {
 	return g.add(&Node{Op: "id", In: []*Node{x}, Dims: x.Dims, DT: x.DT})
+}
+
+// Own stands for x in a call of f with these arguments, so that a gradient can single it out. It is x itself if that is an
+// input which the other arguments don't depend on, so that a function and its gradient share what they compute. Otherwise
+// it is an alias, and equal calls have the same one.
+func (g *Graph) Own(x *Node, f string, args []*Node) *Node {
+	at := slices.Index(args, x)
+	if (x.Op == "arg" || x.Op == "param") && !reach(slices.Concat(args[:max(at, 0)], args[at+1:]))[x] {
+		return x
+	}
+	for _, a := range args {
+		f = fmt.Sprint(f, " ", a.id)
+	}
+	return g.intern(&Node{Op: "id", S: f, In: []*Node{x}, Dims: x.Dims, DT: x.DT})
 }
 
 // Stop blocks gradients.
@@ -760,7 +785,8 @@ func (g *Graph) Dot(a, b *Node, batchA, batchB, overA, overB []int, dt, coarse s
 	return g.intern(&Node{Op: "dot", S: coarse, In: []*Node{a, b}, Dims: dims, DT: dt, Ax: ax})
 }
 
-func (n *Node) dotAxes() (batchA, batchB, overA, overB []int) {
+// DotAxes lists the axes of both factors that a product has in common, and those that it adds up.
+func (n *Node) DotAxes() (batchA, batchB, overA, overB []int) {
 	b, k, ax := n.Ax[0], n.Ax[1], n.Ax[2:]
 	return ax[:b], ax[b : 2*b], ax[2*b : 2*b+k], ax[2*b+k:]
 }
@@ -1035,13 +1061,14 @@ func (g *Graph) open(up *Block, n int64) *Block {
 }
 
 // Loop runs body n times. The body maps the counter and the state to the next state.
-// What the body keeps follows the state in the result.
-func (g *Graph) Loop(n int64, init []*Node, body func(i *Node, state []*Node) []*Node) []*Node {
+// What the body keeps follows the state in the result. With remat, a backward pass repeats the steps.
+func (g *Graph) Loop(n int64, init []*Node, remat bool, body func(i *Node, state []*Node) []*Node) []*Node {
 	if n == 0 {
 		return init
 	}
 	saved := g.cur
 	b := g.open(g.cur, n)
+	b.Remat = remat
 	for _, x := range init {
 		b.Params = append(b.Params, g.param(b, x.Dims, x.DT))
 	}
@@ -1067,7 +1094,12 @@ func (g *Graph) Keep(x *Node, from, by, count int64) {
 	b.kept = append(b.kept, g.Put(p, x, 0, g.Bin("divide", g.Bin("add", b.Count, g.Int(by-1-from)), g.Int(by))))
 }
 
+// loop returns the results of a loop, which an equal one shares.
 func (g *Graph) loop(b *Block, init []*Node) []*Node {
+	key := b.text(init)
+	if out := g.loops[key]; out != nil {
+		return slices.Clone(out)
+	}
 	w := g.add(&Node{Op: "while", In: slices.Clone(init), Body: b})
 	for _, c := range b.captures() {
 		if c.Blk.depth > w.Blk.depth {
@@ -1078,7 +1110,45 @@ func (g *Graph) loop(b *Block, init []*Node) []*Node {
 	for i := range out {
 		out[i] = g.result(w, i)
 	}
+	g.loops[key] = slices.Clone(out)
 	return out
+}
+
+// text tells a loop from all that do something else. Values of the body count from 0 in the order of their use.
+func (b *Block) text(init []*Node) string {
+	var out []byte
+	numbers := map[*Node]int{}
+	var number func(n *Node) int
+	enter := func(b *Block) {
+		for _, p := range append([]*Node{b.Count}, b.Params...) {
+			numbers[p] = -len(numbers) - 1
+		}
+		for _, r := range b.Results {
+			at := number(r)
+			out = append(strconv.AppendInt(out, int64(at), 10), ' ')
+		}
+		out = fmt.Appendf(out, "%d %v %v\n", b.N, b.Remat, b.Down)
+	}
+	number = func(n *Node) int {
+		if n.Blk.depth < b.depth {
+			return n.id
+		}
+		if at, ok := numbers[n]; ok {
+			return at
+		}
+		line := n.text(nil, number)
+		if n.Body != nil {
+			enter(n.Body)
+		}
+		out = append(append(out, line...), '\n')
+		numbers[n] = -len(numbers) - 1
+		return numbers[n]
+	}
+	for _, x := range init {
+		out = append(strconv.AppendInt(out, int64(x.id), 10), ' ')
+	}
+	enter(b)
+	return string(out)
 }
 
 func (g *Graph) result(w *Node, i int) *Node {

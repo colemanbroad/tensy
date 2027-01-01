@@ -467,7 +467,7 @@ func (p *printer) write(n *Node) {
 		p.line("}) {window_dimensions = array<i64: %s>, window_strides = array<i64: %s>, window_dilations = array<i64: %s>, padding = dense<[%s]> : tensor<%dx2xi64>} : (%s, %s) -> %s%s",
 			along(n.N[0]), along(n.N[1]), along(n.N[2]), strings.Join(pads, ", "), k, n.In[0].typ(), s, n.typ(), p.loc(n))
 	case "dot":
-		batchA, batchB, overA, overB := n.dotAxes()
+		batchA, batchB, overA, overB := n.DotAxes()
 		batch := ""
 		if len(batchA) > 0 {
 			batch = fmt.Sprintf("batching_dims = [%s] x [%s], ", list(batchA), list(batchB))

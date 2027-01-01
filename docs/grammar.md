@@ -344,6 +344,12 @@ from outside the loop, as in `fold i with w = w`.
 Functions cannot call themselves. When you compile a function, its untyped
 parameters are `float` inputs.
 
+Names and helpers are for the reader. A step with a name of its own, a helper, another
+order of lines or other letters in a file give the same program, with the same gradient
+and the same fast operations. Equal expressions run once, also if they are loops, so
+`loss(w, x), grad{w}(loss)(w, x)` needs one forward pass. Two things do depend on names:
+[random numbers](#random-numbers) and what a [plan](plan.md) says about a path.
+
 ### Saying what lengths have to be
 
 `assert` checks a fact about lengths when compiling, and rejects a condition

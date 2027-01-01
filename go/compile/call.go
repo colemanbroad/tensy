@@ -563,7 +563,7 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []plan.Mode) (o
 	if s.opts.Inspection != nil {
 		shown = len(s.opts.Inspection.Bindings)
 	}
-	done := s.g.Loop(max(n, 1), init, func(i *graph.Node, now []*graph.Node) []*graph.Node {
+	done := s.g.Loop(max(n, 1), init, s.plan.Loop(s.path) == "recompute", func(i *graph.Node, now []*graph.Node) []*graph.Node {
 		s.enclosing = append(s.enclosing, e.Over)
 		defer func() { s.enclosing = s.enclosing[:len(s.enclosing)-1] }()
 		in := s.child()
@@ -628,7 +628,6 @@ func (s *scope) run(e *syntax.Loop, n int64, state []*Val, modes []plan.Mode) (o
 		return nil, wider
 	}
 	body := done[0].In[0].Body
-	body.Remat = s.plan.Loop(s.path) == "recompute"
 	s.visit(s.path, "loop", e.Pos)
 	s.loops = append(s.loops, looped{strings.Join(s.path, "/"), body})
 	extra := done[count:] // what the steps kept
@@ -731,13 +730,16 @@ func (s *scope) grad(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 			}
 		}
 	}
-	var wrt []*graph.Node
+	var wrt, all []*graph.Node
+	for _, a := range args {
+		all = append(all, a.nodes()...)
+	}
 	args[at] = args[at].each(func(x *Val) *Val {
 		if !graph.Float(x.Node.DT) {
 			return x
 		}
 		x = s.order(x, axes, dims)
-		x.Node = s.g.Alias(x.Node)
+		x.Node = s.g.Own(x.Node, s.homes.Key(f.Name), all)
 		wrt = append(wrt, x.Node)
 		return x
 	})
