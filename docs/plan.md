@@ -55,7 +55,6 @@ There are two kinds of paths:
 | `recompute`, `save` | Computes loop steps again in the backward pass, or stores them | no |
 | `fused` | Fails if an attention can't run [as one call on a GPU](#fused-attention-on-a-gpu) | no |
 | `check` | Stops at the first [NaN or overflow](#finding-nan-and-overflow) and names its path | no |
-| `layout i j` | Orders the indices of a result in memory | no |
 | `storage`, `compute`, `accumulate` | [Rounds](#choosing-formats) to a format | yes |
 
 A line that fits nothing in the program is an error, and so is a line with a setting
@@ -226,7 +225,7 @@ between devices:
 The command uses JAX from the current Python, or fetches it with `uv`. Other profilers for
 JAX, such as XProf and Perfetto, show the same paths, with `grad/` before the backward ones.
 
-## Recomputing and layout
+## Recomputing
 
 `recompute` repeats the steps of a loop in the backward pass instead of storing
 their values. It covers every loop at or below its path, and the innermost line
@@ -234,10 +233,7 @@ decides. For the GPT-2 example with 8 layers, `gpt2/x: recompute` lowers the
 workspace from 102 to 22 MiB and takes 28% longer. `save` is the default, and is there to
 exclude a part of a larger scope.
 
-`out.wp: layout dim pos` orders the indices of a result in memory, and has to list all of
-them. The results are called `out`, or `out_0`, `out_1` and so on if there are several.
-
-`tensy hlo --dump-plan` prints what the compiler chose for a program, as a plan.
+`tensy hlo --dump-plan` prints for each loop which of the two it gets, as a plan.
 `tensy hlo --summary` prints how many operations of each kind it has, how much each
 loop saves for the gradient, and the largest values.
 

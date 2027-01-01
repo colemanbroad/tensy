@@ -15,7 +15,7 @@ func parse(t *testing.T, text string) Plan {
 
 // Every wrong line is reported at its place, and the others still count.
 func TestParse(t *testing.T) {
-	p, errs := Parse("a.plan", "# comment\nα/x:  bf16 ; tile 8; log  # more\n\nx\n  y[s=::2]: log; f32\ny[s=1: log\ny[s=::0]: log\nz: log a b;\nz: f32 log\nz:\na b: log\n*: storage tf32\n*: compute f16\nout: layout\r\n")
+	p, errs := Parse("a.plan", "# comment\nα/x:  bf16 ; tile 8; log  # more\n\nx\n  y[s=::2]: log; f32\ny[s=1: log\ny[s=::0]: log\nz: log a b;\nz: f32 log\nz:\na b: log\n*: storage tf32\n*: compute f16\nout: plot\r\n")
 	want := `a.plan:2:14: there is no setting 'tile'
 a.plan:4:1: a line needs a path and a setting
 a.plan:5:18: only log and plot can pick entries of an index, not f32
@@ -27,7 +27,7 @@ a.plan:10:1: 'z' has no setting, such as log
 a.plan:11:1: 'a b' is not a path such as f/x
 a.plan:12:4: storage needs one of bf16, f32, f64
 a.plan:13:4: compute needs one of bf16, f32, f64, tf32
-a.plan:14:6: layout needs the indices in order`
+a.plan:14:6: plot needs role=index pairs, as in plot x=step hue=lr`
 	lines := strings.Split(want, "\n")
 	if len(errs) != len(lines) {
 		t.Fatalf("%d errors, not %d: %v", len(errs), len(lines), errs)
@@ -42,15 +42,6 @@ a.plan:14:6: layout needs the indices in order`
 	}
 	if _, err := Log("f/x[s=]"); err == nil || !strings.HasPrefix(err.Error(), "probe f/x[s=]: write a position") {
 		t.Errorf("a path from a flag gives %v", err)
-	}
-}
-
-func TestLayout(t *testing.T) {
-	r := parse(t, "out: layout z h w; layout h w z\n**: layout a\n").Resolver()
-	for indices, want := range map[string]string{"h w z": "h w z", "a": "a", "h w": ""} {
-		if got := strings.Join(r.Layout("out", strings.Fields(indices)), " "); got != want {
-			t.Errorf("the layout of [%s] is %q, not %q", indices, got, want)
-		}
 	}
 }
 

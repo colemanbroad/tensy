@@ -359,12 +359,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	}
 	in.within = s.inside(args, extras, back)
 	if e.Out != nil {
-		var results []string
-		if f.Result != nil {
-			for _, slot := range f.Result.Slots {
-				results = append(results, slot.Name)
-			}
-		}
+		results := f.Returned()
 		if len(e.Out) != len(results) {
 			s.fail(e.Pos, "the result of %s declares %d indices, but this names %d", f.ID, len(results), len(e.Out))
 		}
@@ -482,32 +477,56 @@ func (s *scope) params(f *syntax.Func) (out []*Val) {
 	return out
 }
 
-// result checks a function's value against its declaration.
+// result checks a function's values against what it declares.
 func (s *scope) result(f *syntax.Func, v *Val) *Val {
 	at := f.Body.Result.At()
-	if v = s.store(v); f.Result == nil {
+	if v = s.store(v); len(f.Results) == 0 {
 		return v
 	}
-	v = s.convert(at, "the result", v, f.Result, "", s.along(f.Result, strings.TrimPrefix(f.Result.Elem, "&"), f, s.params(f)))
-	if !f.Result.Shaped && f.Result.Elem != "" && len(v.free()) == 0 {
+	values := []*Val{v}
+	if v.Node == nil && v.Rec == nil {
+		values = v.Items
+	}
+	if n := len(f.Results); n != len(values) {
+		s.fail(at, "the body of %s returns %d, but its signature has %d after →. Write one type for each result, as in → [i j], [i]", f.ID, len(values), n)
+	}
+	if len(values) == 1 {
+		return s.one(f, at, "the result", v, f.Results[0])
+	}
+	out := *v
+	out.Items = nil
+	for i, x := range values {
+		where := at
+		if t, ok := f.Body.Result.(*syntax.Tuple); ok {
+			where = t.Items[i].At()
+		}
+		out.Items = append(out.Items, s.one(f, where, fmt.Sprintf("result %d", i+1), x, f.Results[i]))
+	}
+	return &out
+}
+
+// one checks one of them. Messages call it by what.
+func (s *scope) one(f *syntax.Func, at syntax.Pos, what string, v *Val, t *syntax.Type) *Val {
+	v = s.convert(at, what, v, t, "", s.along(t, strings.TrimPrefix(t.Elem, "&"), f, s.params(f)))
+	if !t.Shaped && t.Elem != "" && len(v.free()) == 0 {
 		return v
 	}
 	var want []string
-	for _, slot := range f.Result.Slots {
+	for _, slot := range t.Slots {
 		want = append(want, slot.Name)
 	}
 	want = s.expand(want)
 	for _, a := range want {
 		if !v.has(a) {
-			s.fail(at, "the result needs index '%s', but this is %s", plain(a), v)
+			s.fail(at, "%s needs index '%s', but this is %s", what, plain(a), v)
 		}
 	}
 	for _, a := range v.free() {
-		if !slices.Contains(want, a) && !(f.Result.Rest && strings.HasPrefix(a, "…")) {
-			s.fail(at, "the result has index '%s', which its type does not list. This is %s", plain(a), v)
+		if !slices.Contains(want, a) && !(t.Rest && strings.HasPrefix(a, "…")) {
+			s.fail(at, "%s has index '%s', which its type does not list. This is %s", what, plain(a), v)
 		}
 	}
-	return s.fixed(at, "the result", v, f.Result, map[string][]string{})
+	return s.fixed(at, what, v, t, map[string][]string{})
 }
 
 // ---- loops ----

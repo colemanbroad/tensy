@@ -34,10 +34,11 @@ module.exports = grammar({
     index_declaration: $ => seq(repeat1($._index), optional(seq(':', field('tag', $.identifier)))),
 
     // f(x[i ...], w : Layer) → [o ...] = x *i w.k
+    // Several results have a type each, as in → [o], float
     function_definition: $ => seq(
       field('name', $.identifier),
       field('parameters', $.parameter_list),
-      optional(seq(arrow, field('return_type', $.type))),
+      optional(seq(arrow, commaSep1(field('return_type', $.type)))),
       choice(seq('=', $._value_line), seq($._newline, field('body', $.block))),
     ),
 

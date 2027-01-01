@@ -147,6 +147,13 @@ func TestRejects(t *testing.T) {
 		{"wide(x[a b c d e g h i j k]) = x\nf(x[z y w v u t s r q p]) = wide(x)", "2", "this could mean wide{z y w v u t s r q p} or wide{z y"},
 		{"f(x[b c]) = half{→ d}(x)", "1", "this could mean half{b} or half{c}"},
 		{"mix(x[p c ...], w[c c']) = x *c w\nf(x[b q c'], w[c' c]) = mix(x, w)", "2", "this could mean mix{b c' c} or mix{q c' c}"},
+		{"f(x[i j]) → [j i] = x, x", "1", "the body of f returns 2, but its signature has 1 after →. Write one type for each result, as in → [i j], [i]"},
+		{"f(x[i j]) → [j i], [i] = x", "1", "the body of f returns 1, but its signature has 2 after →."},
+		{"f(x[i j]) → [j i], [i] = x, x", "1", "result 2 has index 'j', which its type does not list. This is [i j]float"},
+		{"f(x[i j]) → [j i], [i] =\n    x, x", "1", "expected an expression"},
+		{"f(x[i j]) → [j i], [i]int = x, x[j=0]", "1", "result 2 should be int, but this is [i]float"},
+		{"f(x[i j]) → [j i], = x, x", "1", "expected the type of a result, such as [i j] or float"},
+		{"f(x[i j]) → [j i], [i] = x, x[j=0]\ng(x[i j])\n    y, z = f{i j → k}(x)\n    y", "3", "the result of f declares 2 indices, but this names 1"},
 		{"scale(x[b p c], g[c]) = x * g\nf(x[b p d], g[d]) = scale(x, g)", "2", "this could mean scale{b p d} or scale{p b d}. List the indices to choose one"},
 		{"f(x[...]) = soft(x)", "1", "needs index 'i'"},
 		{"f(x) = sq(x)", "1", "needs index 'n'"},
@@ -467,7 +474,7 @@ func TestResultOrder(t *testing.T) {
 			t.Errorf("%s has the order %s, but the signature is %s", x.Path, want, shown)
 		}
 	}
-	if want := "f(a[x y], b[z y], c[w]) → ([x z]float, [z w]float)"; shown != want {
+	if want := "f(a[x y], b[z y], c[w]) → [x z]float, [z w]float"; shown != want {
 		t.Errorf("got %s, want %s", shown, want)
 	}
 }
@@ -595,8 +602,6 @@ func TestPlans(t *testing.T) {
 		"f/h: recompute":           "'f/h' matches no loop",
 		"g: fused":                 "",
 		"f/z: fused":               "'f/z' matches no attention",
-		"out_1: layout o b":        "",
-		"out_1: layout o":          "'out_1' matches no result with the indices o",
 		"f/h: log g":               "log needs a function of one argument, and g has 2",
 		"f/h: log sise":            "there is no function 'sise'",
 	} {

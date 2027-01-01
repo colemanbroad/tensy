@@ -55,7 +55,7 @@ Options for compiling:
   --json               print inputs, outputs and StableHLO as JSON
   --summary            print how many operations there are, what loops save and the largest values
   --inspect            print the choices made as JSON
-  --dump-plan          print the layouts and loops that the compiler chose, as a plan`
+  --dump-plan          print whether the backward pass stores or repeats the steps of each loop, as a plan`
 
 func fatal(err error) {
 	fmt.Fprintln(os.Stderr, err)

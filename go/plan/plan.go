@@ -5,7 +5,6 @@
 //	gpt2/x:            recompute                     # repeat the steps of this loop in the backward pass
 //	attn:              fused                         # fail if this attention cannot run as one call on a GPU
 //	gpt2:              check                         # stop at the first NaN and name its path
-//	out.wp:            layout dim pos                # order of a result's indices in memory
 //	g/loss[step=::10]: log                           # also return this value
 //	train/g:           log rms                       # or what a function makes of it
 package plan
@@ -50,7 +49,6 @@ var Settings = []Setting{
 	{"save", "", "Store what the backward pass needs from the loops at or below this path, which is the default. It does not change the results."},
 	{"fused", "", "Every attention at or below this path has to run as one call of NVIDIA's cuDNN on a GPU. If one cannot, compiling fails and says why. It does not change the results."},
 	{"check", "", "Stop at the first value at or below this path that becomes NaN or infinite, or whose integers need more than 64 bits, and name its path and step. It does not change the results."},
-	{"layout", "INDICES", "Order of the indices of a result in memory, such as `out: layout b i`. It does not change the results."},
 	{"storage", "FORMAT", "Round values to `bf16`, `f32` or `f64` where they get a name, enter a function or leave it. It can change the results."},
 	{"compute", "FORMAT", "Compute in `bf16`, `f32` or `f64`. With `tf32`, a GPU may round the operands of products. It can change the results."},
 	{"accumulate", "FORMAT", "Add up sums, means and products in `bf16`, `f32` or `f64`. It can change the results."},
@@ -229,10 +227,6 @@ func (r *Rule) wrong() string {
 			return msg
 		}
 		r.mode.Accumulate = r.Args[0]
-	case "layout":
-		if len(r.Args) == 0 {
-			return "layout needs the indices in order, as in out: layout b i"
-		}
 	case "log":
 		if len(r.Args) > 1 {
 			return "log takes at most one function, as in log rms"
@@ -453,17 +447,6 @@ func (r *Resolver) Check(path []string) (ok bool) {
 	return ok
 }
 
-// Layout is the order asked for the indices of a result, or nil. The rule has to list all of them.
-func (r *Resolver) Layout(result string, indices []string) (order []string) {
-	for i, rule := range r.rules {
-		b1 := rule.Key == "layout" && Match(rule.Path, []string{result})
-		if b1 && slices.Equal(slices.Sorted(slices.Values(rule.Args)), slices.Sorted(slices.Values(indices))) {
-			order, r.used[i] = rule.Args, true
-		}
-	}
-	return order
-}
-
 // Logs lists the rules that log the value at a path, by their place in the plan.
 func (r *Resolver) Logs(path []string) (found []int) {
 	for i, rule := range r.rules {
@@ -530,8 +513,6 @@ func (r *Resolver) Unused(hint func(path string) string) (errs []*syntax.Error) 
 			what = "no loop"
 		case "fused":
 			what = "no attention"
-		case "layout":
-			what = "no result with the indices " + strings.Join(rule.Args, " ")
 		case "log":
 			what = "nothing to log"
 		case "plot":

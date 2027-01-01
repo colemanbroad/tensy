@@ -74,7 +74,7 @@ type Module struct {
 	Inputs   []Leaf
 	Outputs  []Leaf    // results, then probes, then coordinates for plots, then what the backward module needs
 	Results  int       // how many outputs are results
-	Plan     plan.Plan // the layouts and loops that the compiler chose
+	Plan     plan.Plan // what each loop does for the backward pass
 	Summary  string    // counts of operations, loops and the largest values
 	Backward *Module   // set when Split is true
 	Fused    bool      // the plan wants attention to run as one call of cuDNN
@@ -245,21 +245,14 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 			plotErr = err
 		}
 	}
-	var usual []string
+	arrange := func(v *Val, want []string) *Val { return c.tidy(v, want, 0) }
 	if opts.Grad == "" {
-		usual = c.declared(f)
+		v = c.returned(f, v, arrange)
+	} else {
+		v = arrange(v, nil)
 	}
-	c.tidy(v, usual, 0).paths("out", func(path string, x *Val) {
-		var have, want []string
-		var dims []int64
-		for _, a := range x.Axes {
-			have = append(have, plain(a))
-		}
-		for _, a := range c.plan.Layout(path, have) {
-			i := slices.Index(have, a)
-			want, dims = append(want, x.Axes[i]), append(dims, x.Node.Dims[i])
-		}
-		output(path, c.order(x, want, dims))
+	v.paths("out", func(path string, x *Val) {
+		output(path, x)
 		if rule, ok := c.plan.Plot(path); ok {
 			attachView(&m.Outputs[len(m.Outputs)-1], rule, path, nil)
 		}
@@ -307,7 +300,7 @@ func Compile(files []*syntax.File, name string, opts Options) (m *Module, err er
 		outs = c.splitPull(m, outs)
 	}
 	m.Inputs = c.inputs
-	m.Plan = c.choices(m.Outputs[:m.Results])
+	m.Plan = c.choices()
 	var loopInfos []graph.LoopInfo
 	for _, l := range c.loops {
 		loopInfos = append(loopInfos, graph.LoopInfo{Path: l.path, Body: l.body})
@@ -628,22 +621,12 @@ type looped struct {
 	body *graph.Block
 }
 
-// choices are the layouts of the results and what each loop does for the backward pass, as a plan.
-func (c *Compiler) choices(results []Leaf) (p plan.Plan) {
-	add := func(path, key string, args ...string) {
-		rule := plan.Rule{Path: strings.Split(path, "/"), Key: key, Args: args}
-		if !slices.ContainsFunc(p, func(r plan.Rule) bool { return r.Key == key && slices.Equal(r.Path, rule.Path) }) {
-			p = append(p, rule)
-		}
-	}
-	for _, l := range results {
-		if len(l.Axes) > 0 {
-			add(l.Path, "layout", l.Axes...)
-		}
-	}
+// choices are what each loop does for the backward pass, as a plan.
+func (c *Compiler) choices() (p plan.Plan) {
 	for _, l := range c.loops {
-		if l.body.Back {
-			add(l.path, map[bool]string{true: "recompute", false: "save"}[l.body.Remat])
+		rule := plan.Rule{Path: strings.Split(l.path, "/"), Key: map[bool]string{true: "recompute", false: "save"}[l.body.Remat]}
+		if l.body.Back && !slices.ContainsFunc(p, func(r plan.Rule) bool { return r.Key == rule.Key && slices.Equal(r.Path, rule.Path) }) {
+			p = append(p, rule)
 		}
 	}
 	return p

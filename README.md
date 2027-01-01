@@ -148,7 +148,7 @@ expression. A host program can also call individual functions from
 [JAX and PyTorch](#call-it-from-jax-and-pytorch).
 
 An optional [`.plan` file](#logging-memory-and-precision) selects values to log
-or plot, intermediates to recompute, memory layouts and floating-point formats.
+or plot, intermediates to recompute and floating-point formats.
 For example, you can measure the loss every ten steps, render a tensor as a
 chart or compare two precision settings while keeping the same model source.
 
@@ -766,7 +766,7 @@ Run it with `tensy run examples/spiral.tensy examples/spiral.plan`.
 |---|---|---|---|
 | **Logging** | which values to record | `log`, `log f` | no |
 | **Plotting** | how axes map to a chart or image | `plot role=axis ...` | no |
-| **Scheduling** | what to store, what to compute again and what has to run as one GPU call | `recompute`, `save`, `layout`, `fused` | no |
+| **Scheduling** | what to store, what to compute again and what has to run as one GPU call | `recompute`, `save`, `fused` | no |
 | **Checking** | where to stop at the first NaN or overflow | `check` | no |
 | **Precision** | how many bits each value gets | `storage`, `compute`, `accumulate` | yes, by rounding |
 

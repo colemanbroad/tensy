@@ -59,6 +59,22 @@ f(x[(i) ...], w : W, eps) -> [i ...]float = x
     (identifier)))
 
 ==================
+A type for each result
+==================
+
+f(x[i j]) → [j i], [i]int, float = x, y, z
+
+---
+
+(source_file
+  (function_definition (identifier)
+    (parameter_list (parameter (identifier) (type (shape (index) (index)))))
+    (type (shape (index) (index)))
+    (type (shape (index)) (identifier))
+    (type (identifier))
+    (tuple (identifier) (identifier) (identifier))))
+
+==================
 A reduction takes the whole product and stops at a sum
 ==================
 

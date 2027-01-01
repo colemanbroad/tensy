@@ -258,8 +258,11 @@ func (p *parser) function() *Func {
 			p.expect(",")
 		}
 	}
-	if p.accept("->") {
-		fn.Result = p.typ()
+	for more := p.accept("->"); more; more = p.accept(",") {
+		t := p.typ()
+		if fn.Results = append(fn.Results, t); !t.Shaped && t.Elem == "" {
+			p.fail(p.peek(), "expected the type of a result, such as [i j] or float")
+		}
 	}
 	if p.accept("=") {
 		fn.Body = &Block{Result: p.exprs()}

@@ -137,9 +137,9 @@ func TestSizes(t *testing.T) {
 			}
 		}
 		fn := f.Funcs[0]
-		slots := fn.Result
-		if len(fn.Params) > 0 && fn.Params[0].Type != nil {
-			slots = fn.Params[0].Type
+		slots := fn.Params[0].Type
+		if slots == nil && len(fn.Results) > 0 {
+			slots = fn.Results[0]
 		}
 		switch e := fn.Body.Result.(type) {
 		case *For:

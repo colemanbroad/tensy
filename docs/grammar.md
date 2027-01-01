@@ -149,10 +149,12 @@ A reduction works on whole tensors, so `mean{i} (x - mean{i} x)^2` is the varian
 To use the position `i` in it, add a `for`, as in `sum{i} for i: i * x`.
 
 The indices of a function's result come from its body. A declared result such
-as `→ [m]` must list exactly those, and sets their order for the caller.
-Without one, they follow the order in which the function first names them.
-This order describes the result at the function boundary. It does not
-specify how the tensor is laid out in memory.
+as `→ [m]` must list exactly those. A function that returns several values lists
+a type for each, as in `→ [m], [n d]int`.
+
+Inside Tensy, the order of the indices never matters. Python gets arrays whose
+axes have an order but no names, so a function that it calls has to declare every
+result with two or more indices. Then no change of the body can swap two axes.
 
 ## Listing entries
 
@@ -322,8 +324,8 @@ needs a `Position`. A list can match any index.
 | `n : int` | an element type without indices, after a colon |
 | `lr` | any value. Its indices pass through, as with `...` |
 
-The names after `→` in a call rename the result. They follow the order of the
-declared result.
+The names after `→` in a call rename the result. They follow the order in which
+the declared result lists them, or all of them if there are several.
 
 ```tensy
 half(x[p ...]) → [q ...] = for q < x.p // 2: x[p=2 * q]
@@ -701,7 +703,7 @@ of a gradient, such as a gradient penalty, raises an error.
 file      = (record | indices | function | constant)*
 record    = "type" NAME NEWLINE INDENT (NAME+ ":" type NEWLINE)+ DEDENT
 indices   = "index" NEWLINE INDENT (NAME+ [":" NAME] NEWLINE)+ DEDENT
-function  = NAME "(" [param ("," param)*] ")" ["→" type] ("=" values NEWLINE | body)
+function  = NAME "(" [param ("," param)*] ")" ["→" type ("," type)*] ("=" values NEWLINE | body)
 constant  = assign
 param     = NAME [shape [elem] | ":" type]     # y[i j]int, or y : [i j]int
 type      = shape [elem] | elem

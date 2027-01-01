@@ -201,7 +201,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 		v, err := c.attempt(f)
 		if !t.changed {
 			if err == nil {
-				v = v.each(func(x *Val) *Val { return c.like(x, c.declared(f)) })
+				v = c.returned(f, v, func(x *Val, want []string) *Val { return x.each(func(x *Val) *Val { return c.like(x, want) }) })
 				t.measure(v)
 				r.Shown[r.Homes.Key(f.Name)] = signature(f, v)
 				v.paths("out", func(path string, x *Val) {
@@ -301,7 +301,6 @@ func (r *Report) Plan(p plan.Plan) (errs []*syntax.Error) {
 
 	for _, x := range r.Places {
 		if x.Kind == "result" {
-			fit.Layout(x.Path[0], x.Axes)
 			for i, rule := range p {
 				if rule.Key != "plot" || !rule.IsResult() || !plan.Match(rule.Path, x.Path) || x.Def.File == syntax.Library {
 					continue
@@ -429,7 +428,17 @@ func signature(f *syntax.Func, v *Val) string {
 			out += syntax.Typed(p.ID, p.Type.String())
 		}
 	}
-	return out + ") → " + v.in(f.File)
+	out += ") → "
+	if v.Node != nil || v.Rec != nil {
+		return out + v.in(f.File)
+	}
+	for i, x := range v.Items {
+		if i > 0 {
+			out += ", "
+		}
+		out += x.in(f.File)
+	}
+	return out
 }
 
 // ---- made-up lengths ----
@@ -738,7 +747,9 @@ func (c *Compiler) declare(files []*syntax.File) []*syntax.Error {
 				seen[p.ID] = true
 				typ(p.Type, false)
 			}
-			typ(fn.Result, false)
+			for _, t := range fn.Results {
+				typ(t, false)
+			}
 			for _, t := range fn.Types() {
 				at := slices.IndexFunc(fn.Params, func(p syntax.Param) bool { return p.ID == t.Of.ID })
 				if t.Of.ID == "" {

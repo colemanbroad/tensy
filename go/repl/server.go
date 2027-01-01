@@ -151,11 +151,7 @@ func (s *Server) check(r checkRequest) any {
 		for _, slot := range f.Slots() {
 			out.Indices = append(out.Indices, slot.Name)
 		}
-		if f.Result != nil {
-			for _, slot := range f.Result.Slots {
-				out.Indices = append(out.Indices, slot.Name)
-			}
-		}
+		out.Indices = append(out.Indices, f.Returned()...)
 		for _, st := range f.Body.Stmts {
 			if a, ok := st.(*syntax.Assign); ok {
 				for _, t := range a.Targets {
@@ -220,7 +216,7 @@ type runReply struct {
 	ExecMs       float64        `json:"execMs"`
 	Inputs       []tensor       `json:"inputs"`
 	Outputs      []tensor       `json:"outputs"`
-	Chosen       string         `json:"chosen,omitempty"` // layouts and loops, as a plan
+	Chosen       string         `json:"chosen,omitempty"` // what each loop does for the backward pass, as a plan
 	MLIR         string         `json:"mlir"`
 	MLIRStats    map[string]int `json:"mlirStats"`
 	DiagramASCII string         `json:"diagramAscii,omitempty"`

@@ -254,17 +254,32 @@ func (c *Compiler) tidy(v *Val, want []string, depth int) *Val {
 	return &out
 }
 
-// declared is the order of the indices in f's result. Without a declared
-// result, it is the order in which the parameters and then the body name them.
-func (c *Compiler) declared(f *syntax.Func) (out []string) {
-	slots := f.Slots()
-	if f.Result != nil {
-		slots = f.Result.Slots
+// returned puts the indices of each of f's values in order: as its type lists them or, if f declares
+// none, as the parameters and then the body name them first.
+func (c *Compiler) returned(f *syntax.Func, v *Val, put func(v *Val, want []string) *Val) *Val {
+	list := func(slots []syntax.Slot) (out []string) {
+		for _, s := range slots {
+			out = append(out, s.Name)
+		}
+		return out
 	}
-	for _, s := range slots {
-		out = append(out, s.Name)
+	switch len(f.Results) {
+	case 0:
+		return put(v, append(list(f.Slots()), c.mentioned(f)...))
+	case 1:
+		return put(v, list(f.Results[0].Slots))
 	}
-	if file := c.files[f.File]; file != nil && f.Result == nil {
+	out := *v
+	out.Items = make([]*Val, len(v.Items))
+	for i, x := range v.Items {
+		out.Items[i] = put(x, list(f.Results[i].Slots))
+	}
+	return &out
+}
+
+// mentioned lists the names in the source of a function.
+func (c *Compiler) mentioned(f *syntax.Func) (out []string) {
+	if file := c.files[f.File]; file != nil {
 		for i, t := range file.Tokens {
 			after := i > 0 && file.Tokens[i-1].Text == "." // a field or a length
 			if t.Line >= f.Line && t.Line <= f.Last && t.Kind == "name" && !after {

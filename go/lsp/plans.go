@@ -144,7 +144,7 @@ func (f *folder) completePlan(text string, line, col int) []object {
 			switch n := len(x.Path) - 1; {
 			case x.Kind == "result":
 				if len(steps) == 0 {
-					add(x.Path[0], "variable", "result for layout")
+					add(x.Path[0], "variable", "result to plot")
 				}
 			case len(steps) == 0 || n > 0 && plan.Match(steps, x.Path[:n]):
 				add(x.Path[n], x.Kind, cmp.Or(f.sites[x.Def].Type, x.Kind))

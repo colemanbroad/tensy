@@ -226,8 +226,10 @@ func TestPrograms(t *testing.T) {
 		want                          [][]float64
 		ops                           map[string]int
 	}{
-		{name: "two results keep the declared order", src: "f(x[i j]) → [j i] = x, x * 2\n", dims: "i=2 j=3", in: in{"x": count(0, 6)},
-			want: [][]float64{{0, 3, 1, 4, 2, 5}, {0, 6, 2, 8, 4, 10}}},
+		{name: "each result keeps its declared order", src: "f(x[i j]) → [j i], [i j], float = x, x * 2, x[i=0 j=1]\n", dims: "i=2 j=3", in: in{"x": count(0, 6)},
+			want: [][]float64{{0, 3, 1, 4, 2, 5}, {0, 2, 4, 6, 8, 10}, {1}}},
+		{name: "a call renames the indices of all results", src: "f(x[i j])\n    a, b = g{i j → p q}(x)\n    a - b\ng(x[i j]) → [j i], [i] = x, x[j=0]\n", dims: "i=2 j=3", in: in{"x": count(0, 6)},
+			want: [][]float64{{0, 0, 1, 1, 2, 2}}},
 		{name: "a tensor comes apart into its entries", src: "f(x[b r c]) = sum{b} det(x)\ndet(m[r c ...])\n    [r c: [a, b], [c', d]] = m\n    a * d - 2 * b * c'\n", dims: "b=2 r=2 c=2", grad: "x",
 			in: in{"x": count(1, 9)}, want: [][]float64{{4 - 12 + 40 - 84}, {4, -6, -4, 1, 8, -14, -12, 5}}, ops: map[string]int{"gather": 0, "scatter": 0}},
 		{name: "a record comes apart inside a loop", src: "type P\n    w : [n]float\n    b : float\nf(x[l n], z[l])\n    y = P(w=x, b=z)\n    for n:\n        [l: first, last] = y\n        first.w * last.b + last.w\n", dims: "l=2 n=3",
@@ -779,7 +781,7 @@ func TestConvolutionFormats(t *testing.T) {
 	}
 }
 
-// Logs, loops and layouts leave the results alone, and formats only round them.
+// Logs and loops leave the results alone, and formats only round them.
 func TestOptions(t *testing.T) {
 	files := load(t, "", "f(x[b i], w[i o])\n    h = x *i w\n    y = act(h)\n    fold i < x.i with s = 0:\n        s + sum{b o} y^2\nact(h[...])\n    z = tanh(h)\n    z + 1\ng(x[b i]) = x * 2\nfirst(x[i]) = x[i=0]\n")
 	in := map[string][]float64{"x": {1, 2, 3, -1, -2, -3}, "w": {1, 0, 0, 1, 1, 1}}
@@ -824,12 +826,8 @@ func TestOptions(t *testing.T) {
 		}
 	}
 
-	o = compile.Options{Dims: o.Dims, Plan: planned(t, "out: layout i b"), Inspection: &compile.Inspection{}}
-	p = compiled(t, files, "g", o)
-	if got := run(t, p, in)[0]; !near(got, []float64{2, -2, 4, -4, 6, -6}) || p.Plan.String() != "out: layout i b\n" {
-		t.Errorf("transposed output %v, chosen %q", got, p.Plan)
-	}
-	if len(o.Inspection.Bindings) == 0 {
+	o = compile.Options{Dims: o.Dims, Inspection: &compile.Inspection{}}
+	if compiled(t, files, "g", o); len(o.Inspection.Bindings) == 0 {
 		t.Error("nothing for the editor")
 	}
 }
@@ -928,12 +926,6 @@ func TestLoopPlans(t *testing.T) {
 	}
 	if len(programs) != 4 {
 		t.Errorf("four plans give %d programs", len(programs))
-	}
-	files = load(t, "", "type L\n    w : [i j]float\ng(p : L) = 2 * p\n")
-	o = compile.Options{Float: "f64", Dims: map[string]int64{"i": 2, "j": 3}}
-	o.Plan = planned(t, "out.w: layout j i")
-	if got := run(t, compiled(t, files, "g", o), map[string][]float64{"p.w": {1, 2, 3, 4, 5, 6}})[0]; !near(got, []float64{2, 8, 4, 10, 6, 12}) {
-		t.Errorf("the transposed field is %v", got)
 	}
 }
 

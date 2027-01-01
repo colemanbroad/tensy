@@ -303,12 +303,12 @@ type Param struct {
 
 type Func struct {
 	Name
-	Params []Param
-	Result *Type
-	Body   *Block
-	Claims []Expr // what assertions say about the result, which they call out
-	Doc    string
-	Last   int // last line of the body
+	Params  []Param
+	Results []*Type // after →, one for each value that the body returns, or none
+	Body    *Block
+	Claims  []Expr // what assertions say about the result, which they call out
+	Doc     string
+	Last    int // last line of the body
 }
 
 type Record struct {
@@ -390,7 +390,19 @@ func (f *Func) Types() (out []*Type) {
 	for _, p := range f.Params {
 		out = append(out, p.Type)
 	}
-	return slices.DeleteFunc(append(out, f.Result), func(t *Type) bool { return t == nil })
+	return slices.DeleteFunc(append(out, f.Results...), func(t *Type) bool { return t == nil })
+}
+
+// Returned lists the distinct indices that the signature gives for the results, in order.
+func (f *Func) Returned() (out []string) {
+	for _, t := range f.Results {
+		for _, s := range t.Slots {
+			if !slices.Contains(out, s.Name) {
+				out = append(out, s.Name)
+			}
+		}
+	}
+	return out
 }
 
 // Slots lists the distinct indices of a function's parameters in order.
