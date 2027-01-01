@@ -48,7 +48,7 @@ func TestPictures(t *testing.T) {
 		{"nothing to draw", hole, "y x", full, "\x1b[0;38;2;68;1;84m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\x1b[0m\n"},
 		{"red", red, "y x rgb", full, "\x1b[38;2;255;0;0;48;2;255;0;0m" + strings.Repeat("▀", 20) + "\x1b[0m\n"},
 		{"another index of length 3", red, "y x fold", full, "[y=0]\n1  0  0\n"},
-		{"rising", fill("f32", func(i int64) float64 { return float64(i) }, 16), "t", full, "⣀⣀⠤⠤⠒⠒⠊⠉\x1b[0m\n"},
+		{"rising", fill("f32", func(i int64) float64 { return float64(i) }, 31), "t", full, "⣀⣀⠤⠤⠒⠒⠊⠉\x1b[0m\n"},
 		{"labels", fill("i64", func(i int64) float64 { return float64(i) - 5 }, 16), "t", full, "\x1b[0m\n-5  -4  -3  -2  -1  …  6  7  8  9  10"},
 		{"log", fill("f32", func(i int64) float64 { return math.Pow(10, -float64(i)) }, 16), "t", full, "\n  log \x1b[38;2;"},
 		{"a gap", fill("f32", func(i int64) float64 {

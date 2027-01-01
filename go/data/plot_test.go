@@ -3,6 +3,7 @@ package data
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
@@ -211,6 +212,36 @@ func TestPlotCoordinates(t *testing.T) {
 	want := fmt.Sprintf(`"r":{"name":"time","data_b64":"%s"`, encodeB64(p.Coord["r"].At))
 	if err != nil || !strings.Contains(string(raw), want) || !strings.Contains(string(raw), `"coord":{"k":{"name":"decay"`) {
 		t.Errorf("the page lacks the values (%v)", err)
+	}
+}
+
+// The entries of a curve get dots if there is room for them, also at the edges.
+func TestDots(t *testing.T) {
+	pixels := func(text string) (n int) {
+		for _, c := range text {
+			if c > 0x2800 && c < 0x2900 {
+				n += bits.OnesCount32(uint32(c - 0x2800))
+			}
+		}
+		return n
+	}
+	for _, c := range []struct{ entries, want int }{{5, 9}, {200, 1}} {
+		for _, hues := range []int{1, 2} {
+			// Three entries without neighbors, so that no line connects them: the first, a middle one and the last.
+			p := Plot{
+				Array: Array{Dims: []int64{int64(hues), int64(c.entries)}, Data: slices.Repeat([]float64{math.NaN()}, hues*c.entries)},
+				Axes:  []string{"k", "r"},
+				View:  map[string]string{"hue": "k", "x": "r"},
+			}
+			for h := range hues {
+				for i, at := range []int{0, c.entries / 2, c.entries - 1} {
+					p.Data[h*c.entries+at] = float64(i*2 + h)
+				}
+			}
+			if got := pixels(p.String(Screen{Width: 80, Colors: 256})); got != 3*hues*c.want {
+				t.Errorf("%d curves with %d entries have %d pixels, want %d", hues, c.entries, got, 3*hues*c.want)
+			}
+		}
 	}
 }
 

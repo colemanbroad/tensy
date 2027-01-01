@@ -548,9 +548,10 @@ func (s Screen) multiCurve(series []curveSeries, at []float64, lo, hi float64) s
 		}
 		var x0, y0 float64
 		joined := false
+		edge := radius(len(ser.ys), cols)
 		for i, v := range ser.ys {
-			x := at[i] * float64(cols-1)
-			y := (height(hi) - height(v)) / (height(hi) - height(lo)) * float64(rows-1)
+			x := float64(edge) + at[i]*float64(cols-1-2*edge)
+			y := float64(edge) + (height(hi)-height(v))/(height(hi)-height(lo))*float64(rows-1-2*edge)
 			drawn := finite(v) && finite(x)
 			if drawn {
 				if ser.faint {
@@ -570,6 +571,7 @@ func (s Screen) multiCurve(series []curveSeries, at []float64, lo, hi float64) s
 						c := min(max(int64(x0+t*(x-x0)+0.5), 0), cols-1)
 						grid[r*cols+c] = ser.hue
 					}
+					spot(int64(y+0.5), int64(x+0.5), edge, func(r, c int64) { grid[r*cols+c] = ser.hue })
 				}
 			}
 			x0, y0, joined = x, y, drawn
@@ -1159,6 +1161,17 @@ function renderPlot(plot) {
       ctx.stroke();
     }
     ctx.restore();
+
+    // Dots where there is room for one at each entry, and always for an entry without a neighbor, which no line shows.
+    const gap = plotW / nX, size = Math.min(Math.max(gap / 6, 3), 4), ground = getComputedStyle(document.body).getPropertyValue('--bg');
+    for (let h = 0; h < nH; h++) {
+      const { mid } = series[h], shown = x => Number.isFinite(mid[x]) && Number.isFinite(xs[x]) && !(logY && mid[x] <= 0);
+      for (let x = 0; x < nX; x++) if (shown(x) && (gap >= 12 || !shown(x - 1) && !shown(x + 1))) {
+        for (const [r, col] of [[size + 1.5, ground], [size, PALETTE[h % PALETTE.length]]]) {  // a ring keeps dots apart from lines
+          ctx.fillStyle = col; ctx.beginPath(); ctx.arc(mapX(x), mapY(mid[x]), r, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
 
     cv.onmousemove = ev => {
       const rect = cv.getBoundingClientRect();

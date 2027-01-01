@@ -164,8 +164,25 @@ func even(n int) []float64 {
 	return at
 }
 
+// radius is how many pixels the dots of a curve with n points extend to each side: none if they would run together.
+func radius(n int, cols int64) int64 {
+	if 6*int64(n) > cols {
+		return 0
+	}
+	return 1
+}
+
+// spot calls set for the pixels of a dot.
+func spot(r, c, radius int64, set func(r, c int64)) {
+	for i := r - radius; i <= r+radius; i++ {
+		for j := c - radius; j <= c+radius; j++ {
+			set(i, j)
+		}
+	}
+}
+
 // curve draws a list between its smallest and its largest number, with each entry at its place from the left at 0 to the right at 1.
-// The scale is logarithmic if they are positive and more than a factor of 1000 apart.
+// Few entries get a dot each. The scale is logarithmic if they are positive and more than a factor of 1000 apart.
 func (s Screen) curve(list, at []float64, lo, hi float64) string {
 	labels := [8]string{0: fmt.Sprintf("%.3g", hi), 7: fmt.Sprintf("%.3g", lo)}
 	height := func(x float64) float64 { return x }
@@ -177,9 +194,10 @@ func (s Screen) curve(list, at []float64, lo, hi float64) string {
 	p.data = make([]float64, p.rows*p.cols)
 	var x0, y0 float64
 	joined := false
+	edge := radius(len(list), p.cols)
 	for i, v := range list {
-		x := at[i] * float64(p.cols-1)
-		y := (height(hi) - height(v)) / (height(hi) - height(lo)) * float64(p.rows-1)
+		x := float64(edge) + at[i]*float64(p.cols-1-2*edge)
+		y := float64(edge) + (height(hi)-height(v))/(height(hi)-height(lo))*float64(p.rows-1-2*edge)
 		drawn := finite(v) && finite(x)
 		if drawn {
 			if !joined {
@@ -190,6 +208,7 @@ func (s Screen) curve(list, at []float64, lo, hi float64) string {
 				t := float64(k) / n
 				p.data[int64(y0+t*(y-y0)+0.5)*p.cols+int64(x0+t*(x-x0)+0.5)] = 1
 			}
+			spot(int64(y+0.5), int64(x+0.5), edge, func(r, c int64) { p.data[r*p.cols+c] = 1 })
 		}
 		x0, y0, joined = x, y, drawn
 	}

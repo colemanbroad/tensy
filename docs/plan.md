@@ -146,7 +146,9 @@ compile-time errors.
 
 `tensy run` renders plots in the terminal, and `tensy run -o report.html` writes
 a self-contained interactive HTML page with hover readouts, switches for logarithmic
-axes and frame controls. All frames share their limits.
+axes and frame controls. All frames share their limits. Curves with few entries show
+a dot at each of them: up to about 50 on the page, 27 if it has several panels, and
+about 24 in a terminal with 80 columns.
 
 ## Finding NaN and overflow
 
