@@ -7,9 +7,8 @@ import (
 	"tensy/syntax"
 )
 
-// infer finds the indices for a call that does not list them. The signature allows some
-// mappings, and tags rule some out. If there are several, a name that can stay matched
-// does. One must be left.
+// infer finds the indices for a call that does not list them. If every name of the signature fits,
+// it stays. Otherwise just one of the mappings that signature and tags allow may fit.
 // Only names in the source count, so every caller of a function gets the same mapping.
 func (s *scope) infer(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, args []*Val) [][]string {
 	has := make([][]string, len(args))
@@ -42,7 +41,7 @@ func (s *scope) infer(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, args 
 	if matched && len(s.unlike(e, f, slots, same)) == 0 {
 		return same
 	}
-	// Try options that agree with the tags first, and among them the name that stays.
+	// Try options that agree with the tags first, and among them the same name.
 	good := make([][][]string, len(slots))
 	for i, slot := range slots {
 		cost := func(o []string) (n int) {
@@ -69,26 +68,7 @@ func (s *scope) infer(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, args 
 		}
 		s.fail(e.Pos, "this could mean %s, but '%s' of %s is tagged %s and '%s' %s, or list the indices", listing(f, found[0]), slot, f.ID, s.tag(f.File, slot), a, has)
 	}
-	// Keep each name that can stay beside those kept before it.
-	keep := func(options [][][]string, i int) [][][]string {
-		only := slices.Clone(options)
-		only[i] = [][]string{same[i]}
-		return only
-	}
-	kept, stays := good, make([]bool, len(slots))
-	for i := range slots {
-		stays[i] = slices.Equal(good[i][0], same[i]) && len(try(keep(kept, i), 1)) > 0
-		if stays[i] {
-			kept = keep(kept, i)
-		}
-	}
-	// Another mapping is as good if it keeps the same names, or one that these rule out.
-	found = try(kept, 2)
-	for i := range slots {
-		if !stays[i] && slices.Equal(good[i][0], same[i]) {
-			found = append(found, try(keep(good, i), 1)...)
-		}
-	}
+	found = try(good, 2)
 	best := found[0]
 	if len(found) > 1 {
 		s.fail(e.Pos, "this could mean %s or %s. List the indices to choose one", listing(f, best), listing(f, found[1]))
@@ -96,7 +76,7 @@ func (s *scope) infer(e *syntax.Call, f *syntax.Func, slots []syntax.Slot, args 
 	if s.report != nil && len(s.calls) <= 1 {
 		call := Inferred{List: listing(f, best)}
 		for i, slot := range slots {
-			if stays[i] {
+			if slices.Equal(best[i], same[i]) {
 				call.Kept = append(call.Kept, slot.Name)
 			}
 		}

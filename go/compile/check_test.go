@@ -147,6 +147,7 @@ func TestRejects(t *testing.T) {
 		{"wide(x[a b c d e g h i j k]) = x\nf(x[z y w v u t s r q p]) = wide(x)", "2", "this could mean wide{z y w v u t s r q p} or wide{z y"},
 		{"f(x[b c]) = half{→ d}(x)", "1", "this could mean half{b} or half{c}"},
 		{"mix(x[p c ...], w[c c']) = x *c w\nf(x[b q c'], w[c' c]) = mix(x, w)", "2", "this could mean mix{b c' c} or mix{q c' c}"},
+		{"scale(x[b p c], g[c]) = x * g\nf(x[b p d], g[d]) = scale(x, g)", "2", "this could mean scale{b p d} or scale{p b d}. List the indices to choose one"},
 		{"f(x[...]) = soft(x)", "1", "needs index 'i'"},
 		{"f(x) = sq(x)", "1", "needs index 'n'"},
 		{"f(x[(i)]) = sq(x)", "1", "needs index 'n'"},
@@ -332,9 +333,8 @@ take(x[n ...], at : [...]&n) = x[n=at]
 `
 	for src, want := range map[string]string{
 		"f(x[b d], w[d h], c[h]) = dense(x, w, c)":                "dense{d h}",
-		"f(x[b p d], g[d]) = scale(x, g)":                         "scale{b p d}",
-		"f(x[p q c], g[c]) = scale(x, g)":                         "scale{q p c}",
-		"f(x[b p c'], w[u c' c]) = conv(x, w)":                    "conv{p c' u c}",
+		"f(x[b p d], g[d]) = scale{b p d}(x, g)":                  "",
+		"f(x[b p c], g[c]) = scale(x, g)":                         "",
 		"f(x[b p c], g[p c]) = norm(x, g)":                        "norm{(p c)}",
 		"f(x[b c], y[c b]) = dist(x, y)":                          "dist{(b c)}",
 		"f(x[b p' c], y[b p' d]) = join(x, y)":                    "join{c d}",
@@ -383,6 +383,7 @@ sq(x[n]) = sum{n} x^2
 		{tags + "f(x[b t f], w[u f f']) = conv(x, w)", "conv{t f u f'}"},
 		{tags + "f(x[b t f], y[b t' f]) = attn(x, y)", "attn{f t'}"},
 		{tags + "f(x[b t g f], y[b t' g' f]) = attn(x, y)", "this could mean attn{f (t' g')}, but 's' of attn is tagged Position and 'g'' has no tag."},
+		{"index\n    t : Position\n    c d : Channel\n" + "f(q[t d c], k[t' d c]) = attn(q, k)", "this could mean attn{d t'} or attn{c t'}. List the indices to choose one"},
 		{"f(x[b c], w[u c c']) = conv{b c u c'}(x, w)", ""},
 		{tags + "f(x[t]) = sq(x)", "sq{t}"},
 		{"f(x[t]) = sq(x)", "sq{t}"},

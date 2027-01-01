@@ -288,9 +288,9 @@ In the first call `b[o]` gets `b1[h]`, so `o` is `h`. Then `w[i o]` gets
 `w1[a h]`, so `i` is `a`. The compiler uses only names for this, never lengths.
 An editor shows the result, `affine{a h}`, when you hover over the call.
 
-If several ways would work, a name that can stay matched does. If that leaves
-more than one, the call is an error. Choose by listing the indices, in the order
-in which the function's parameters first mention them.
+If some names differ and several ways would work, the call is an error, even if one
+way keeps more names than another. Choose by listing the indices, in the order in
+which the function's parameters first mention them.
 
 ```tensy
 scores(x[b k]) = softmax{k}(x)
