@@ -3,6 +3,7 @@ package pjrt
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -104,6 +105,16 @@ func Load(client *pjrt.Client, m *compile.Module) (*Program, error) {
 
 func (p *Program) Destroy() { p.exec.Destroy() }
 
+// within stops at a position that lies outside its index. The program itself would read the nearest entry.
+func within[T float64 | int64 | int32](l compile.Leaf, xs []T) error {
+	for _, x := range xs {
+		if l.Count > 0 && (x < 0 || x >= T(l.Count)) {
+			return fmt.Errorf("%s holds positions along '%s', which go from 0 to %d, but has %v", l.Path, l.Index, l.Count-1, x)
+		}
+	}
+	return nil
+}
+
 // Upload copies numbers to the device in the format of one input.
 func Upload(client *pjrt.Client, l compile.Leaf, xs []float64) (*pjrt.Buffer, error) {
 	dims, n := make([]int, len(l.Dims)), 1
@@ -113,6 +124,14 @@ func Upload(client *pjrt.Client, l compile.Leaf, xs []float64) (*pjrt.Buffer, er
 	}
 	if n != len(xs) {
 		return nil, fmt.Errorf("%s needs %d numbers for its shape %v, not %d", l.Path, n, dims, len(xs))
+	}
+	for _, x := range xs {
+		if l.DType[0] == 'i' && x != math.Trunc(x) || l.DType == "i1" && x != 0 && x != 1 {
+			return nil, fmt.Errorf("%s needs %s, not %v", l.Path, map[bool]string{true: "true or false", false: "whole numbers"}[l.DType == "i1"], x)
+		}
+	}
+	if err := within(l, xs); err != nil {
+		return nil, err
 	}
 	switch l.DType {
 	case "f64":
@@ -221,7 +240,12 @@ type Array[T float32 | float64 | int64 | bool] struct {
 	Dims []int
 }
 
-func (a *Array[T]) put(c *pjrt.Client) (*pjrt.Buffer, error) {
+func (a *Array[T]) put(c *pjrt.Client, l compile.Leaf) (*pjrt.Buffer, error) {
+	if xs, ok := any(a.Data).([]int64); ok {
+		if err := within(l, xs); err != nil {
+			return nil, err
+		}
+	}
 	return pjrt.ArrayToBuffer(c, a.Data, a.Dims...)
 }
 
@@ -231,14 +255,14 @@ func (a *Array[T]) get(b *pjrt.Buffer) (err error) {
 }
 
 type Host interface {
-	put(*pjrt.Client) (*pjrt.Buffer, error)
+	put(*pjrt.Client, compile.Leaf) (*pjrt.Buffer, error)
 	get(*pjrt.Buffer) error
 }
 
 // Call executes the program on arrays in the order of its inputs and fills those of its outputs.
 func (p *Program) Call(in, out []Host) error {
 	return p.execute(func(i int, l compile.Leaf) (*pjrt.Buffer, error) {
-		b, err := in[i].put(p.client)
+		b, err := in[i].put(p.client, l)
 		if err != nil {
 			return nil, fmt.Errorf("input %s: %w", l.Path, err)
 		}
@@ -288,6 +312,14 @@ func (p *Program) RunRaw(in, out [][]byte) error {
 			return nil, fmt.Errorf("%s needs %d bytes, not %d", l.Path, n, len(in[i]))
 		}
 		start := unsafe.Pointer(unsafe.SliceData(in[i]))
+		if n := len(in[i]); l.DType == "i64" {
+			err = within(l, unsafe.Slice((*int64)(start), n/8))
+		} else if l.DType == "i32" {
+			err = within(l, unsafe.Slice((*int32)(start), n/4))
+		}
+		if err != nil {
+			return nil, err
+		}
 		if len(in[i]) > 0 && uintptr(start)%pjrt.BufferAlignment == 0 && p.client.Plugin().IsCPU() {
 			return p.client.CreateViewOfDeviceBuffer(start, dt, dims)
 		}

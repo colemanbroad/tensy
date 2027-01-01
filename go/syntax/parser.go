@@ -23,11 +23,10 @@ func Parse(path, src string) *File {
 		f.Errors = append(f.Errors, err)
 		return f
 	}
-	docs := map[int]string{}
+	docs, notes := map[int]string{}, map[int]string{} // comments in front of a definition, and behind code
 	for _, c := range comments {
-		if c.Col == 0 {
-			docs[c.Line] = strings.TrimSpace(strings.TrimLeft(c.Text, "#"))
-		}
+		at := map[bool]map[int]string{true: docs, false: notes}[c.Col == 0]
+		at[c.Line] = strings.TrimSpace(strings.TrimLeft(c.Text, "#"))
 	}
 	doc := func(line int) string {
 		var out []string
@@ -40,6 +39,9 @@ func Parse(path, src string) *File {
 	p := &parser{file: f, toks: toks}
 	for p.peek().Kind != "end" {
 		p.top(doc)
+	}
+	for i, x := range f.Indices {
+		f.Indices[i].Doc = notes[x.Line]
 	}
 	return f
 }

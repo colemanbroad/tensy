@@ -54,7 +54,7 @@ There are two kinds of paths:
 | `plot role=axis ...` | Maps tensor axes to visual roles for rendering | no |
 | `recompute`, `save` | Computes loop steps again in the backward pass, or stores them | no |
 | `fused` | Fails if an attention can't run [as one call on a GPU](#fused-attention-on-a-gpu) | no |
-| `check` | Stops at the first [NaN or overflow](#finding-nan-and-overflow) and names its path | no |
+| `check` | Stops at the first [NaN, overflow or wrong position](#finding-nan-and-overflow) and names its path | no |
 | `storage`, `compute`, `accumulate` | [Rounds](#choosing-formats) to a format | yes |
 
 A line that fits nothing in the program is an error, and so is a line with a setting
@@ -161,7 +161,8 @@ infinite, also in the backward pass, and says where that was:
 the backward pass of loss/gpt2/x/block/mlp is NaN at step 3 of loss/gpt2/x
 ```
 
-`*: check` looks at everything, including the inputs. It works with `tensy run` and from
+`*: check` looks at everything, including the inputs, whose positions also have to lie
+inside their index: `the input tk has a position outside 0 to 50256`. It works with `tensy run` and from
 JAX and PyTorch, inside `jax.jit` as well. A loop stops at the step that went wrong, and no
 results come back. "First" follows the order in which the program computes its values.
 
@@ -222,8 +223,8 @@ between devices:
   values in the same place, one after the other. The place counts for the largest of them.
 - Your own JAX code appears under `JAX`, by the names that `jax.named_scope` gives.
 
-The command uses JAX from the current Python, or fetches it with `uv`. Other profilers for
-JAX, such as XProf and Perfetto, show the same paths, with `grad/` before the backward ones.
+The command uses JAX from the current Python, or fetches it with `uv`. XProf shows the same
+paths, with `grad/` before the backward ones.
 
 ## Recomputing
 

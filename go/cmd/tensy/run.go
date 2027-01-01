@@ -71,6 +71,9 @@ func run(args []string) {
 	if err != nil {
 		fatal(fmt.Errorf("%s: %w", strings.Join(paths, ", "), err))
 	}
+	if order := report.Order(main); order != "" && filepath.Ext(*save) == ".npz" {
+		fatal(fmt.Errorf("an .npz file keeps the order of the indices and not their names, so main has to declare its result, as in main(…) %s", order))
+	}
 	o := compile.Options{Static: map[string]int64{}, Shapes: map[string][]int64{}, Plan: planned(plans, *probe), Plot: true}
 	for _, p := range main.Params {
 		for _, path := range fields(report.Homes, p.ID, p.Type) {
@@ -99,9 +102,7 @@ func run(args []string) {
 	m := compiled(files, "main", o)
 	values := map[string][]float64{}
 	for _, l := range m.Inputs {
-		if values[l.Path] = in[l.Path].Data; l.DType == "i64" {
-			whole(l.Path, in[l.Path])
-		}
+		values[l.Path] = in[l.Path].Data
 	}
 	client, err := pjrt.NewClient("cpu")
 	if err != nil {

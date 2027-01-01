@@ -17,12 +17,13 @@ import functools
 import json
 import os
 import platform
-import re
 import threading
 import weakref
 from pathlib import Path
 
 import torch
+
+from tensy_types import Signature, Type, tree_from_paths
 
 DTYPES = {
     "bf16": torch.bfloat16,
@@ -89,16 +90,16 @@ def flat(tree, prefix=""):
         return out
     return {prefix: tree}
 
-## Group dotted paths such as out_1.w into nested dicts.
-def tree_from_paths(outs):
-    top = {}
-    for path, x in outs.items():
-        *above, last = path.split(".")
-        at = top
-        for name in above:
-            at = at.setdefault(name, {})
-        at[last] = x
-    return top
+## The type of a tensor as Tensy calls it.
+def kind(x):
+    b1 = x.is_floating_point()
+    b2 = x.dtype == torch.bool
+    b3 = x.is_complex()
+    return "float" if b1 else "bool" if b2 else str(x.dtype) if b3 else "int"
+
+## A shape of a record's field without numbers.
+def empty(type, shape):
+    return torch.empty(shape, dtype={"float": None, "bool": torch.bool}.get(type, torch.int64), device="meta")
 
 ## Results by path, such as out_1.w, as a tuple if there are several. Records become dicts.
 def nested(outs):
@@ -234,15 +235,21 @@ class _SplitVJP(torch.autograd.Function):
         return (None, None, None, None, None, *grads)
 
 class Function:
-    def __init__(self, file, plans, name, types, device, log=None, probes=()):
-        self.file, self.plans, self.name, self.types, self.device, self.log, self.probes = file, plans, name, types, device, log, probes
+    """A function of a .tensy file. `inputs` and `results` say by path which indices each tensor has, in order."""
+
+    def __init__(self, file, plans, signature, device, log=None, probes=()):
+        self.file, self.plans, self.signature, self.device, self.log, self.probes = file, plans, signature, device, log, probes
+        self.name, self.inputs, self.results, self.__doc__ = signature.name, signature.inputs, signature.results, signature.doc
+
+    def __repr__(self):
+        return self.signature.text
 
     ## The same function, explicitly returning `(result, logged)` with a dict of inner values.
     ## No gradient flows back through them. The cache keeps a loop from compiling again.
     @functools.cache
     def probe(self, *paths):
         assert paths, "probe needs at least one path such as 'f/x'"
-        return Function(self.file, self.plans, self.name, self.types, self.device, None, (*self.probes, *paths))
+        return Function(self.file, self.plans, self.signature, self.device, None, (*self.probes, *paths))
 
     @functools.cache
     def _compile(self, shapes, static, float_dt, split):
@@ -271,9 +278,8 @@ class Function:
         return result, logged
 
     def __call__(self, *args, **named):
-        inputs = dict(zip(self.types, args)) | named
-        assert len(args) <= len(self.types) and inputs.keys() == self.types.keys(), f"{self.name} takes {', '.join(self.types)}"
-        static = tuple(sorted((k, x) for k, x in inputs.items() if self.types[k] == "int" and type(x) is int))
+        inputs = self.signature.bind(args, named)
+        static = tuple(sorted((k, x) for k, x in inputs.items() if self.signature.sets_lengths(k) and type(x) is int))
         static_keys = {k for k, _ in static}
         arrays = {}
         orig_device = torch.device("cpu")
@@ -286,6 +292,7 @@ class Function:
                 arrays[path] = t
                 if not found_device:
                     orig_device, found_device = t.device, True
+        self.signature.check(arrays, kind)
 
         wide = any(t.dtype == torch.float64 for t in arrays.values())
         float_dt = "f64" if wide else "f32"
@@ -318,13 +325,13 @@ class Module:
         err = ctypes.c_void_p()
         rc = _lib().tensy_shapes(file.encode(), ctypes.byref(out), ctypes.byref(err))
         assert rc == 0, _take_str(err) or "tensy_shapes failed"
-        for line in _take_str(out).splitlines():
-            name, params = line.split(") → ")[0].split("(", 1)
-            pairs = [re.fullmatch(r"([^\[ ]+)(.*)", p).groups() for p in params.split(", ") if p]
-            types = {k: rest.removeprefix(" : ") for k, rest in pairs}
-            setattr(self, name, Function(file, plans, name, types, device, sink))
+        about = json.loads(_take_str(out))
+        for x in about["Functions"]:
+            setattr(self, x["Name"], Function(file, plans, Signature(x), device, sink))
+        for x in about["Types"]:
+            setattr(self, x["Name"], Type(x, empty))
 
-## The functions of a file, as attributes. Plans say what to log inside them, how to run and how to round.
+## The functions and types of a file, as attributes. Plans say what to log inside them, how to run and how to round.
 ## Pass `log=callback` or `log="path.jsonl"` to receive plan `log` entries without changing return types.
 def load(file, *plans, device="cpu", log=None):
     return Module(str(file), tuple(map(str, plans)), device, log)

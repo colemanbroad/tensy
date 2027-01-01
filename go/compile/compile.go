@@ -26,6 +26,7 @@ type Compiler struct {
 	opts      Options
 	inputs    []Leaf
 	args      []*graph.Node
+	arguments []*Val           // the parameters of the function being compiled
 	lengths   map[string]int64 // of the indices around the records of a parameter
 	binders   int
 	probes    map[int]*probe    // the log settings by their place in the plan
@@ -64,6 +65,7 @@ type Leaf struct {
 	Dims  []int64
 	DType string
 	Index string              `json:",omitempty"` // i for positions of type &i
+	Count int64               `json:",omitempty"` // how many there are to choose from, or 0 if nothing says so
 	View  map[string]string   `json:",omitempty"` // visual role -> original index name, from plan plot
 	Ticks map[string][2]int64 `json:",omitempty"` // axis -> [start, step] when sliced by a plan pick
 	Coord map[string]string   `json:",omitempty"` // axis -> path of the output that says where its entries lie, before slicing
@@ -316,17 +318,17 @@ func (c *Compiler) watch(m *Module, args, outs []*graph.Node) []*graph.Node {
 	if !c.plan.Checks {
 		return outs
 	}
-	inputs := map[*graph.Node]string{} // the forward pass has checked what it hands to the backward one
+	inputs, counts := map[*graph.Node]string{}, map[*graph.Node]int64{} // the forward pass has checked what it hands to the backward one
 	for i, a := range args {
 		path := m.Inputs[i].Path
 		param, _, _ := strings.Cut(path, ".")
 		if result, ok := strings.CutPrefix(path, "ct."); ok && c.plan.Check([]string{c.entry}) {
 			inputs[a] = "the gradient given for " + result
 		} else if inputs[a] = ""; m == c.module && c.plan.Check([]string{c.entry, param}) {
-			inputs[a] = "the input " + path
+			inputs[a], counts[a] = "the input "+path, m.Inputs[i].Count
 		}
 	}
-	code, messages := c.g.Watch(inputs, outs, func(path string) bool {
+	code, messages := c.g.Watch(inputs, counts, outs, func(path string) bool {
 		steps := strings.Split(strings.TrimPrefix(path, "grad/"), "/")
 		for i := range steps {
 			if c.wraps[strings.Join(steps[:i+1], "/")] {
@@ -388,7 +390,9 @@ func (c *Compiler) splitPull(m *Module, fwdOuts []*graph.Node) []*graph.Node {
 	usedOrig, usedOuts, extra, usedSeeds := c.g.Residuals(cut, origArgs, fwdOuts, seeds, bwdOuts)
 	origByNode := map[*graph.Node]Leaf{}
 	for i, a := range origArgs {
-		origByNode[a] = origInputs[i]
+		leaf := origInputs[i]
+		leaf.Count = 0 // the forward pass has checked it
+		origByNode[a] = leaf
 	}
 	outByNode := map[*graph.Node]Leaf{}
 	for i, n := range fwdOuts {
@@ -467,8 +471,12 @@ func (c *Compiler) enter(f *syntax.Func) *Val {
 			v := *s.vars[p.ID]
 			v.Index.n = s.along(p.Type, i, f, s.params(f)) // which all parameters together say
 			s.vars[p.ID] = &v
+			if v.Index.n > 0 {
+				s.limit(v.Node, v.Index.n)
+			}
 		}
 	}
+	c.arguments = s.params(f)
 	if c.draws(f) {
 		for _, p := range f.Params {
 			if p.ID == "seed" {

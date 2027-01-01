@@ -112,13 +112,11 @@ func tensy_shapes(file *C.char, out **C.char, errOut **C.char) C.int {
 	if err != nil {
 		return setErr(errOut, err)
 	}
-	var lines []string
-	for _, f := range own {
-		for _, fn := range f.Funcs {
-			lines = append(lines, report.Called(fn))
-		}
+	about, err := json.Marshal(report.Interface(own))
+	if err != nil {
+		return setErr(errOut, err)
 	}
-	*out = C.CString(strings.Join(lines, "\n"))
+	*out = C.CString(string(about))
 	return 0
 }
 

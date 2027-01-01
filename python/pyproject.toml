@@ -14,4 +14,4 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-include = ["tensy.py", "tensy_profile.py", "tensy_torch.py"]
+include = ["tensy.py", "tensy_profile.py", "tensy_torch.py", "tensy_types.py"]

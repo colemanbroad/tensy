@@ -22,7 +22,8 @@ func TestRun(t *testing.T) {
 	example := func(name string) string { return filepath.Join(examples, name+".tensy") }
 	for name, text := range map[string]string{
 		"dist.tensy":  "main(x[i d])\n    y = x{i → j}\n    sqrt(for i j: sum{d} (x - y)^2)\n",
-		"net.tensy":   "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(n : int, p : Net)\n    big = for d < 2, h < n: d > h\n    q   = Net(w=for h < n, d < 2: 10 * d + h, b=for h < n: h)\n    q, big, sum{d h} p.w\n",
+		"net.tensy":   "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(n : int, p : Net) → Net, [d h]bool, float\n    big = for d < 2, h < n: d > h\n    q   = Net(w=for h < n, d < 2: 10 * d + h, b=for h < n: h)\n    q, big, sum{d h} p.w\n",
+		"word.tensy":  "main(table[w c], text[t]&w, show : bool) = table[w=text] if show else 0\n",
 		"load.tensy":  "type Net\n    w : [d h]float\n    b : [h]float\n\nmain(q : Net) = q.w[d=1]\n",
 		"soft.tensy":  "main(z[i], at : int) = softmax(z)[i=at]\n",
 		"one.tensy":   "main()\n    z = for i < 2: 1.0 + i\n    z\n",
@@ -58,6 +59,11 @@ func TestRun(t *testing.T) {
 		{"dist.tensy x=rows.csv", "0  3  4\n3  0  5\n4  5  0"},
 		{"-o out.npz net.tensy n=3 p.w=[[1,2],[3,4]] p.b=[0,1]", "q.w [d=2 h=3]\n 0   1   2\n10  11  12\nq.b [h=3]\n0  1  2\nbig [d=2 h=3]\n···\n█··\nout_2 10"},
 		{"load.tensy out.npz", "10  11  12"},
+		{"word.tensy table=[[1,2],[3,4]] text=[1,1] show=1", "3  3\n4  4"},
+		{"word.tensy table=[[1,2],[3,4]] text=[1,2] show=1", "text holds positions along 'w', which go from 0 to 1, but has 2\n"},
+		{"word.tensy table=[[1,2],[3,4]] text=[-1,1] show=1", "text holds positions along 'w', which go from 0 to 1, but has -1\n"},
+		{"word.tensy table=[[1,2],[3,4]] text=[1,1] show=2", "show needs true or false, not 2\n"},
+		{"-o out2.npz word.tensy table=[[1,2],[3,4]] text=[1,1] show=1", "main has to declare its result, as in main(…) → [c t]\n"},
 		{"-o one.npz one.tensy", "1  2"},
 		{"soft.tensy one.npz at=1", "0.73106"},
 		{"load.tensy q=out.npz", "main needs a value for q.w"},

@@ -48,7 +48,7 @@ var Settings = []Setting{
 	{"recompute", "", "Repeat the steps of the loops at or below this path in the backward pass, instead of storing their values. It does not change the results."},
 	{"save", "", "Store what the backward pass needs from the loops at or below this path, which is the default. It does not change the results."},
 	{"fused", "", "Every attention at or below this path has to run as one call of NVIDIA's cuDNN on a GPU. If one cannot, compiling fails and says why. It does not change the results."},
-	{"check", "", "Stop at the first value at or below this path that becomes NaN or infinite, or whose integers need more than 64 bits, and name its path and step. It does not change the results."},
+	{"check", "", "Stop at the first value at or below this path that becomes NaN or infinite, whose integers need more than 64 bits, or that is an input with positions outside their index, and name its path and step. It does not change the results."},
 	{"storage", "FORMAT", "Round values to `bf16`, `f32` or `f64` where they get a name, enter a function or leave it. It can change the results."},
 	{"compute", "FORMAT", "Compute in `bf16`, `f32` or `f64`. With `tf32`, a GPU may round the operands of products. It can change the results."},
 	{"accumulate", "FORMAT", "Add up sums, means and products in `bf16`, `f32` or `f64`. It can change the results."},

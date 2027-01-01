@@ -219,7 +219,8 @@ short for `q, k, v = z[j=0], z[j=1], z[j=2]`. The names set the length too. Here
 
 Positions outside the range read the nearest entry. Mask them if you want
 another value there. It is an error if all the positions are known to be
-outside, or if the index is empty.
+outside, or if the index is empty. An input of type `&i` may only hold positions
+along `i`, which [the caller checks](#what-a-call-checks).
 
 Leave out an end of a slice to start at the first entry or stop after the last one, and
 count from the back with `z.t`:
@@ -664,6 +665,42 @@ A Python integer passed for an `int` can set lengths. Tensy compiles the
 function again for new shapes, and writes its gradient. Instead of `jax.vmap`,
 put `for b:` in the program.
 
+### What Python knows about a function
+
+`inputs` and `results` say by path which indices each array has, in order, with their
+tags and comments from the `index` block:
+
+```python
+gpt2 = tensy.load("examples/gpt2.tensy")
+gpt2.loss.inputs["tk"]                       # [b pos]&vo
+gpt2.loss.inputs["tk"].indices[0].meaning    # 'text in the batch'
+gpt2.loss.inputs["p.bl.at.w"]                # [l j<3 dim h c]float
+```
+
+A type gives the shapes of all its fields, so you don't have to write them again to make
+the first weights. Say how long each index is:
+
+```python
+shapes = gpt2.Weights.shapes(vo=50257, pos=1024, dim=768, h=12, c=64, f=3072, l=12)
+weights = jax.tree.map(lambda x: 0.02 * rng.normal(size=x.shape), shapes)
+```
+
+If a letter has several lengths, put a path in front, as in
+`shapes(l=12, **{"decoder.blocks.l": 4})`. That one holds for the fields below
+`decoder.blocks`.
+
+### What a call checks
+
+- A result with two or more indices needs an order in the signature, such as `→ [b pos]`.
+- Every argument has the type of its parameter. Whole numbers also work as `float`, so
+  images can stay in 8 bits until they reach the GPU. Nothing else is converted.
+- Positions such as `tk[b pos]&vo` lie inside their index. That needs their values, so it
+  works for NumPy arrays that you pass outside `jax.jit`. Elsewhere, a plan with
+  [`check`](plan.md#finding-nan-and-overflow) looks at them, and without it they read the
+  nearest entry.
+
+### Plans
+
 `tensy.load(file, "fast.plan")` applies one or more [plans](plan.md) to the functions
 that you call. If a plan has `log` lines, `tensy.load(file, "fast.plan", log=...)` needs
 a function or a `.jsonl` path that [gets the values](plan.md#logging). This works inside
@@ -688,6 +725,9 @@ unet = tensy.load("examples/unet.tensy")
 loss = unet.loss(params, x, y)
 loss.backward()
 ```
+
+Functions and types describe themselves and check their arguments as in JAX. Here
+`shapes` gives tensors on the `meta` device, and every call looks at the positions.
 
 Records are nested dicts of `torch.Tensor` or `nn.Parameter`. A function can be a
 whole loss or one layer of an `nn.Module`: the forward pass saves what the backward

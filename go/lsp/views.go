@@ -53,11 +53,11 @@ var (
 
 // legend explains the indices that a type or signature mentions, as an index block would.
 // The first file that says something about an index decides.
-func (f *folder) legend(text string, source func(string) string, files ...string) string {
+func (f *folder) legend(text string, files ...string) string {
 	out, seen := "", map[string]bool{}
 	for _, name := range word.FindAllString(strings.Join(brackets.FindAllString(bare(text), -1), " "), -1) {
 		for _, file := range files {
-			if tag, meaning := f.explain(file, name, source); !seen[name] && tag+meaning != "" {
+			if tag, meaning := f.explain(file, name); !seen[name] && tag+meaning != "" {
 				seen[name] = true
 				out += "    " + name
 				if tag != "" {
@@ -77,13 +77,12 @@ func (f *folder) legend(text string, source func(string) string, files ...string
 }
 
 // explain finds the tag and the comment of an index in the index block.
-func (f *folder) explain(file, index string, source func(string) string) (tag, meaning string) {
-	x := f.letters[file][syntax.Letter(index)]
-	if x == nil {
-		return "", ""
+func (f *folder) explain(file, index string) (tag, meaning string) {
+	if at := slices.IndexFunc(f.files, func(x *syntax.File) bool { return x.Path == file }); at >= 0 {
+		x, _ := f.files[at].Index(index)
+		return x.Tag.ID, x.Doc
 	}
-	_, comment, _ := strings.Cut(strings.Split(source(file), "\n")[x.Def.Line-1], "#")
-	return f.sites[x.Def].Type, strings.TrimSpace(comment)
+	return "", ""
 }
 
 // bound is the n of `for i < n:` in a function, or "" if there is none or there are several.
@@ -122,11 +121,11 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		code, comment = strings.Replace(f.shown[f.key(s.Symbol)], " where ", "\n    where ", 1), f.function(f.key(s.Symbol)).Doc
 		switch here := "\n# here: " + s.Type; {
 		case at == s.Def || s.Type == "":
-			code += f.legend(code, source, s.Def.File)
+			code += f.legend(code, s.Def.File)
 		case at.File == s.Def.File:
-			code += here + f.legend(code+here, source, at.File)
+			code += here + f.legend(code+here, at.File)
 		default:
-			code += f.legend(code, source, s.Def.File) + here + f.legend(here, source, at.File, s.Def.File)
+			code += f.legend(code, s.Def.File) + here + f.legend(here, at.File, s.Def.File)
 		}
 		if over, ok := f.report.Draws[at]; ok {
 			if note = "One number for each call."; len(over) > 0 {
@@ -142,7 +141,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 					for _, p := range r.Fields {
 						code += "\n    " + p.ID + " : " + p.Type.String()
 					}
-					code += f.legend(code, source, file.Path)
+					code += f.legend(code, file.Path)
 				}
 			}
 		}
@@ -151,7 +150,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 	case "constant":
 		if typ != "" {
 			note = "`" + syntax.Typed(s.Name, typ) + "`"
-			code += f.legend(typ, source, at.File)
+			code += f.legend(typ, at.File)
 		}
 	case "tag":
 		code, comment = "tag "+s.Name, ""
@@ -170,7 +169,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		}
 		note = fmt.Sprintf("First used on line %d.", s.Def.Line)
 		if f.letters[at.File][syntax.Letter(s.Name)] != nil {
-			_, meaning = f.explain(at.File, s.Name, source)
+			_, meaning = f.explain(at.File, s.Name)
 			note = ""
 		}
 		if fn := f.function(s.Owner); fn != nil {
@@ -188,7 +187,7 @@ func (f *folder) hover(at syntax.Pos, s site, source func(string) string) string
 		if code = syntax.Typed(s.Name, typ); s.Kind == "field" {
 			code = s.Name + " : " + typ // as in its type
 		}
-		code, note = code+f.legend(typ, source, at.File, s.Def.File), fmt.Sprintf("%s of `%s`", s.Kind, s.Owner[strings.LastIndex(s.Owner, " ")+1:])
+		code, note = code+f.legend(typ, at.File, s.Def.File), fmt.Sprintf("%s of `%s`", s.Kind, s.Owner[strings.LastIndex(s.Owner, " ")+1:])
 	}
 	parts := []string{"```tensy\n" + code + "\n```", meaning, note, comment, f.usage(s), f.compiled(s, at, source)}
 	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), "\n\n")

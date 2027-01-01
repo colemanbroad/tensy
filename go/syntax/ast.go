@@ -320,7 +320,8 @@ type Record struct {
 // Index says what a letter means in its file.
 type Index struct {
 	Name
-	Tag Name // its ID is "" if the file gives none
+	Tag Name   // its ID is "" if the file gives none
+	Doc string // the comment behind it
 }
 
 // Bound is an index in the header of a loop. Limit are the tokens of its limit such as `< 3`, if it has one.

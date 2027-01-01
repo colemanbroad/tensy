@@ -1160,8 +1160,23 @@ func (s *scope) gather(e *syntax.Gather) *Val {
 	}))
 }
 
+// limit notes that positions, if they are an input or a part of it, have to lie below n.
+func (c *Compiler) limit(p *graph.Node, n int64) {
+	for p.Op == "convert" || p.Op == "slice" || p.Op == "at" || p.Op == "reshape" || p.Op == "transpose" || p.Op == "broadcast" {
+		p = p.In[0]
+	}
+	i := slices.Index(c.args, p)
+	if i < 0 || i >= len(c.inputs) || c.inputs[i].Index == "" {
+		return
+	}
+	if l := &c.inputs[i]; l.Count == 0 || n < l.Count {
+		l.Count = n
+	}
+}
+
 // reach rejects positions that are all outside index t of length n.
 func (s *scope) reach(at syntax.Pos, p *graph.Node, t string, n int64) {
+	s.limit(p, n)
 	if slices.Contains(p.Dims, 0) {
 		return
 	}

@@ -51,10 +51,31 @@ index
     t s : Position
     c   : Channel
 
-heads(q[b t h c], k[b s h c], v[b s h c]) = for b h: attn(q, k, v)
+heads(q[b t h c], k[b s h c], v[b s h c]) → [b t h c] = for b h: attn(q, k, v)
 
 past(q[b t h c], k[b s h c], v[b s h c], z[h t s]) → [b t h c]
     softmax{s}(for b h t s: q *c k / 4 + z if s ≤ t else -inf) *s v
+"""
+
+LOOKUP = """
+index
+    b    : Batch
+    t    : Position
+    word : Word  # entry of the vocabulary
+    c    : Channel
+
+type Layer
+    k : [c c'<3]float
+    b : [c]float
+type Net
+    table  : [word c]float
+    layers : [l]Layer
+    head   : Layer
+
+lookup(table[word c], text[b t]&word) → [b t c], [b t]&word = table[word=text], text
+loose(table[word c], text[b t]&word) = table[word=text]
+within(n : Net, text[b t]&word) → [b t c] = n.table[word=text]
+hide(x[b c], seen[b]bool) → [b c] = x if seen else 0
 """
 
 ## The largest relative difference between two trees.
@@ -142,6 +163,52 @@ def failures():
                 said = str(e)
             assert said is None if want is None else said and want in said, f"a check says {said}, not {want}"
     print("a check stops at the first NaN and names it")
+
+## What a function says when it is called with these arguments, or "" if nothing is wrong.
+def refusal(f, *args):
+    try:
+        jax.block_until_ready(f(*args))
+    except (AssertionError, jax.errors.JaxRuntimeError) as e:
+        return str(e)
+    return ""
+
+## Python can ask for the indices and lengths of each array, and gets an error for what Tensy would have to guess.
+def contract():
+    with tempfile.TemporaryDirectory() as folder:
+        file, plan = Path(folder) / "f.tensy", Path(folder) / "f.plan"
+        file.write_text(LOOKUP)
+        plan.write_text("*: check\n")
+        module, checked = tensy.load(file), tensy.load(file, plan)
+        text = module.lookup.inputs["text"]
+        assert repr(module.lookup.inputs) == "{'table': [word c]float, 'text': [b t]&word}" and repr(module.lookup.results) == "{'out_0': [b t c]float, 'out_1': [b t]&word}", module.lookup.inputs
+        assert text.within == "table.word" and module.lookup.inputs["table"].indices[0].meaning == "entry of the vocabulary"
+        shapes = jax.tree.map(lambda x: x.shape, module.Net.shapes(word=5, c=4, l=2, **{"head.c": 7}))
+        assert shapes == {"table": (5, 4), "layers": {"k": (2, 4, 3), "b": (2, 4)}, "head": {"k": (7, 3), "b": (7,)}}, shapes
+        table, good, bad = jnp.ones((4, 2)), np.array([[0, 3]]), np.array([[0, 9]])
+        net = jax.tree.map(lambda x: jnp.ones(x.shape), module.Net.shapes(word=4, c=2, l=1))
+        jitted = lambda f: jax.jit(lambda *x: f(*x))
+        for f, args, want in [
+                (module.lookup, (table, good), ""),
+                (module.lookup, (table, bad), "text of lookup holds positions along 'word', which go from 0 to 3, but has 9"),
+                (module.lookup, (table, good - 1), "but has -1"),
+                (jitted(module.lookup), (table, bad), ""),  # Nobody can see the numbers when this compiles. The plan below can.
+                (jitted(checked.lookup), (table, good), ""),
+                (module.within, (net, good), ""),
+                (module.within, (net, bad), "text of within holds positions along 'word', which go from 0 to 3, but has 9"),
+                (jitted(checked.lookup), (table, bad), "the input text has a position outside 0 to 3"),
+                (module.lookup, (table, good / 2), "text of lookup should be [b t]&word, but this is float"),
+                (jitted(module.lookup), (table, good / 2), "text of lookup should be [b t]&word, but this is float"),
+                (module.lookup, (table > 0, good), "table of lookup should be [word c]float, but this is bool"),
+                (module.lookup, (table.astype(jnp.uint8), good), ""),
+                (module.lookup, ({"k": table}, good), "lookup has no input table.k"),
+                (module.hide, (table, table[:, 0]), "seen of hide should be [b]bool, but this is float"),
+                (module.hide, (table, table[:, 0] > 0), ""),
+                (module.loose, (table, good), "Give them an order in the signature: loose(…) → [c b t]"),
+                (lambda: module.Net.shapes(word=5, c=4), (), "Net.shapes needs the length of 'l' in layers.k : [l c c'<3]float"),
+                (lambda: module.Net.shapes(word=5, c=4, l=2, d=1), (), "Net has no use for the length of d")]:
+            said = refusal(f, *args)
+            assert want in said and bool(want) == bool(said), f"{args} gives {said!r}, not {want!r}"
+    print("Python sees all indices, and positions and types are checked")
 
 ## A profile finds the slow function, the backward pass, all of the memory and what moves between two devices.
 def profiles():
@@ -312,6 +379,7 @@ def main():
     compare(wide=False)
     fused()
     failures()
+    contract()
     profiles()
 
 if __name__ == "__main__":

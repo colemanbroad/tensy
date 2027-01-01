@@ -25,6 +25,8 @@ type Report struct {
 	Draws  map[syntax.Pos][]string     // of each random number without a seed, the coordinates that have their own
 	Seeded map[string]bool             // whether a function draws random numbers, by its Key
 	files  []*syntax.File
+
+	signatures map[string]*Signature // for a host, by the function's Key
 }
 
 // Called is the signature that a host sees, with the seed of the random numbers.
@@ -52,7 +54,7 @@ type Place struct {
 }
 
 func newReport(files []*syntax.File) *Report {
-	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files), Places: map[string]Place{}, Spare: map[syntax.Pos]bool{}, Draws: map[syntax.Pos][]string{}, Seeded: map[string]bool{}, files: files}
+	return &Report{Types: map[syntax.Pos]string{}, Exprs: map[syntax.Expr]string{}, Shown: map[string]string{}, Calls: map[syntax.Expr]Inferred{}, Uses: map[string]map[string][]Use{}, Homes: syntax.FindHomes(files), Places: map[string]Place{}, Spare: map[syntax.Pos]bool{}, Draws: map[syntax.Pos][]string{}, Seeded: map[string]bool{}, files: files, signatures: map[string]*Signature{}}
 }
 
 // Inferred holds the indices of a call that leaves them out.
@@ -144,6 +146,7 @@ func (r *Report) function(files []*syntax.File, f *syntax.Func) *syntax.Error {
 	}
 	laws, own := r.rules(f, first, second)
 	r.Shown[r.Homes.Key(f.Name)] += where(laws, own)
+	r.signatures[r.Homes.Key(f.Name)].settle(laws[:own])
 	if err := untrue(f, laws, first, second); err != nil {
 		return err
 	}
@@ -204,6 +207,7 @@ func (r *Report) fitted(files []*syntax.File, f *syntax.Func, t *sampler) *synta
 				v = c.returned(f, v, func(x *Val, want []string) *Val { return x.each(func(x *Val) *Val { return c.like(x, want) }) })
 				t.measure(v)
 				r.Shown[r.Homes.Key(f.Name)] = signature(f, v)
+				r.note(c, f, v)
 				v.paths("out", func(path string, x *Val) {
 					at := f.ID + " " + path + " " + strings.Join(names(x.Axes), " ") // results of different functions have the same paths
 					r.Places[at] = Place{Path: []string{path}, Kind: "result", Def: f.Pos, Axes: names(x.Axes)}
@@ -428,17 +432,19 @@ func signature(f *syntax.Func, v *Val) string {
 			out += syntax.Typed(p.ID, p.Type.String())
 		}
 	}
-	out += ") → "
+	return out + ") → " + returns(v, f.File)
+}
+
+// returns writes the types of what a function returns as its signature would, such as [m]float, int.
+func returns(v *Val, file string) string {
 	if v.Node != nil || v.Rec != nil {
-		return out + v.in(f.File)
+		return v.in(file)
 	}
-	for i, x := range v.Items {
-		if i > 0 {
-			out += ", "
-		}
-		out += x.in(f.File)
+	var out []string
+	for _, x := range v.Items {
+		out = append(out, x.in(file))
 	}
-	return out
+	return strings.Join(out, ", ")
 }
 
 // ---- made-up lengths ----

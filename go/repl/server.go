@@ -359,15 +359,19 @@ func input(l compile.Leaf, r runRequest, rng *rand.Rand) []float64 {
 	case "lsd vs":
 		return []float64{40, 8, 8}
 	case "components3d mask":
-		return paint(l.Dims, blobs)
+		mask := paint(l.Dims, blobs)
+		for i, label := range mask {
+			mask[i] = min(label, 1)
+		}
+		return mask
 	}
 	n := int64(1)
 	for _, d := range l.Dims {
 		n *= d
 	}
 	below := int64(8)
-	if size := r.Dims[l.Index]; size > 0 {
-		below = size
+	if l.Count > 0 {
+		below = l.Count
 	}
 	out := make([]float64, n)
 	for i := range out {

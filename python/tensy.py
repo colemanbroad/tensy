@@ -31,6 +31,7 @@ from jaxlib.mlir.dialects import func, stablehlo
 from jaxlib.mlir.passmanager import PassManager
 
 from tensy_profile import profile
+from tensy_types import Signature, Type, tree_from_paths
 
 stablehlo.register_stablehlo_passes()
 TYPES = dict(bf16=jnp.bfloat16, f32=jnp.float32, f64=jnp.float64, i32=jnp.int32, i64=jnp.int64, i1=jnp.bool_)
@@ -47,16 +48,14 @@ def flat(tree):
     name = lambda key: str(getattr(key, "key", getattr(key, "name", getattr(key, "idx", key))))
     return {".".join(map(name, keys)): x for keys, x in jax.tree_util.tree_flatten_with_path(tree)[0]}
 
-## Group dotted paths such as out_1.w into nested dicts.
-def tree_from_paths(outs):
-    top = {}
-    for path, x in outs.items():
-        *above, last = path.split(".")
-        at = top
-        for name in above:
-            at = at.setdefault(name, {})
-        at[last] = x
-    return top
+## The type of an array as Tensy calls it.
+def kind(x):
+    kinds = {"float": jnp.floating, "int": jnp.integer, "bool": jnp.bool_}
+    return next((name for name, family in kinds.items() if jnp.issubdtype(x.dtype, family)), str(x.dtype))
+
+## A shape of a record's field without numbers.
+def empty(type, shape):
+    return jax.ShapeDtypeStruct(shape, jnp.result_type({"float": float, "bool": bool}.get(type, int)))
 
 ## Results by path, such as out_1.w, as a tuple if there are several. Records become dicts.
 def nested(outs):
@@ -206,22 +205,37 @@ class Program:
         assert not text, text % tuple(code[1:1 + text.count("%d")])
 
 class Function:
-    def __init__(self, file, plans, name, types, log=None, probes=()):
-        self.file, self.plans, self.name, self.types, self.log, self.probes = file, plans, name, types, log, probes
+    """A function of a .tensy file. `inputs` and `results` say by path which indices each array has, in order."""
+
+    def __init__(self, file, plans, signature, log=None, probes=()):
+        self.file, self.plans, self.signature, self.log, self.probes = file, plans, signature, log, probes
+        self.name, self.inputs, self.results, self.__doc__ = signature.name, signature.inputs, signature.results, signature.doc
+
+    def __repr__(self):
+        return self.signature.text
 
     ## The same function, explicitly returning `(result, logged)` with a dict of inner values.
     ## No gradient flows back through them. The cache keeps a loop from compiling again.
     @functools.cache
     def probe(self, *paths):
         assert paths, "probe needs at least one path such as 'f/x'"
-        return Function(self.file, self.plans, self.name, self.types, None, (*self.probes, *paths))
+        return Function(self.file, self.plans, self.signature, None, (*self.probes, *paths))
 
     def __call__(self, *args, **named):
-        inputs = dict(zip(self.types, args)) | named
-        assert len(args) <= len(self.types) and inputs.keys() == self.types.keys(), f"{self.name} takes {', '.join(self.types)}"
-        ints = {k: x for k, x in inputs.items() if self.types[k] == "int" and type(x) is int}  # such as a number of steps
+        inputs = self.signature.bind(args, named)
+        ints = {k: x for k, x in inputs.items() if self.signature.sets_lengths(k) and type(x) is int}  # such as a number of steps
         arrays = {k: jax.tree.map(jnp.asarray, x) for k, x in inputs.items() if k not in ints}
+        self.check(flat(inputs), flat(arrays))
         return self.differentiable(",".join(f"{k}={x}" for k, x in ints.items()))(arrays)
+
+    ## Stop at a wrong type, or at a position outside its index. Only numbers that are not on a device yet can be read without waiting for them.
+    def check(self, given, arrays):
+        self.signature.check(arrays, kind)
+        for path, x in arrays.items():
+            above, _, index = self.inputs[path].within.rpartition(".")
+            if above and x.size and not isinstance(given[path], jax.Array):
+                count = arrays[above].shape[[i.name for i in self.inputs[above].indices].index(index)]
+                self.inputs[path].hold(f"{path} of {self.name}", np.min(given[path]), np.max(given[path]), count)
 
     @functools.cache
     def program(self, shapes, *flags):
@@ -282,12 +296,13 @@ class Function:
 class Module:
     def __init__(self, file, plans, log=None):
         sink = _make_sink(log)
-        for line in tensy("shapes", file).splitlines():
-            name, params = line.split(") → ")[0].split("(", 1)
-            pairs = [re.fullmatch(r"([^\[ ]+)(.*)", p).groups() for p in params.split(", ") if p]
-            setattr(self, name, Function(file, plans, name, {k: rest.removeprefix(" : ") for k, rest in pairs}, sink))
+        about = json.loads(tensy("shapes", "--json", file))
+        for x in about["Functions"]:
+            setattr(self, x["Name"], Function(file, plans, Signature(x), sink))
+        for x in about["Types"]:
+            setattr(self, x["Name"], Type(x, empty))
 
-## The functions of a file, as attributes. Plans say what to log inside them, how to run and how to round.
+## The functions and types of a file, as attributes. Plans say what to log inside them, how to run and how to round.
 ## Pass `log=callback` or `log="path.jsonl"` to receive plan `log` entries without changing return types.
 def load(file, *plans, log=None):
     return Module(str(file), tuple(map(str, plans)), log)

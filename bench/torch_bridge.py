@@ -324,6 +324,26 @@ def run_suite(dtype):
             opt_r.zero_grad(); (net_r(x_in) ** 2).mean().backward(); opt_r.step()
         check("10 steps nn.Module + AdamW", tol, {"w": net_t.w.detach(), "b": net_t.b.detach()}, {"w": net_r.w.detach(), "b": net_r.b.detach()})
 
+## Wrong types, positions outside their index and results without an order are errors, and a type knows its shapes.
+def contract():
+    with tempfile.TemporaryDirectory() as folder:
+        src = Path(folder) / "f.tensy"
+        src.write_text("type Net\n    table : [word c<2]float\n\nlookup(n : Net, text[b t]&word) → [b t c] = n.table[word=text]\nloose(n : Net, text[b t]&word) = n.table[word=text]\n")
+        mod = tensy.load(src)
+        shape = mod.Net.shapes(word=4)["table"]
+        assert shape.shape == (4, 2) and shape.is_meta and repr(mod.lookup.results) == "{'out': [b t c<2]float}", mod.lookup.results
+        net, good = {"table": torch.ones(4, 2)}, torch.tensor([[0, 3]])
+        assert mod.lookup(net, good).shape == (1, 2, 2)
+        for f, text, want in [(mod.lookup, good + 1, "text holds positions along 'word', which go from 0 to 3, but has 4"), (mod.lookup, good - 1, "but has -1"),
+                              (mod.lookup, good / 2, "text of lookup should be [b t]&word, but this is float"), (mod.loose, good, "loose(…) → ")]:
+            try:
+                f(net, text)
+                said = ""
+            except AssertionError as e:
+                said = str(e)
+            assert want in said, f"{text} gives {said!r}, not {want!r}"
+    print("types, positions and the order of results are checked")
+
 ## Median milliseconds of 25 steps that compute a loss and its gradients.
 def step_ms(loss, params, *args):
     times = []
@@ -345,6 +365,7 @@ def time_models():
         print(f"{name}, loss and gradients in f32: Tensy {step_ms(ours, params, *args):.1f} ms, PyTorch {step_ms(theirs, params, *args):.1f} ms")
 
 def main():
+    contract()
     run_suite(torch.float64)
     run_suite(torch.float32)
     time_models()

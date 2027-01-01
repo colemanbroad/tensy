@@ -2,6 +2,7 @@ package graph
 
 import (
 	"cmp"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 type watcher struct {
 	g        *Graph
 	inputs   map[*Node]string       // what to call each of them, or "" to trust it
+	counts   map[*Node]int64        // how many entries the positions in an input can choose from, or 0
 	want     func(path string) bool // whether to check the values of a path
 	size     int64                  // of the vectors that tell what went wrong
 	loops    []string               // around the current block
@@ -19,14 +21,14 @@ type watcher struct {
 	texts    []string
 }
 
-// Watch finds the first value that becomes NaN or infinite, or an integer that needs more than its bits.
+// Watch finds the first value that becomes NaN or infinite, an integer that needs more than its bits, or a position in an input outside its index.
 // It returns a vector: the place of a message in the list, counted from 1, and the steps that its %d stand for.
 // The vector starts with 0 if all is well, and is nil if nothing can go wrong.
 //
 // Only values that leave their path are checked, not what an `if` leaves out, nor infinity where the
 // program itself writes it, as attention does to hide a pair. Integers can wrap where want says no.
-func (g *Graph) Watch(inputs map[*Node]string, outs []*Node, want func(path string) bool) (*Node, []string) {
-	w := &watcher{g: g, inputs: inputs, want: want, spans: map[*Node][2]float64{}}
+func (g *Graph) Watch(inputs map[*Node]string, counts map[*Node]int64, outs []*Node, want func(path string) bool) (*Node, []string) {
+	w := &watcher{g: g, inputs: inputs, counts: counts, want: want, spans: map[*Node][2]float64{}}
 	saved := g.Loc
 	g.Loc = "check"
 	defer func() { g.Loc = saved }()
@@ -158,7 +160,7 @@ func (w *watcher) block(b *Block, results []*Node) *Node {
 		}
 		_, given := w.inputs[n]
 		switch {
-		case given && Float(n.DT), n.Op == "while":
+		case given && (Float(n.DT) || w.counts[n] > 0), n.Op == "while":
 			picks = append(picks, n)
 		case given:
 		case !Float(n.DT):
@@ -204,7 +206,12 @@ func (w *watcher) block(b *Block, results []*Node) *Node {
 		path, bad := cmp.Or(w.inputs[n], n.Loc), []string{"is infinite", "is NaN"}
 		// XLA's largest number of an array can leave out NaN on a CPU, so this looks at each entry.
 		entries, nan := w.wraps(n), g.Bool(false)
-		if Float(n.DT) {
+		if count := w.counts[n]; count > 0 {
+			fill := func(v int64) *Node { return g.Broadcast(g.Int(v), n.Dims, nil) }
+			at := g.Convert(n, "i64")
+			entries = g.Bin("or", g.Cmp("LT", at, fill(0)), g.Cmp("GE", at, fill(count)))
+			bad[0] = fmt.Sprintf("has a position outside 0 to %d", count-1)
+		} else if Float(n.DT) {
 			if given, ok := w.inputs[n]; ok && given == "" {
 				continue
 			}

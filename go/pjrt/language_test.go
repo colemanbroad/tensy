@@ -657,6 +657,7 @@ masked(q[t d], k[s d], v[s d]) = sum{t d} attn_masked(q, k, v, for t < q.t, s < 
 best(x[i])
     fold i with m = -inf: x[i=i] if x[i=i] > m else m
 largest(x[i]) = max{i} (x if x > 0 else -inf)
+pick(x[i], k[j]&i) = sum{j} x[i=k]
 `
 	files := load(t, "", src)
 	for _, c := range []struct {
@@ -687,14 +688,19 @@ largest(x[i]) = max{i} (x if x > 0 else -inf)
 		{"masked", "*: check", "v", []float64{0.5, 2}, ""},
 		{"best", "*: check", "", []float64{0.5, 2}, ""},
 		{"largest", "*: check", "", []float64{-0.5, 2}, ""},
+		{"pick", "*: check", "", []float64{0, 1}, ""},
+		{"pick", "*: check", "x", []float64{0, 2}, "the input k has a position outside 0 to 1"},
+		{"pick", "pick/k: check", "", []float64{-1, 0}, "the input k has a position outside 0 to 1"},
+		{"pick", "pick/x: check", "", []float64{-1, 0}, ""},
 	} {
-		dims := map[string]int64{"i": 2, "t": 3, "s": 3, "d": 2}
+		dims := map[string]int64{"i": 2, "j": 2, "t": 3, "s": 3, "d": 2}
 		if c.plan = c.plan + "\n"; c.fn == "count" || c.fn == "draw" {
 			dims = map[string]int64{}
 		}
 		p := compiled(t, files, c.fn, compile.Options{Dims: dims, Grad: c.grad, Plan: planned(t, c.plan)})
 		in := map[string][]float64{}
-		for _, l := range p.Inputs {
+		for i, l := range p.Inputs {
+			p.Inputs[i].Count = 0 // as if the numbers were on a device already, where only the program can look at them
 			n := int64(1)
 			for _, d := range l.Dims {
 				n *= d

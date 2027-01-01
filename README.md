@@ -847,7 +847,9 @@ loss, grads = jax.jit(jax.value_and_grad(unet.loss))(params, x, y)
 `params` and `grads` are dictionaries with one entry per field of the
 weights record. Tensy supplies the backward computation used by
 `jax.value_and_grad`. For batching, express the batch axis in Tensy,
-for example with `for b:`. Pass a [plan](docs/plan.md) to `tensy.load`,
+for example with `for b:`. `unet.loss.inputs` lists the indices of every
+input, and `unet.Weights.shapes(...)` the shape of every weight.
+Pass a [plan](docs/plan.md) to `tensy.load`,
 and pass `log=callback` or `log="run.jsonl"` to receive logged values
 without changing return types. Tested with JAX 0.12.2.
 

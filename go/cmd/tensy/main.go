@@ -28,7 +28,7 @@ const usage = `tensy runs named-index tensor programs with XLA
 
   tensy run     [-o OUT.npz] [--probe PATHS] FILE... [PLAN...] [x=DATA...]    run main
   tensy check   FILE... [PLAN...]
-  tensy shapes  FILE...
+  tensy shapes  [--json] FILE...
   tensy fmt     [-w | --check] [--lint] [--fix] [--ascii] FILE...
   tensy diagram --fn F [--format ascii|mermaid|dot] FILE...
   tensy hlo     --fn F [OPTIONS] FILE... [PLAN...]
@@ -367,11 +367,17 @@ func main() {
 		}
 		fmt.Println()
 	case "shapes":
-		_, own, report := checked(args)
-		for _, f := range own {
-			for _, fn := range f.Funcs {
-				fmt.Println(report.Called(fn))
-			}
+		f := flag.NewFlagSet("shapes", flag.ExitOnError)
+		asJSON := f.Bool("json", false, "")
+		f.Parse(args)
+		_, own, report := checked(f.Args())
+		about := report.Interface(own)
+		if *asJSON {
+			json.NewEncoder(os.Stdout).Encode(about)
+			break
+		}
+		for _, fn := range about.Functions {
+			fmt.Println(fn.Text)
 		}
 	case "fmt":
 		reformat(args)
