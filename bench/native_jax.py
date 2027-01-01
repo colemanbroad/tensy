@@ -9,11 +9,14 @@ hand-written JAX:
     `lax.reduce_window` (measures kernel-level headroom for conv/pool lowering)
   - `unet_tuned` / `unetr_tuned` — JAX tuned for a CPU, with convolutions as
     matrix products and pooling as a reshape
+  - `gpt2_fused` / `unetr_fused` — attention as one call of NVIDIA's cuDNN, in
+    16 bits on a GPU
 """
 
 from __future__ import annotations
 
 import math
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -25,6 +28,19 @@ D1 = 0.9
 D2 = 0.999
 WD = 0.0
 K_GELU = math.sqrt(2.0 / math.pi)
+
+
+## Attention over queries, keys and values [B, N, H, C], where causal hides later tokens.
+def _attend(q, k, v, causal):
+    scores = jnp.einsum("bnhc,bmhc->bhnm", q, k) / jnp.sqrt(q.shape[-1])
+    if causal:
+        mk = jnp.tril(jnp.ones(scores.shape[-2:], dtype=bool))
+        scores = jnp.where(mk[None, None, :, :], scores, -jnp.inf)
+    return jnp.einsum("bhnm,bmhc->bnhc", jax.nn.softmax(scores, axis=-1), v)
+
+
+def _attend_cudnn(q, k, v, causal):
+    return jax.nn.dot_product_attention(q, k, v, is_causal=causal, implementation="cudnn")
 
 
 # ==================================================================== GPT-2
@@ -39,18 +55,12 @@ def _layernorm(x, g, sh):
     return g * (x - mu) / jnp.sqrt(var + 1e-5) + sh
 
 
-def _gpt_block(x, p):
+def _gpt_block(x, p, attend):
     # x: [B, N, M]
     a = _layernorm(x, p["n1"]["g"], p["n1"]["sh"])
     at = p["at"]
     z = jnp.einsum("bnm,jmhc->jbnhc", a, at["w"]) + at["bw"][:, None, None, :, :]
-    q, k, v = z[0], z[1], z[2]  # [B, N, H, C]
-    n = x.shape[1]
-    mk = jnp.tril(jnp.ones((n, n), dtype=bool))
-    scores = jnp.einsum("bnhc,bmhc->bhnm", q, k) / jnp.sqrt(q.shape[-1])
-    scores = jnp.where(mk[None, None, :, :], scores, -jnp.inf)
-    probs = jax.nn.softmax(scores, axis=-1)
-    o = jnp.einsum("bhnm,bmhc->bnhc", probs, v)
+    o = attend(z[0], z[1], z[2], causal=True)
     r = x + jnp.einsum("bnhc,hcm->bnm", o, at["u"]) + at["bu"]
 
     s = _layernorm(r, p["n2"]["g"], p["n2"]["sh"])
@@ -59,19 +69,23 @@ def _gpt_block(x, p):
     return r + jnp.einsum("bnf,fm->bnm", h, ff["wb"]) + ff["bb"]
 
 
-def gpt2_loss(p, tk, y):
+def gpt2_loss(p, tk, y, attend=_attend):
     # tk, y: [B, N]
     x = p["we"][tk] + p["wp"][None, :, :]
 
     def step(carry, bl):
-        return _gpt_block(carry, bl), None
+        return _gpt_block(carry, bl, attend), None
 
     x, _ = lax.scan(step, x, p["bl"])
     xf = _layernorm(x, p["nf"]["g"], p["nf"]["sh"])
     logits = jnp.einsum("bnm,vm->bnv", xf, p["we"])
+    logits = logits.astype(jnp.promote_types(logits.dtype, jnp.float32))
     lse = jax.scipy.special.logsumexp(logits, axis=-1)
     target = jnp.take_along_axis(logits, y[..., None], axis=-1)[..., 0]
     return jnp.mean(lse - target)
+
+
+gpt2_fused = partial(gpt2_loss, attend=_attend_cudnn)
 
 
 def gpt2_train(p0, tk, y):
@@ -209,14 +223,11 @@ def _inorm(x):
     return (x - mu) / jnp.sqrt(var + 1e-5)
 
 
-def _make_unetr(conv_fn, up_fn, patch_lax: bool):
+def _make_unetr(conv_fn, up_fn, patch_lax: bool, attend=_attend):
     def vitblock(x, k):
         a = _layernorm(x, k["ga"], k["sa"])
         z = jnp.einsum("bnm,jmhc->jbnhc", a, k["w"])
-        q, kk, v = z[0], z[1], z[2]
-        scores = jnp.einsum("bnhc,bmhc->bhnm", q, kk) / jnp.sqrt(q.shape[-1])
-        probs = jax.nn.softmax(scores, axis=-1)
-        o = jnp.einsum("bhnm,bmhc->bnhc", probs, v)
+        o = attend(z[0], z[1], z[2], causal=False)
         r = x + jnp.einsum("bnhc,hcm->bnm", o, k["u"]) + k["bu"]
         s = _layernorm(r, k["gb"], k["sb"])
         h = _gelu(jnp.einsum("bnm,mf->bnf", s, k["wa"]) + k["ba"])
@@ -269,3 +280,4 @@ def _make_unetr(conv_fn, up_fn, patch_lax: bool):
 unetr_einsum = _make_unetr(_conv_einsum, _upconv_einsum, patch_lax=False)
 unetr_lax = _make_unetr(_conv_lax, _upconv_lax, patch_lax=True)
 unetr_tuned = _make_unetr(_conv_product, _upconv_lax, patch_lax=True)
+unetr_fused = _make_unetr(_conv_lax, _upconv_lax, patch_lax=True, attend=_attend_cudnn)
