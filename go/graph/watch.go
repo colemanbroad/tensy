@@ -21,7 +21,7 @@ type watcher struct {
 	texts    []string
 }
 
-// Watch finds the first value that becomes NaN or infinite, an integer that needs more than its bits, or a position in an input outside its index.
+// Watch finds the first value that becomes NaN or infinite, an integer that needs more than its bits or is divided by 0, or a position in an input outside its index.
 // It returns a vector: the place of a message in the list, counted from 1, and the steps that its %d stand for.
 // The vector starts with 0 if all is well, and is nil if nothing can go wrong.
 //
@@ -135,7 +135,7 @@ func (w *watcher) block(b *Block, results []*Node) *Node {
 			if u != nil && when[u] != nil {
 				yes = when[u]
 			}
-			if u != nil && u.Op == "select" && u.In[0] != n && u.In[1] != u.In[2] {
+			if u != nil && u.Op == "select" && u.In[0] != n && u.In[1] != u.In[2] && !signs(u) {
 				c := u.when()
 				if c == nil {
 					continue // one side of an `if` for every entry
@@ -222,6 +222,9 @@ func (w *watcher) block(b *Block, results []*Node) *Node {
 			}
 		} else {
 			bad[0] = map[string]string{"i64": "needs more than 64 bits", "i32": "needs more than 32 bits"}[n.DT]
+			if byZero(n) {
+				bad[0] = "divides by 0"
+			}
 		}
 		run = append(run, [2]*Node{g.Bin("and", when[n], g.Reduce("or", entries, seq(0, len(n.Dims)))), nan})
 		if back, ok := strings.CutPrefix(path, "grad/"); ok {
@@ -279,10 +282,23 @@ func (w *watcher) loop(n *Node) *Node {
 
 // ---- integers ----
 
-// wraps tells which entries of some integers have lost bits, or is nil if none can.
+// byZero tells whether an operation on integers means nothing for a divisor of 0.
+func byZero(n *Node) bool { return !Float(n.DT) && (n.Op == "divide" || n.Op == "remainder") }
+
+// signs tells whether a select only gives a remainder the sign of its divisor, as % does.
+func signs(n *Node) bool {
+	return byZero(n.In[2]) && n.In[1].Op == "add" && slices.Contains(n.In[1].In, n.In[2])
+}
+
+// wraps tells which entries of some integers have lost bits or were divided by 0, or is nil if none can.
 func (w *watcher) wraps(n *Node) *Node {
 	g := w.g
 	switch {
+	case byZero(n):
+		if lo, hi := w.span(n.In[1]); lo > 0 || hi < 0 {
+			return nil
+		}
+		return g.Cmp("EQ", n.In[1], g.Fill(0, n.Dims, n.DT))
 	case n.DT == "i32" && n.Op == "convert" && n.In[0].DT == "i64":
 		if lo, hi := w.span(n.In[0]); lo >= math.MinInt32 && hi <= math.MaxInt32 {
 			return nil

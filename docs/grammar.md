@@ -458,6 +458,9 @@ step(w[i], x[b i], y[b])
 `for b:` gives a gradient per example. `stopgrad(x)` is `x` with a
 gradient of zero.
 
+A function that draws random numbers draws new ones for each `b`, and its gradient belongs
+to the same numbers as its value: `for b: value_and_grad{x}(noisy)(x)`.
+
 A value that the result does not use has a gradient of zero, even where its
 derivative is infinite. So `sum{i} (sqrt(x) if x > 0 else 0)` has a gradient of 0
 at `x = 0`, where PyTorch and JAX return NaN.
@@ -468,7 +471,9 @@ at `x = 0`, where PyTorch and JAX return NaN.
   `and`, `or`, `not`, `any`, `all` and the test of `a if c else b` accept only
   conditions.
 - `/` gives a float. `//` rounds down and `%` takes the sign of the divisor,
-  as in Python.
+  as in Python. Dividing a whole number by a 0 that is known when compiling is an
+  error, also in `randint(0)`, unless it happens in a branch of an `if`. A 0 in the data gives
+  a meaningless number, and the plan line `check` stops there.
 - `a < b < c` means `a < b and b < c`.
 - An `int` can be passed or returned where a `float` is declared.
 - The `max` of nothing is `-inf` and the `min` is `inf`, or the smallest and

@@ -28,6 +28,7 @@ type scope struct {
 	trail   *trail
 	mode    plan.Mode
 	within  []under // from the outside in
+	chosen  bool    // whether an `if` can leave out what this computes
 }
 
 // coord is an index bound by `for` or a loop.
@@ -163,7 +164,9 @@ func (s *scope) value(e syntax.Expr) *Val {
 	case *syntax.Contract:
 		return s.product(e)
 	case *syntax.If:
-		c, a, b := s.eval(e.Cond), s.eval(e.Then), s.eval(e.Else)
+		in := s.child()
+		in.chosen = true
+		c, a, b := s.eval(e.Cond), in.eval(e.Then), in.eval(e.Else)
 		s.beside([]syntax.Expr{e.Cond, e.Then, e.Else}, []*Val{c, a, b})
 		return s.choose(e.Pos, c, a, b)
 	case *syntax.Tuple:
@@ -465,6 +468,9 @@ func (s *scope) binary(at syntax.Pos, op string, a, b *Val) *Val {
 			return out(s.g.Cmp(dir, x, y))
 		}
 		x, y = s.number(x), s.number(y)
+		if v, known := y.Value(); (op == "//" || op == "%") && known && v == 0 && !graph.Float(y.DT) && !s.chosen && (s.sample == nil || b.from != nil && b.from.isNumber()) {
+			s.fail(at, "this divides a whole number by 0")
+		}
 		switch op {
 		case "//":
 			return out(s.floor(x, y))

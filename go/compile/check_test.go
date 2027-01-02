@@ -30,6 +30,7 @@ func TestRejects(t *testing.T) {
 	for _, c := range []struct{ src, line, want string }{
 		{"f(x[b c], y[b d]) = x * y", "1", "for b c d:"},
 		{"f(x[b c]) = x[c=c]", "1", "is an index"},
+		{"f(n : int) = n // 0", "1", "divides a whole number by 0"},
 		{"f(x[b c]) = b", "1", "is an index"},
 		{"f(x[b]) = y", "1", "unknown name 'y'"},
 		{"f(x[b]) = g(x)", "1", "unknown"},
@@ -209,6 +210,7 @@ func TestDraws(t *testing.T) {
 		{"f(x[b]) = x if rand() > 0.5 else 0", "1", "all of [b]"},
 		{"coin()\n    u = rand()\n    u > 0.5\nf(x[b]) = x if coin() else 0", "4", "all of [b]"},
 		{"f(n[b]int) = randint(n)", "1", "all of [b]"},
+		{"f() = for i < 3: randint(0)", "1", "in randint, this divides a whole number by 0"},
 		{"f() = rand() + rand()", "1", "the same random numbers as another call on this line, since both have the path f/rand"},
 		{"f() = [d: rand(), rand()]", "1", "both have the path f/rand"},
 		{"f()\n    a, b = rand(), rand()\n    a - b", "2", "both have the path f/a/rand"},

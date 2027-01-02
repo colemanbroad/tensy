@@ -175,6 +175,7 @@ Some numbers are bad on purpose, and don't count:
   counts there too,
 - whole numbers that wrap around inside `hash` and `mix`. Everywhere else, one that needs
   more than 64 bits stops the program, or more than 32 where JAX takes a result as `int32`.
+  So does dividing one by 0, as `randint(n)` does for `n = 0`.
 
 Only values that leave their path are looked at, so `size = sqrt(x) / n` is one place, not
 two. The check reads each of them once more. On a CPU, small models took 1.6 to 2 times as

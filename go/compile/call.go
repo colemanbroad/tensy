@@ -234,7 +234,7 @@ func (s *scope) apply(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 	}
 	file := s.file(f.File)
 	in := &scope{Compiler: s.Compiler, fn: f, vars: maps.Clone(file.vars), given: map[string]syntax.Pos{},
-		groups: map[string][]string{}, coords: map[string]*coord{},
+		groups: map[string][]string{}, coords: map[string]*coord{}, chosen: s.chosen,
 		path: append(slices.Clone(s.path), f.ID), calls: append(slices.Clone(s.calls), syntax.Name{Pos: e.Pos, ID: e.Fn.ID})}
 	in.mode = s.plan.Mode(in.path, s.mode)
 	if s.trail != nil {
@@ -718,9 +718,17 @@ func (s *scope) grad(e *syntax.Call, f *syntax.Func, args []*Val) *Val {
 		s.fail(e.Wrt.Pos, "%s has no parameter '%s'", f.ID, e.Wrt.ID)
 	}
 	args = slices.Clone(args)
-	// Inside `for b:` every b has its own loss, so each needs its own copy of the parameter.
+	// Inside `for b:` every b has its own loss, so each needs its own copy of the parameter. The loss depends on b
+	// through an argument or through random numbers.
 	var axes []string
 	var dims []int64
+	if s.draws(f) {
+		for _, u := range s.within {
+			if u.at == nil && bound(u.axis) {
+				axes, dims = append(axes, u.axis), append(dims, s.sample.find(u.n))
+			}
+		}
+	}
 	for _, a := range args {
 		for _, x := range a.leaves() {
 			for i, n := range x.Axes {

@@ -132,6 +132,24 @@ func TestDraws(t *testing.T) {
 			t.Errorf("the largest or smallest integers up to 10, 100 and 1000 are %v of these", near)
 		}
 	}
+	// A gradient belongs to the numbers of its value: a function that is linear in w has w times its gradient as value.
+	news := map[float64]bool{}
+	for _, body := range []string{
+		"for b < 2, d < 3: value_and_grad{w}(scaled)(2.0)",
+		"for b < 2, d < 3: inner(2.0)",
+		"for b < 2, d < 3: value_and_grad{w}(walk)(2.0)",
+		"for b < 2, d < 3: value_and_grad{w}(scaled)(2.0 + 0 * b)",
+	} {
+		got := draw(0, "scaled(w) = w * rand()\ninner(w) = value_and_grad{w}(scaled)(w)\nwalk(w) = fold s < 3 with w = w: w * rand()\nf(x[b d])\n    v, g = "+body+"\n    v, g")
+		for i, v := range got[0] {
+			if news[v] = true; math.Abs(v-2*got[1][i]) > 1e-12 {
+				t.Errorf("%s has the value %v and the gradient %v", body, v, got[1][i])
+			}
+		}
+	}
+	if len(news) < 3*6 {
+		t.Errorf("only %d values of these functions differ", len(news))
+	}
 	// Mean and variance, and what neighbors along each index and another draw have in common.
 	for i, x := range draw(0, `f(x[b d])
     u = for k < 400, n < 500: rand()
@@ -667,6 +685,9 @@ best(x[i])
     fold i with m = -inf: x[i=i] if x[i=i] > m else m
 largest(x[i]) = max{i} (x if x > 0 else -inf)
 pick(x[i], k[j]&i) = sum{j} x[i=k]
+parts(k[i]int) = sum{i} (7 // k + 7 % k)
+rest(k[i]int) = sum{i} 7 % k
+some(k[i]int) = sum{i} (7 % k if k > 0 else 0)
 `
 	files := load(t, "", src)
 	for _, c := range []struct {
@@ -690,6 +711,10 @@ pick(x[i], k[j]&i) = sum{j} x[i=k]
 		{"wide", "*: check", "", []float64{1 << 20, 1}, ""},
 		{"wide", "*: check", "", []float64{1 << 40, 1}, "wide needs more than 64 bits"},
 		{"draw", "*: check", "", []float64{1 << 40}, ""},
+		{"parts", "*: check", "", []float64{-2, 3}, ""},
+		{"parts", "*: check", "", []float64{2, 0}, "parts divides by 0"},
+		{"rest", "*: check", "", []float64{0, 2}, "rest divides by 0"},
+		{"some", "*: check", "", []float64{0, 2}, ""},
 		{"hidden", "*: check", "", []float64{0, 2}, ""},
 		{"hidden", "*: check", "x", []float64{-1, 2}, ""},
 		{"branch", "*: check", "", []float64{0, 2}, ""},
